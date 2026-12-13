@@ -10,8 +10,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, BarChart3, Shield, Trophy } from 'lucide-react';
+import { ArrowRight, BarChart3, Grid3X3, Trophy } from 'lucide-react';
 import { api } from '../api';
+import { zhTeam } from '../teamZh';
 import type { LeagueTrendsResponse, OverviewResponse } from '../types';
 import { EmptyDataBanner, FormStrip, KpiCard } from './FormBadges';
 
@@ -106,18 +107,18 @@ export const OverviewView: React.FC<Props> = ({
         </button>
 
         <button
-          onClick={() => onNavigate('analyzer', selectedLeague)}
+          onClick={() => onNavigate('patterns')}
           className="group text-left bg-gradient-to-br from-sky-500/15 via-[#0f172a] to-[#0f172a] border border-sky-500/30 hover:border-sky-400/60 rounded-2xl p-5 transition cursor-pointer"
         >
           <div className="flex items-center justify-between">
             <div className="inline-flex items-center gap-2 text-sky-400 text-xs font-semibold uppercase tracking-wider">
-              <Shield className="w-4 h-4" /> Dixon-Coles + Elo Value Finder
+              <Grid3X3 className="w-4 h-4" /> HKJC Pattern Matrix & Ask Image
             </div>
             <ArrowRight className="w-4 h-4 text-sky-400 group-hover:translate-x-1 transition" />
           </div>
-          <h3 className="text-lg font-bold text-slate-100 mt-2">賽事全盤口分析 & 價值推介</h3>
+          <h3 className="text-lg font-bold text-slate-100 mt-2">馬會盤路問圖 & 截圖資料庫</h3>
           <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-            輸入即時 / 馬會足智彩賠率，自動計算四個盤口嘅公平賠率、EV% 期望值、波膽熱力圖同凱利建議注碼。
+            上傳未開波馬會讓球截圖即時分析買主定客機率，完場後一鍵補錄賽果寫返入資料庫，越儲越準。
           </p>
         </button>
       </div>
@@ -219,7 +220,7 @@ export const OverviewView: React.FC<Props> = ({
                         className="hover:bg-slate-800/40 cursor-pointer transition"
                       >
                         <td className="py-2 num text-slate-500">{row.rank}</td>
-                        <td className="py-2 font-semibold text-slate-100">{row.team}</td>
+                        <td className="py-2 font-semibold text-slate-100">{zhTeam(row.team)}</td>
                         <td className="py-2 text-right num font-bold text-sky-300">{row.rating.toFixed(0)}</td>
                         <td
                           className={`py-2 text-right num ${

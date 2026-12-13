@@ -31,14 +31,18 @@ from .hkjc_vault import (
 )
 from .ingestion import import_custom_csv, sync_football_data
 from .pattern_matrix import (
+    analyze_upcoming_fixtures,
     compute_pattern_matrix,
     delete_pattern_record,
     export_pattern_matrix_csv,
     lookup_line_odds,
     parse_hkjc_screenshot_with_gemini,
+    parse_upcoming_screenshot_with_gemini,
     seed_initial_7_screenshots,
+    settle_pattern_record,
     upsert_pattern_records,
 )
+from .team_zh import EN_TO_ZH
 from .models.analytics import (
     _MODEL_CACHE,
     compute_league_trends,
@@ -230,6 +234,28 @@ class HkjcSettleRequest(BaseModel):
     sync_to_matches: bool = True
 
 
+class PatternSettleRequest(BaseModel):
+    result: str  # HOME_WIN | AWAY_WIN | PUSH | PENDING
+    zheng_fan: Optional[str] = None  # 正 | 反 | None
+
+
+class UpcomingFixtureItem(BaseModel):
+    match_date: str
+    kickoff_time: Optional[str] = None
+    league: str
+    home_team: str
+    away_team: str
+    home_line: str
+    home_odds: float
+    away_line: str
+    away_odds: float
+
+
+class AnalyzeFixturesRequest(BaseModel):
+    fixtures: List[UpcomingFixtureItem]
+    save_as_pending: bool = True
+
+
 # -------------------- Auth & Health Routes --------------------
 
 
@@ -276,6 +302,7 @@ def get_meta() -> Dict[str, Any]:
         "seasons": AVAILABLE_SEASONS,
         "default_leagues": DEFAULT_LEAGUES,
         "default_seasons": DEFAULT_SEASONS,
+        "team_zh_map": EN_TO_ZH,
     }
 
 
@@ -694,6 +721,45 @@ def remove_pattern_record(record_id: int) -> Dict[str, int]:
         return {"deleted": record_id}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.patch("/api/patterns/records/{record_id}/settle")
+def settle_pattern(record_id: int, req: PatternSettleRequest) -> Dict[str, Any]:
+    try:
+        return settle_pattern_record(record_id=record_id, result=req.result, zheng_fan=req.zheng_fan)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/patterns/analyze-screenshot")
+async def analyze_pattern_screenshot(
+    file: UploadFile = File(...),
+    gemini_api_key: Optional[str] = Form(None),
+    save_as_pending: bool = Form(True),
+) -> Dict[str, Any]:
+    img_bytes = await file.read()
+    if not img_bytes:
+        raise HTTPException(status_code=400, detail="圖片檔案為空")
+    try:
+        parsed = await parse_upcoming_screenshot_with_gemini(
+            image_bytes=img_bytes,
+            mime_type=file.content_type or "image/jpeg",
+            filename=file.filename or "upcoming.jpg",
+            api_key=gemini_api_key,
+        )
+        return analyze_upcoming_fixtures(parsed, save_as_pending=save_as_pending)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/patterns/analyze-fixtures")
+def analyze_pattern_fixtures(req: AnalyzeFixturesRequest) -> Dict[str, Any]:
+    return analyze_upcoming_fixtures(
+        [f.model_dump() for f in req.fixtures],
+        save_as_pending=req.save_as_pending,
+    )
 
 
 @app.get("/api/patterns/export")

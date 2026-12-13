@@ -8,6 +8,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { api } from '../api';
+import { zhTeam } from '../teamZh';
 import type { MetaResponse, OverviewResponse, SavedBet } from '../types';
 import { KpiCard, OutcomeBadge } from './FormBadges';
 
@@ -274,19 +275,9 @@ export const DataLedgerView: React.FC<Props> = ({ meta, overview, onRefreshOverv
         </div>
 
         {betSummary && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <KpiCard label="總注數 / 進行中" value={`${betSummary.total_bets} / ${betSummary.pending}`} />
-            <KpiCard label="已結算勝率" value={`${betSummary.win_rate_pct}%`} tone="accent" />
-            <KpiCard
-              label="實戰淨盈虧"
-              value={`${betSummary.net_pnl >= 0 ? '+' : ''}$${betSummary.net_pnl.toLocaleString()}`}
-              tone={betSummary.net_pnl >= 0 ? 'positive' : 'negative'}
-            />
-            <KpiCard
-              label="實戰 ROI"
-              value={`${betSummary.roi_pct >= 0 ? '+' : ''}${betSummary.roi_pct}%`}
-              tone={betSummary.roi_pct >= 0 ? 'positive' : 'negative'}
-            />
+          <div className="grid grid-cols-2 gap-3">
+            <KpiCard label="總記錄 / 進行中" value={`${betSummary.total_bets} / ${betSummary.pending}`} />
+            <KpiCard label="已結算過關率" value={`${betSummary.win_rate_pct}%`} tone="accent" />
           </div>
         )}
 
@@ -315,7 +306,7 @@ export const DataLedgerView: React.FC<Props> = ({ meta, overview, onRefreshOverv
                   <tr key={b.id} className="hover:bg-slate-800/35">
                     <td className="py-2 num text-slate-400">{b.match_date}</td>
                     <td className="py-2 text-slate-100 font-medium">
-                      {b.home_team} vs {b.away_team}
+                      {zhTeam(b.home_team)} vs {zhTeam(b.away_team)}
                     </td>
                     <td className="py-2 text-sky-300">{b.selection}</td>
                     <td className="py-2 text-right num text-slate-200">{b.odds.toFixed(2)}</td>

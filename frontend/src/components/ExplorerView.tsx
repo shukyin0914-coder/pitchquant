@@ -10,6 +10,7 @@ import {
 } from 'recharts';
 import { Activity, Shield } from 'lucide-react';
 import { api } from '../api';
+import { zhTeam } from '../teamZh';
 import type { OverviewResponse, TeamProfileResponse } from '../types';
 import { EmptyDataBanner, FormStrip, KpiCard, OutcomeBadge } from './FormBadges';
 
@@ -94,7 +95,7 @@ export const ExplorerView: React.FC<Props> = ({
         >
           {teams.map((t) => (
             <option key={t} value={t}>
-              {t}
+              {zhTeam(t)}
             </option>
           ))}
         </select>
@@ -146,7 +147,7 @@ export const ExplorerView: React.FC<Props> = ({
           <div className="bg-[#0f172a] border border-slate-800 rounded-2xl p-5">
             <h3 className="text-sm font-bold text-slate-100 inline-flex items-center gap-2 mb-3">
               <Activity className="w-4 h-4 text-sky-400" />
-              {profile.team} 多年 Elo 實力走勢圖 ({profile.overall.played} 場)
+              {zhTeam(profile.team)} 多年 Elo 實力走勢圖 ({profile.overall.played} 場)
             </h3>
             <div className="h-64 bg-[#0b1120] border border-slate-800/80 rounded-xl p-3">
               <ResponsiveContainer width="100%" height="100%">
@@ -232,7 +233,7 @@ export const ExplorerView: React.FC<Props> = ({
                       <tr key={i} className="hover:bg-slate-800/35">
                         <td className="py-1.5 num text-slate-400">{rm.date}</td>
                         <td className="py-1.5 text-center text-slate-300">{rm.venue}</td>
-                        <td className="py-1.5 text-slate-100 font-medium">{rm.opponent}</td>
+                        <td className="py-1.5 text-slate-100 font-medium">{zhTeam(rm.opponent)}</td>
                         <td className="py-1.5 text-center num font-bold text-slate-100">{rm.score}</td>
                         <td className="py-1.5 text-right num text-slate-400">
                           {rm.ah_line !== null ? (rm.ah_line > 0 ? `+${rm.ah_line}` : rm.ah_line) : '—'}

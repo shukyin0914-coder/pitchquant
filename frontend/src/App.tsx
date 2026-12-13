@@ -8,21 +8,20 @@ import {
   LayoutDashboard,
   LogOut,
   RefreshCw,
-  Target,
   TrendingUp,
 } from 'lucide-react';
 import { api } from './api';
+import { setTeamZhMap } from './teamZh';
 import type { MetaResponse, OverviewResponse } from './types';
 import { OverviewView } from './components/OverviewView';
 import { BacktestView } from './components/BacktestView';
-import { MatchAnalyzerView } from './components/MatchAnalyzerView';
 import { PatternMatrixView } from './components/PatternMatrixView';
 import { HkjcVaultView } from './components/HkjcVaultView';
 import { ExplorerView } from './components/ExplorerView';
 import { DataLedgerView } from './components/DataLedgerView';
 import { LoginView } from './components/LoginView';
 
-type TabId = 'overview' | 'backtest' | 'analyzer' | 'patterns' | 'hkjc' | 'explorer' | 'data';
+type TabId = 'patterns' | 'overview' | 'backtest' | 'explorer' | 'hkjc' | 'data';
 
 const NAV_ITEMS: {
   id: TabId;
@@ -32,17 +31,16 @@ const NAV_ITEMS: {
   mobileBottom?: boolean;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'overview', label: '數據總覽', mobileLabel: '總覽', sub: 'Overview & Elo', mobileBottom: true, icon: LayoutDashboard },
-  { id: 'backtest', label: '多年歷史回測', mobileLabel: '回測', sub: 'Walk-Forward Lab', mobileBottom: true, icon: BarChart3 },
-  { id: 'analyzer', label: '賽事分析推介', mobileLabel: '分析', sub: 'Value Bet Finder', mobileBottom: true, icon: Target },
-  { id: 'patterns', label: '截圖盤路表', mobileLabel: '盤路表', sub: 'HKJC Odds Matrix', mobileBottom: true, icon: Grid3X3 },
-  { id: 'hkjc', label: '馬會即時儲盤', mobileLabel: '儲盤', sub: 'HKJC Odds Vault', mobileBottom: false, icon: Archive },
-  { id: 'explorer', label: '球隊數據庫', mobileLabel: '球隊', sub: 'Team & League', mobileBottom: false, icon: Compass },
-  { id: 'data', label: '數據 & 注單', mobileLabel: '數據', sub: 'Sync & Ledger', mobileBottom: true, icon: Database },
+  { id: 'patterns', label: '盤路問圖', mobileLabel: '盤路問圖', sub: '截圖分析 & 資料庫', mobileBottom: true, icon: Grid3X3 },
+  { id: 'overview', label: '數據總覽', mobileLabel: '總覽', sub: '聯賽走勢 & Elo', mobileBottom: true, icon: LayoutDashboard },
+  { id: 'backtest', label: '多年回測', mobileLabel: '回測', sub: '過關率驗證', mobileBottom: true, icon: BarChart3 },
+  { id: 'explorer', label: '球隊數據庫', mobileLabel: '球隊', sub: '主客分拆 & 走勢', mobileBottom: true, icon: Compass },
+  { id: 'hkjc', label: '水位快照庫', mobileLabel: '快照', sub: '初盤 → 臨場記錄', mobileBottom: false, icon: Archive },
+  { id: 'data', label: '數據中心', mobileLabel: '數據', sub: '同步 & CSV 匯入', mobileBottom: true, icon: Database },
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const [activeTab, setActiveTab] = useState<TabId>('patterns');
   const [navLeague, setNavLeague] = useState<string | undefined>(undefined);
   const [navTeam, setNavTeam] = useState<string | undefined>(undefined);
 
@@ -60,6 +58,9 @@ export default function App() {
     try {
       setBackendError(null);
       const [m, ov] = await Promise.all([api.getMeta(), api.getOverview()]);
+      if (m.team_zh_map) {
+        setTeamZhMap(m.team_zh_map);
+      }
       setMeta(m);
       setOverview(ov);
     } catch (e: unknown) {
@@ -148,7 +149,7 @@ export default function App() {
           </div>
           <div>
             <div className="font-black text-base tracking-tight text-slate-100">PitchQuant</div>
-            <div className="text-[11px] text-slate-400">足球量化分析 & 回測平台</div>
+            <div className="text-[11px] text-slate-400">足球盤路 & 歷史數據庫</div>
           </div>
         </div>
 
@@ -178,7 +179,7 @@ export default function App() {
 
         <div className="p-4 border-t border-slate-800/80 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-400">本地歷史場數</span>
+            <span className="text-slate-400">五大聯賽場數</span>
             <span className="num font-bold text-emerald-400">
               {overview ? overview.total_matches.toLocaleString() : '—'}
             </span>
@@ -199,15 +200,11 @@ export default function App() {
               <LogOut className="w-3.5 h-3.5" /> 登出 ({username})
             </button>
           )}
-          <p className="text-[10px] text-slate-500 leading-relaxed">
-            數據僅供統計研究參考，請嚴格執行注碼管理，量力而為。
-          </p>
         </div>
       </aside>
 
       {/* Main Content */}
       <main className="flex-1 min-w-0 flex flex-col">
-        {/* Top Header (Responsive Mobile + Desktop) */}
         <header className="safe-pt min-h-14 px-4 sm:px-6 border-b border-slate-800/80 bg-[#080d16]/95 backdrop-blur sticky top-0 z-20 flex items-center justify-between">
           <div className="flex items-center gap-2.5 py-2.5">
             <div className="lg:hidden w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-400 to-sky-500 flex items-center justify-center text-slate-950 font-black">
@@ -244,20 +241,17 @@ export default function App() {
                 <LogOut className="w-3.5 h-3.5" />
               </button>
             )}
-            <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-300">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              Dixon-Coles + Elo Ready
-            </span>
           </div>
         </header>
 
-        <div className="p-3.5 sm:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto flex-1">
+        <div className="p-3 sm:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto flex-1">
           {backendError && (
             <div className="mb-4 p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs">
               連線提示：{backendError}
             </div>
           )}
 
+          {activeTab === 'patterns' && <PatternMatrixView />}
           {activeTab === 'overview' && (
             <OverviewView
               overview={overview}
@@ -274,24 +268,6 @@ export default function App() {
               syncing={syncing}
             />
           )}
-          {activeTab === 'analyzer' && (
-            <MatchAnalyzerView
-              overview={overview}
-              initialLeague={navLeague}
-              onSync={handleQuickSync}
-              syncing={syncing}
-            />
-          )}
-          {activeTab === 'patterns' && (
-            <PatternMatrixView onSwitchToVault={() => setActiveTab('hkjc')} />
-          )}
-          {activeTab === 'hkjc' && (
-            <HkjcVaultView
-              meta={meta}
-              overview={overview}
-              onRefreshOverview={refreshAll}
-            />
-          )}
           {activeTab === 'explorer' && (
             <ExplorerView
               overview={overview}
@@ -299,6 +275,13 @@ export default function App() {
               initialTeam={navTeam}
               onSync={handleQuickSync}
               syncing={syncing}
+            />
+          )}
+          {activeTab === 'hkjc' && (
+            <HkjcVaultView
+              meta={meta}
+              overview={overview}
+              onRefreshOverview={refreshAll}
             />
           )}
           {activeTab === 'data' && (
@@ -311,7 +294,7 @@ export default function App() {
         </div>
       </main>
 
-      {/* Mobile Bottom Tab Bar (iOS / Android Native App Feel) */}
+      {/* Mobile Bottom Tab Bar */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#0b1120]/95 backdrop-blur-lg border-t border-slate-800/90 safe-pb">
         <div className="grid grid-cols-5 px-1 pt-1.5">
           {NAV_ITEMS.filter((i) => i.mobileBottom).map((item) => {

@@ -9,6 +9,7 @@ import type {
   PatternMatrixResponse,
   SavedBet,
   TeamProfileResponse,
+  UpcomingAnalysisResponse,
 } from './types';
 
 const API_BASE = '/api';
@@ -255,4 +256,29 @@ export const api = {
     request<{ deleted: number }>(`/patterns/records/${recordId}`, {
       method: 'DELETE',
     }),
+  settlePatternRecord: (recordId: number, result: string, zhengFan?: string | null) =>
+    request<Record<string, unknown>>(`/patterns/records/${recordId}/settle`, {
+      method: 'PATCH',
+      body: JSON.stringify({ result, zheng_fan: zhengFan || null }),
+    }),
+  analyzeUpcomingScreenshot: async (file: File, geminiApiKey?: string, saveAsPending = true) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (geminiApiKey && geminiApiKey.trim()) {
+      fd.append('gemini_api_key', geminiApiKey.trim());
+    }
+    fd.append('save_as_pending', String(saveAsPending));
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/patterns/analyze-screenshot`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: fd,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return res.json() as Promise<UpcomingAnalysisResponse>;
+  },
 };

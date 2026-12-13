@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
+import { zhTeam } from '../teamZh';
 import type { HkjcVaultFixture, HkjcVaultResponse, MetaResponse, OverviewResponse } from '../types';
 import { KpiCard } from './FormBadges';
 
@@ -277,7 +278,7 @@ export const HkjcVaultView: React.FC<Props> = ({ meta, overview, onRefreshOvervi
         {/* Row 2: Teams */}
         <datalist id="hkjc-teams-list">
           {teams.map((t) => (
-            <option key={t} value={t} />
+            <option key={t} value={zhTeam(t)} />
           ))}
         </datalist>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

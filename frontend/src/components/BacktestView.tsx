@@ -1,7 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Area,
-  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
@@ -19,9 +17,9 @@ import {
   Search,
   Sliders,
   Sparkles,
-  TrendingUp,
 } from 'lucide-react';
 import { api } from '../api';
+import { zhTeam } from '../teamZh';
 import type { BacktestGroupRow, BacktestResponse, MetaResponse, OverviewResponse } from '../types';
 import { EmptyDataBanner, KpiCard, OutcomeBadge } from './FormBadges';
 
@@ -222,6 +220,8 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
     return (
       b.home_team.toLowerCase().includes(q) ||
       b.away_team.toLowerCase().includes(q) ||
+      zhTeam(b.home_team).toLowerCase().includes(q) ||
+      zhTeam(b.away_team).toLowerCase().includes(q) ||
       b.league_name.toLowerCase().includes(q) ||
       b.selection_label.toLowerCase().includes(q) ||
       b.season_label.toLowerCase().includes(q)
@@ -237,14 +237,10 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
         <thead>
           <tr className="text-slate-400 border-b border-slate-800">
             <th className="py-2.5 text-left">{colTitle}</th>
-            <th className="py-2.5 text-right">注數</th>
+            <th className="py-2.5 text-right">場數</th>
             <th className="py-2.5 text-right">勝/半勝/走/輸</th>
-            <th className="py-2.5 text-right">勝率</th>
+            <th className="py-2.5 text-right">過關率</th>
             <th className="py-2.5 text-right">平均賠率</th>
-            <th className="py-2.5 text-right">平均EV</th>
-            <th className="py-2.5 text-right">總投注額</th>
-            <th className="py-2.5 text-right">淨盈虧</th>
-            <th className="py-2.5 text-right">ROI / Yield</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-800/60">
@@ -255,25 +251,14 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
               <td className="py-2.5 text-right num text-slate-400">
                 {r.wins}/{r.half_wins}/{r.pushes}/{r.losses + r.half_losses}
               </td>
-              <td className="py-2.5 text-right num text-slate-200">{r.win_rate_pct.toFixed(1)}%</td>
-              <td className="py-2.5 text-right num text-slate-300">{r.avg_odds.toFixed(2)}</td>
-              <td className="py-2.5 text-right num text-sky-300">+{r.avg_ev_pct.toFixed(1)}%</td>
-              <td className="py-2.5 text-right num text-slate-300">${r.total_staked.toLocaleString()}</td>
-              <td
-                className={`py-2.5 text-right num font-semibold ${
-                  r.net_profit >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                }`}
-              >
-                {r.net_profit >= 0 ? '+' : ''}${r.net_profit.toLocaleString()}
-              </td>
               <td
                 className={`py-2.5 text-right num font-bold ${
-                  r.roi_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  r.win_rate_pct >= 52 ? 'text-emerald-400' : 'text-sky-300'
                 }`}
               >
-                {r.roi_pct >= 0 ? '+' : ''}
-                {r.roi_pct.toFixed(2)}%
+                {r.win_rate_pct.toFixed(1)}%
               </td>
+              <td className="py-2.5 text-right num text-slate-300">{r.avg_odds.toFixed(2)}</td>
             </tr>
           ))}
         </tbody>
@@ -566,41 +551,23 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
             </div>
           )}
 
-          {/* 8 KPI Cards */}
+          {/* 4 Focused KPI Cards (No fake Net Profit / ROI noise) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
             <KpiCard
-              label="最終資金 (Final Bankroll)"
-              value={`$${result.summary.final_bankroll.toLocaleString()}`}
-              sub={`本金回報 ${result.summary.bankroll_return_pct >= 0 ? '+' : ''}${result.summary.bankroll_return_pct}% (初始 $${result.summary.initial_bankroll.toLocaleString()})`}
-              tone={result.summary.net_profit >= 0 ? 'positive' : 'negative'}
-            />
-            <KpiCard
-              label="淨盈虧 (Net Profit)"
-              value={`${result.summary.net_profit >= 0 ? '+' : ''}$${result.summary.net_profit.toLocaleString()}`}
-              sub={`總流水 $${result.summary.total_staked.toLocaleString()} · 耗時 ${result.summary.elapsed_seconds}s`}
-              tone={result.summary.net_profit >= 0 ? 'positive' : 'negative'}
-            />
-            <KpiCard
-              label="投資回報率 (ROI / Yield)"
-              value={`${result.summary.roi_pct >= 0 ? '+' : ''}${result.summary.roi_pct.toFixed(2)}%`}
-              sub={`平均期望 EV +${result.summary.avg_ev_pct.toFixed(1)}% · 平均賠率 ${result.summary.avg_odds.toFixed(2)}`}
-              tone={result.summary.roi_pct >= 0 ? 'positive' : 'negative'}
-            />
-            <KpiCard
-              label="最大回撤 (Max Drawdown)"
-              value={`-${result.summary.max_drawdown_pct.toFixed(1)}%`}
-              sub={`最大資金回撤 -$${result.summary.max_drawdown_amount.toLocaleString()}`}
-              tone={result.summary.max_drawdown_pct > 30 ? 'negative' : 'neutral'}
-            />
-            <KpiCard
-              label="總模擬注數 / 勝率"
-              value={`${result.summary.bets.toLocaleString()} 注 · ${result.summary.win_rate_pct.toFixed(1)}%`}
-              sub={`評估 ${result.summary.matches_evaluated.toLocaleString()} 場 · 贏${result.summary.wins}/半贏${result.summary.half_wins}/走${result.summary.pushes}/輸${result.summary.losses + result.summary.half_losses}`}
+              label="總符合條件場數"
+              value={result.summary.bets.toLocaleString()}
+              sub={`共評估 ${result.summary.matches_evaluated.toLocaleString()} 場 · 耗時 ${result.summary.elapsed_seconds}s`}
               tone="accent"
             />
             <KpiCard
-              label="夏普比率 / 盈虧比"
-              value={`${result.summary.sharpe_ratio.toFixed(2)} / ${result.summary.profit_factor.toFixed(2)}`}
+              label="整體過關率 (Win Rate)"
+              value={`${result.summary.win_rate_pct.toFixed(1)}%`}
+              sub={`贏${result.summary.wins} / 半贏${result.summary.half_wins} / 走${result.summary.pushes} / 輸${result.summary.losses + result.summary.half_losses}`}
+              tone={result.summary.win_rate_pct >= 52 ? 'positive' : 'neutral'}
+            />
+            <KpiCard
+              label="平均賠率 / 連勝連輸"
+              value={result.summary.avg_odds.toFixed(2)}
               sub={`最長連勝 ${result.summary.longest_win_streak} · 最長連輸 ${result.summary.longest_loss_streak}`}
             />
             <KpiCard
@@ -610,96 +577,11 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
               tone={
                 result.summary.model_brier &&
                 result.summary.bookie_brier &&
-                result.summary.model_brier <= result.summary.bookie_brier + 0.01
+                result.summary.model_brier <= result.summary.bookie_brier + 0.015
                   ? 'positive'
                   : 'neutral'
               }
             />
-            <KpiCard
-              label="Log-Loss 對數損失"
-              value={result.summary.model_logloss ? result.summary.model_logloss.toFixed(4) : '—'}
-              sub={`莊家基準 ${result.summary.bookie_logloss ? result.summary.bookie_logloss.toFixed(4) : '—'} (越低越準)`}
-            />
-          </div>
-
-          {/* Equity Curve & Drawdown Chart */}
-          <div className="bg-[#0f172a] border border-slate-800 rounded-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-100 inline-flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-emerald-400" />
-                資金曲線 (Equity Curve) & 回撤走勢 (Drawdown)
-              </h3>
-              <span className="text-xs text-slate-400">
-                全聯賽按真實比賽日期合併模擬
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <div className="lg:col-span-8 h-72 bg-[#0b1120] border border-slate-800/80 rounded-xl p-3">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={result.equity_curve}>
-                    <defs>
-                      <linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop
-                          offset="5%"
-                          stopColor={result.summary.net_profit >= 0 ? '#10b981' : '#f43f5e'}
-                          stopOpacity={0.35}
-                        />
-                        <stop
-                          offset="95%"
-                          stopColor={result.summary.net_profit >= 0 ? '#10b981' : '#f43f5e'}
-                          stopOpacity={0.02}
-                        />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="date" stroke="#64748b" fontSize={10} minTickGap={40} />
-                    <YAxis stroke="#64748b" fontSize={11} domain={['auto', 'auto']} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#0f172a',
-                        borderColor: '#334155',
-                        borderRadius: '10px',
-                        fontSize: '12px',
-                      }}
-                      formatter={(val: number, name: string) => [
-                        `$${Number(val).toLocaleString()}`,
-                        name === 'bankroll' ? '帳戶資金' : '累計盈虧',
-                      ]}
-                    />
-                    <ReferenceLine y={result.summary.initial_bankroll} stroke="#475569" strokeDasharray="4 4" />
-                    <Area
-                      type="monotone"
-                      dataKey="bankroll"
-                      stroke={result.summary.net_profit >= 0 ? '#10b981' : '#f43f5e'}
-                      strokeWidth={2}
-                      fill="url(#eqGrad)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-
-              <div className="lg:col-span-4 h-72 bg-[#0b1120] border border-slate-800/80 rounded-xl p-3">
-                <div className="text-[11px] text-slate-400 mb-1">回撤幅度 (Drawdown %)</div>
-                <ResponsiveContainer width="100%" height="92%">
-                  <AreaChart data={result.equity_curve}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="date" stroke="#64748b" fontSize={10} minTickGap={50} />
-                    <YAxis stroke="#64748b" fontSize={11} unit="%" domain={['dataMin', 0]} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#0f172a',
-                        borderColor: '#334155',
-                        borderRadius: '10px',
-                        fontSize: '12px',
-                      }}
-                      formatter={(val: number) => [`${val}%`, '回撤']}
-                    />
-                    <Area type="monotone" dataKey="drawdown_pct" stroke="#f43f5e" fill="#f43f5e" fillOpacity={0.22} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
           </div>
 
           {/* Multi-Dimensional Breakdown Tabs */}
@@ -744,15 +626,15 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
                     <BarChart data={result.by_league}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                       <XAxis dataKey="league_name" stroke="#94a3b8" fontSize={12} />
-                      <YAxis stroke="#64748b" fontSize={11} unit="%" />
+                      <YAxis stroke="#64748b" fontSize={11} unit="%" domain={[0, 100]} />
                       <Tooltip
                         contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '12px' }}
-                        formatter={(v: number) => [`${v}%`, 'ROI']}
+                        formatter={(v: number) => [`${v}%`, '過關率']}
                       />
-                      <ReferenceLine y={0} stroke="#475569" />
-                      <Bar dataKey="roi_pct" radius={[6, 6, 0, 0]} maxBarSize={48}>
+                      <ReferenceLine y={50} stroke="#475569" strokeDasharray="3 3" />
+                      <Bar dataKey="win_rate_pct" radius={[6, 6, 0, 0]} maxBarSize={48}>
                         {result.by_league.map((entry, idx) => (
-                          <Cell key={idx} fill={entry.roi_pct >= 0 ? '#10b981' : '#f43f5e'} />
+                          <Cell key={idx} fill={entry.win_rate_pct >= 50 ? '#10b981' : '#38bdf8'} />
                         ))}
                       </Bar>
                     </BarChart>
@@ -772,15 +654,15 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
                     <BarChart data={result.by_season}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                       <XAxis dataKey="label" stroke="#94a3b8" fontSize={12} />
-                      <YAxis stroke="#64748b" fontSize={11} unit="%" />
+                      <YAxis stroke="#64748b" fontSize={11} unit="%" domain={[0, 100]} />
                       <Tooltip
                         contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '12px' }}
-                        formatter={(v: number) => [`${v}%`, 'ROI']}
+                        formatter={(v: number) => [`${v}%`, '過關率']}
                       />
-                      <ReferenceLine y={0} stroke="#475569" />
-                      <Bar dataKey="roi_pct" radius={[6, 6, 0, 0]} maxBarSize={44}>
+                      <ReferenceLine y={50} stroke="#475569" strokeDasharray="3 3" />
+                      <Bar dataKey="win_rate_pct" radius={[6, 6, 0, 0]} maxBarSize={44}>
                         {result.by_season.map((entry, idx) => (
-                          <Cell key={idx} fill={entry.roi_pct >= 0 ? '#10b981' : '#f43f5e'} />
+                          <Cell key={idx} fill={entry.win_rate_pct >= 50 ? '#10b981' : '#38bdf8'} />
                         ))}
                       </Bar>
                     </BarChart>
@@ -852,12 +734,9 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
                         <th className="py-2 text-left">對賽</th>
                         <th className="py-2 text-center">賽果</th>
                         <th className="py-2 text-left">推介盤口</th>
-                        <th className="py-2 text-right">模型勝率</th>
+                        <th className="py-2 text-right">模型機率</th>
                         <th className="py-2 text-right">賠率</th>
-                        <th className="py-2 text-right">EV%</th>
-                        <th className="py-2 text-right">注碼</th>
                         <th className="py-2 text-center">結算</th>
-                        <th className="py-2 text-right">盈虧</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/50">
@@ -866,23 +745,14 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
                           <td className="py-2 num text-slate-400 whitespace-nowrap">{b.match_date}</td>
                           <td className="py-2 text-slate-300 whitespace-nowrap">{b.league_name}</td>
                           <td className="py-2 text-slate-100 font-medium whitespace-nowrap">
-                            {b.home_team} <span className="text-slate-500">vs</span> {b.away_team}
+                            {zhTeam(b.home_team)} <span className="text-slate-500">vs</span> {zhTeam(b.away_team)}
                           </td>
                           <td className="py-2 text-center num font-bold text-slate-200">{b.score}</td>
                           <td className="py-2 text-sky-300 whitespace-nowrap">{b.selection_label}</td>
                           <td className="py-2 text-right num text-slate-300">{(b.model_prob * 100).toFixed(1)}%</td>
                           <td className="py-2 text-right num text-slate-100">{b.odds.toFixed(2)}</td>
-                          <td className="py-2 text-right num text-emerald-400">+{b.ev_pct.toFixed(1)}%</td>
-                          <td className="py-2 text-right num text-slate-300">${b.stake.toFixed(0)}</td>
                           <td className="py-2 text-center">
                             <OutcomeBadge outcome={b.outcome} />
-                          </td>
-                          <td
-                            className={`py-2 text-right num font-semibold ${
-                              b.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            {b.pnl >= 0 ? '+' : ''}${b.pnl.toFixed(1)}
                           </td>
                         </tr>
                       ))}

@@ -12,7 +12,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from scipy.stats import binomtest
 
-from .database import db_session
+from .database import db_session, query_matches
+from .models.analytics import get_fitted_models
+from .models.dixon_coles import DixonColesModel, asian_handicap_outcome
+from .team_zh import LEAGUE_ZH_TO_CODE, to_en_team, to_zh_team
 
 # Canonical display order matching HKJC Asian Handicap lines
 CANONICAL_LINE_ORDER: List[str] = [
@@ -111,7 +114,7 @@ def upsert_pattern_records(records: List[Dict[str, Any]]) -> Dict[str, int]:
                 home_odds = float(r["home_odds"])
                 away_odds = float(r["away_odds"])
                 result = str(r.get("result", "UNMARKED")).strip().upper()
-                if result not in {"HOME_WIN", "AWAY_WIN", "PUSH", "UNMARKED"}:
+                if result not in {"HOME_WIN", "AWAY_WIN", "PUSH", "PENDING", "UNMARKED"}:
                     result = "UNMARKED"
                 zf = r.get("zheng_fan")
                 if zf is not None:
@@ -187,7 +190,7 @@ def compute_pattern_matrix(
     side_filter: str = "ALL",  # ALL | HOME | AWAY
     min_count: int = 1,
 ) -> Dict[str, Any]:
-    sql = "SELECT * FROM hkjc_pattern_records WHERE result != 'UNMARKED'"
+    sql = "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH')"
     params: List[Any] = []
     if league_filter and league_filter != "ALL":
         sql += " AND league = ?"
@@ -199,17 +202,23 @@ def compute_pattern_matrix(
 
     with db_session() as conn:
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        pending_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM hkjc_pattern_records WHERE result = 'PENDING' ORDER BY match_date DESC, id DESC LIMIT 100"
+            ).fetchall()
+        ]
         all_leagues = [
             r["league"]
             for r in conn.execute(
-                "SELECT DISTINCT league FROM hkjc_pattern_records ORDER BY league ASC"
+                "SELECT DISTINCT league FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH') ORDER BY league ASC"
             ).fetchall()
         ]
         total_raw_matches = conn.execute(
-            "SELECT COUNT(*) FROM hkjc_pattern_records WHERE result != 'UNMARKED'"
+            "SELECT COUNT(*) FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH')"
         ).fetchone()[0]
         total_images = conn.execute(
-            "SELECT COUNT(DISTINCT source_image) FROM hkjc_pattern_records WHERE source_image IS NOT NULL"
+            "SELECT COUNT(DISTINCT source_image) FROM hkjc_pattern_records WHERE source_image IS NOT NULL AND result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH')"
         ).fetchone()[0]
 
     # Expand every match into Home side + Away side entries
@@ -407,6 +416,7 @@ def compute_pattern_matrix(
         "summary": {
             "total_matches": total_raw_matches,
             "filtered_matches": len(rows),
+            "pending_count": len(pending_rows),
             "total_images": total_images,
             "leagues_count": len(all_leagues),
             "unique_line_odds": flat_combinations,
@@ -416,6 +426,7 @@ def compute_pattern_matrix(
         "zheng_fan_summary": zf_out,
         "league_summary": leagues_out,
         "line_groups": line_groups,
+        "pending_records": pending_rows,
         "raw_records": rows[:300],
     }
 
@@ -677,3 +688,435 @@ def delete_pattern_record(record_id: int) -> None:
         cur = conn.execute("DELETE FROM hkjc_pattern_records WHERE id = ?", (record_id,))
         if cur.rowcount == 0:
             raise ValueError("Record not found")
+
+
+def settle_pattern_record(
+    record_id: int,
+    result: str,
+    zheng_fan: Optional[str] = None,
+) -> Dict[str, Any]:
+    res = result.strip().upper()
+    if res not in {"HOME_WIN", "AWAY_WIN", "PUSH", "PENDING"}:
+        raise ValueError("Invalid result status")
+    zf = zheng_fan.strip() if zheng_fan else None
+    if zf not in {"正", "反"}:
+        zf = None
+    with db_session() as conn:
+        cur = conn.execute(
+            "UPDATE hkjc_pattern_records SET result = ?, zheng_fan = COALESCE(?, zheng_fan) WHERE id = ?",
+            (res, zf, record_id),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("Record not found")
+        row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
+    return dict(row)
+
+
+def hkjc_line_to_float(line_str: str) -> Optional[float]:
+    s = normalize_hkjc_line(line_str)
+    if not s:
+        return None
+    if "/" in s:
+        parts = s.split("/")
+        try:
+            return round((float(parts[0]) + float(parts[1])) / 2.0, 2)
+        except ValueError:
+            return None
+    try:
+        return round(float(s), 2)
+    except ValueError:
+        return None
+
+
+def _analyze_one_fixture(
+    fx: Dict[str, Any],
+    settled_rows: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    league = str(fx.get("league", "")).strip()
+    home_team = str(fx.get("home_team", "")).strip()
+    away_team = str(fx.get("away_team", "")).strip()
+    home_line = normalize_hkjc_line(str(fx.get("home_line", "")))
+    away_line = normalize_hkjc_line(str(fx.get("away_line", "")))
+    home_odds = float(fx["home_odds"])
+    away_odds = float(fx["away_odds"])
+
+    # 1. Cross-reference HKJC Screenshot Pattern DB
+    def scan_side(target_line: str, target_odds: float) -> Dict[str, Any]:
+        exact_all = {"pass": 0, "fail": 0, "push": 0, "matches": []}
+        exact_league = {"pass": 0, "fail": 0, "push": 0, "matches": []}
+        near_all = {"pass": 0, "fail": 0, "push": 0}
+        near_league = {"pass": 0, "fail": 0, "push": 0}
+
+        for r in settled_rows:
+            res = r["result"]
+            sides = [
+                ("主", r["home_line"], float(r["home_odds"]), "PASS" if res == "HOME_WIN" else ("PUSH" if res == "PUSH" else "FAIL"), r["home_team"], r["away_team"]),
+                ("客", r["away_line"], float(r["away_odds"]), "PASS" if res == "AWAY_WIN" else ("PUSH" if res == "PUSH" else "FAIL"), r["away_team"], r["home_team"]),
+            ]
+            for s_zh, ln, od, out, tm, opp in sides:
+                if ln != target_line:
+                    continue
+                diff = abs(od - target_odds)
+                same_lg = r["league"] == league
+                if diff < 0.005:
+                    key = "pass" if out == "PASS" else ("push" if out == "PUSH" else "fail")
+                    exact_all[key] += 1
+                    exact_all["matches"].append(
+                        {
+                            "date": r["match_date"],
+                            "league": r["league"],
+                            "side": s_zh,
+                            "team": tm,
+                            "opponent": opp,
+                            "outcome": out,
+                            "zheng_fan": r.get("zheng_fan"),
+                        }
+                    )
+                    if same_lg:
+                        exact_league[key] += 1
+                        exact_league["matches"].append(exact_all["matches"][-1])
+                if diff <= 0.035:
+                    key = "pass" if out == "PASS" else ("push" if out == "PUSH" else "fail")
+                    near_all[key] += 1
+                    if same_lg:
+                        near_league[key] += 1
+
+        def pct(d: Dict[str, Any]) -> Optional[float]:
+            dec = d["pass"] + d["fail"]
+            return round(d["pass"] / dec * 100.0, 1) if dec > 0 else None
+
+        return {
+            "line": target_line,
+            "odds": round(target_odds, 2),
+            "exact_all": {**exact_all, "pass_rate_pct": pct(exact_all), "matches": exact_all["matches"][:10]},
+            "exact_league": {**exact_league, "pass_rate_pct": pct(exact_league), "matches": exact_league["matches"][:10]},
+            "near_all": {**near_all, "pass_rate_pct": pct(near_all)},
+            "near_league": {**near_league, "pass_rate_pct": pct(near_league)},
+        }
+
+    home_stats = scan_side(home_line, home_odds)
+    away_stats = scan_side(away_line, away_odds)
+
+    # Check exact pair / mirror matches in screenshot DB (e.g. [0/+0.5]@1.74 vs [0/-0.5]@2.05)
+    pair_matches: List[Dict[str, Any]] = []
+    for r in settled_rows:
+        hl, ho, al, ao = r["home_line"], float(r["home_odds"]), r["away_line"], float(r["away_odds"])
+        direct = (hl == home_line and abs(ho - home_odds) < 0.005 and al == away_line and abs(ao - away_odds) < 0.005)
+        mirror = (hl == away_line and abs(ho - away_odds) < 0.005 and al == home_line and abs(ao - home_odds) < 0.005)
+        if direct or mirror:
+            if direct:
+                mapped_winner = "主" if r["result"] == "HOME_WIN" else ("客" if r["result"] == "AWAY_WIN" else "走盤")
+            else:
+                mapped_winner = "客" if r["result"] == "HOME_WIN" else ("主" if r["result"] == "AWAY_WIN" else "走盤")
+            pair_matches.append(
+                {
+                    "date": r["match_date"],
+                    "league": r["league"],
+                    "home_team": r["home_team"],
+                    "away_team": r["away_team"],
+                    "home_line": hl,
+                    "home_odds": ho,
+                    "away_line": al,
+                    "away_odds": ao,
+                    "match_type": "完全同邊" if direct else "鏡像對調",
+                    "mapped_side_won": mapped_winner,
+                    "zheng_fan": r.get("zheng_fan"),
+                }
+            )
+
+    # 2. Cross-reference 13,116-match European Leagues DB if league & teams match
+    model_ref = None
+    hist_line_ref = None
+    lg_code = LEAGUE_ZH_TO_CODE.get(league)
+    ah_float = hkjc_line_to_float(home_line)
+    if lg_code and ah_float is not None:
+        # Historical line + odds band stats in this league
+        lg_matches = query_matches(leagues=[lg_code])
+        if lg_matches:
+            h_cov = a_cov = p_cnt = 0
+            for m in lg_matches:
+                if m.get("ah_line") is None:
+                    continue
+                if abs(float(m["ah_line"]) - ah_float) < 0.01:
+                    out = asian_handicap_outcome(int(m["fthg"]), int(m["ftag"]), ah_float, "H")
+                    if out in ("WIN", "HALF_WIN"):
+                        h_cov += 1
+                    elif out in ("LOSS", "HALF_LOSS"):
+                        a_cov += 1
+                    else:
+                        p_cnt += 1
+            dec_l = h_cov + a_cov
+            if dec_l >= 5:
+                hist_line_ref = {
+                    "league": league,
+                    "ah_line": home_line,
+                    "total_matches": dec_l + p_cnt,
+                    "home_cover": h_cov,
+                    "away_cover": a_cov,
+                    "push": p_cnt,
+                    "home_cover_pct": round(h_cov / dec_l * 100.0, 1),
+                    "away_cover_pct": round(a_cov / dec_l * 100.0, 1),
+                }
+
+        en_h = to_en_team(home_team)
+        en_a = to_en_team(away_team)
+        if en_h and en_a:
+            try:
+                dc, elo, _ = get_fitted_models(lg_code)
+                if dc.fitted and en_h in dc.team_to_idx and en_a in dc.team_to_idx:
+                    mat, lam_h, lam_a = dc.scoreline_matrix(en_h, en_a)
+                    ah_p = DixonColesModel.asian_handicap_probs(mat, ah_float)
+                    model_ref = {
+                        "home_prob_pct": round(ah_p["home"]["effective_prob"] * 100.0, 1),
+                        "away_prob_pct": round(ah_p["away"]["effective_prob"] * 100.0, 1),
+                        "push_prob_pct": round(ah_p["home"]["p_push"] * 100.0, 1),
+                        "expected_goals": {"home": round(lam_h, 2), "away": round(lam_a, 2)},
+                        "home_elo": round(elo.get_rating(en_h), 0),
+                        "away_elo": round(elo.get_rating(en_a), 0),
+                    }
+            except Exception:
+                pass
+
+    # 3. Synthesize Home vs Away probability signal (clear Bayesian-shrunk blend so tiny samples stay honest!)
+    # Prior starts from vig-removed HKJC odds
+    inv_h = 1.0 / max(home_odds, 1.01)
+    inv_a = 1.0 / max(away_odds, 1.01)
+    prior_h = inv_h / (inv_h + inv_a)
+
+    # Combine pattern DB wins for Home perspective (Home pass + Away fail) vs Away perspective (Away pass + Home fail)
+    # Weight exact matches higher than nearby matches, shrink toward prior with strength k=6
+    exact_h_wins = home_stats["exact_all"]["pass"] + away_stats["exact_all"]["fail"]
+    exact_a_wins = away_stats["exact_all"]["pass"] + home_stats["exact_all"]["fail"]
+    near_h_wins = home_stats["near_all"]["pass"] + away_stats["near_all"]["fail"]
+    near_a_wins = away_stats["near_all"]["pass"] + home_stats["near_all"]["fail"]
+
+    # Weighted pseudo-counts from screenshot DB
+    eff_h = exact_h_wins * 1.0 + max(0, near_h_wins - exact_h_wins) * 0.35
+    eff_a = exact_a_wins * 1.0 + max(0, near_a_wins - exact_a_wins) * 0.35
+    eff_n = eff_h + eff_a
+
+    # Bayesian posterior from screenshot pattern DB
+    k_prior = 6.0
+    pattern_prob_h = (eff_h + k_prior * prior_h) / (eff_n + k_prior)
+
+    if model_ref is not None:
+        model_h = model_ref["home_prob_pct"] / 100.0
+        # Blend screenshot pattern posterior + Dixon-Coles/Elo model
+        w_pat = min(0.65, eff_n / (eff_n + 8.0))
+        final_h = w_pat * pattern_prob_h + (1.0 - w_pat) * model_h
+    else:
+        final_h = pattern_prob_h
+
+    home_pct = round(final_h * 100.0, 1)
+    away_pct = round(100.0 - home_pct, 1)
+
+    if home_pct >= 54.0:
+        recommendation = "HOME"
+        rec_label = f"傾向買主：{home_team} [{home_line}]"
+    elif away_pct >= 54.0:
+        recommendation = "AWAY"
+        rec_label = f"傾向買客：{away_team} [{away_line}]"
+    else:
+        recommendation = "NEUTRAL"
+        rec_label = "五五波 / 樣本暫少（建議觀望）"
+
+    reasons: List[str] = []
+    if pair_matches:
+        hw = sum(1 for p in pair_matches if p["mapped_side_won"] == "主")
+        aw = sum(1 for p in pair_matches if p["mapped_side_won"] == "客")
+        reasons.append(f"截圖庫發現 {len(pair_matches)} 場「完全相同／鏡像水位對」：主邊過 {hw} 次、客邊過 {aw} 次")
+    if home_stats["exact_all"]["pass"] + home_stats["exact_all"]["fail"] > 0:
+        reasons.append(
+            f"主盤 {home_line}@{home_odds:.2f} 截圖庫紀錄：剔 {home_stats['exact_all']['pass']} 次 / 冇剔 {home_stats['exact_all']['fail']} 次"
+        )
+    if away_stats["exact_all"]["pass"] + away_stats["exact_all"]["fail"] > 0:
+        reasons.append(
+            f"客盤 {away_line}@{away_odds:.2f} 截圖庫紀錄：剔 {away_stats['exact_all']['pass']} 次 / 冇剔 {away_stats['exact_all']['fail']} 次"
+        )
+    if home_stats["near_all"]["pass"] + home_stats["near_all"]["fail"] > 0 or away_stats["near_all"]["pass"] + away_stats["near_all"]["fail"] > 0:
+        reasons.append(
+            f"相近水位 (±0.03)：主線過關 {home_stats['near_all']['pass']}/{home_stats['near_all']['pass'] + home_stats['near_all']['fail']} · 客線過關 {away_stats['near_all']['pass']}/{away_stats['near_all']['pass'] + away_stats['near_all']['fail']}"
+        )
+    if model_ref:
+        reasons.append(
+            f"五大聯賽歷史模型 ({home_team} vs {away_team})：主盤過關率 {model_ref['home_prob_pct']}% vs 客盤 {model_ref['away_prob_pct']}%（預期入球 {model_ref['expected_goals']['home']}-{model_ref['expected_goals']['away']}）"
+        )
+    if hist_line_ref:
+        reasons.append(
+            f"同聯賽 8 季開 [{home_line}] 盤路（共 {hist_line_ref['total_matches']} 場）：主隊贏盤 {hist_line_ref['home_cover_pct']}% vs 客隊 {hist_line_ref['away_cover_pct']}%"
+        )
+    if not reasons:
+        reasons.append("目前截圖庫未有相同或相近盤口紀錄（上傳 300+ 張歷史圖後準確度會大幅提升）")
+
+    return {
+        "match_date": str(fx.get("match_date", "")),
+        "kickoff_time": fx.get("kickoff_time"),
+        "league": league,
+        "home_team": home_team,
+        "away_team": away_team,
+        "home_line": home_line,
+        "home_odds": round(home_odds, 2),
+        "away_line": away_line,
+        "away_odds": round(away_odds, 2),
+        "home_prob_pct": home_pct,
+        "away_prob_pct": away_pct,
+        "recommendation": recommendation,
+        "rec_label": rec_label,
+        "sample_strength": "高" if eff_n >= 15 else ("中" if eff_n >= 5 or model_ref else "低（待補更多舊圖）"),
+        "reasons": reasons,
+        "home_db_stats": home_stats,
+        "away_db_stats": away_stats,
+        "pair_matches": pair_matches,
+        "model_ref": model_ref,
+        "hist_line_ref": hist_line_ref,
+    }
+
+
+def analyze_upcoming_fixtures(
+    fixtures: List[Dict[str, Any]],
+    save_as_pending: bool = True,
+) -> Dict[str, Any]:
+    with db_session() as conn:
+        settled_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH') ORDER BY match_date DESC"
+            ).fetchall()
+        ]
+
+    analyzed = []
+    saved_pending = 0
+    for fx in fixtures:
+        try:
+            item = _analyze_one_fixture(fx, settled_rows)
+        except Exception:
+            continue
+
+        pending_id = None
+        if save_as_pending:
+            with db_session() as conn:
+                ex = conn.execute(
+                    """
+                    SELECT id, result FROM hkjc_pattern_records
+                    WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
+                    """,
+                    (item["match_date"], item["home_team"], item["away_team"], item["home_line"]),
+                ).fetchone()
+                if ex:
+                    pending_id = int(ex["id"])
+                else:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO hkjc_pattern_records (
+                            source_image, match_date, kickoff_time, league,
+                            home_team, away_team, home_line, home_odds,
+                            away_line, away_odds, result, zheng_fan
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL)
+                        """,
+                        (
+                            fx.get("source_image") or "upcoming_ask",
+                            item["match_date"],
+                            item["kickoff_time"],
+                            item["league"],
+                            item["home_team"],
+                            item["away_team"],
+                            item["home_line"],
+                            item["home_odds"],
+                            item["away_line"],
+                            item["away_odds"],
+                        ),
+                    )
+                    pending_id = int(cur.lastrowid)
+                    saved_pending += 1
+
+        item["record_id"] = pending_id
+        analyzed.append(item)
+
+    return {
+        "db_settled_matches": len(settled_rows),
+        "fixtures_analyzed": len(analyzed),
+        "saved_pending": saved_pending,
+        "results": analyzed,
+    }
+
+
+UPCOMING_VISION_PROMPT = """你係專門解析香港馬會「足智彩 — 讓球」未開波手機截圖嘅高精準 OCR 分析器。
+請仔細閱讀截圖中每一個**完整顯示**嘅賽事行（頂部或底部被裁切、缺少隊名或盤口線嘅殘缺行請略過）。
+
+每場賽事包含：
+- 頂部日期列：例如 `13/12/2026 星期日`（轉換成 `YYYY-MM-DD`，例如 `2026-12-13`）
+- 聯賽名稱（繁體中文）
+- 主隊名稱（第一行）同 客隊名稱（第二行）
+- 開波時間（例如 `19:00`）
+- 主隊讓球盤口 `[...]` 同賠率
+- 客隊讓球盤口 `[...]` 同賠率
+
+請只輸出純 JSON 陣列（不要加解釋文字），格式如下：
+[
+  {
+    "match_date": "2026-12-13",
+    "kickoff_time": "19:30",
+    "league": "意大利甲組聯賽",
+    "home_team": "拉素",
+    "away_team": "羅馬",
+    "home_line": "0/+0.5",
+    "home_odds": 1.88,
+    "away_line": "0/-0.5",
+    "away_odds": 1.92
+  }
+]"""
+
+
+async def parse_upcoming_screenshot_with_gemini(
+    image_bytes: bytes,
+    mime_type: str,
+    filename: str,
+    api_key: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+    if not key:
+        raise ValueError("請先輸入 Gemini API Key（於上方設定或設定環境變數 GEMINI_API_KEY）")
+
+    b64_img = base64.b64encode(image_bytes).decode("ascii")
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": UPCOMING_VISION_PROMPT},
+                    {"inline_data": {"mime_type": mime_type or "image/jpeg", "data": b64_img}},
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.0,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    last_err = None
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        for model in models_to_try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+            resp = await client.post(url, json=payload)
+            if resp.status_code == 200:
+                data = resp.json()
+                text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "[]")
+                )
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE)
+                parsed = json.loads(cleaned)
+                if not isinstance(parsed, list):
+                    return []
+                for item in parsed:
+                    if isinstance(item, dict):
+                        item["source_image"] = filename
+                return parsed
+            last_err = f"HTTP {resp.status_code}: {resp.text[:240]}"
+            if resp.status_code in (400, 401, 403):
+                break
+
+    raise RuntimeError(f"Gemini Vision 解析失敗 ({filename}): {last_err}")

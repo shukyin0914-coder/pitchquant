@@ -18,6 +18,7 @@ export interface MetaResponse {
   seasons: SeasonInfo[];
   default_leagues: string[];
   default_seasons: string[];
+  team_zh_map?: Record<string, string>;
 }
 
 export interface LeagueCoverage extends LeagueInfo {
@@ -472,6 +473,7 @@ export interface PatternMatrixResponse {
   summary: {
     total_matches: number;
     filtered_matches: number;
+    pending_count: number;
     total_images: number;
     leagues_count: number;
     unique_line_odds: number;
@@ -481,7 +483,65 @@ export interface PatternMatrixResponse {
   zheng_fan_summary: { label: string; matches: number; home_win: number; away_win: number; push: number }[];
   league_summary: { league: string; matches: number; zheng: number; fan: number; home_win: number; away_win: number; push: number }[];
   line_groups: PatternLineGroup[];
+  pending_records: PatternRawRecord[];
   raw_records: PatternRawRecord[];
+}
+
+export interface UpcomingAnalysisMatch {
+  record_id: number | null;
+  match_date: string;
+  kickoff_time: string | null;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: number;
+  away_line: string;
+  away_odds: number;
+  home_prob_pct: number;
+  away_prob_pct: number;
+  recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
+  rec_label: string;
+  sample_strength: string;
+  reasons: string[];
+  pair_matches: {
+    date: string;
+    league: string;
+    home_team: string;
+    away_team: string;
+    home_line: string;
+    home_odds: number;
+    away_line: string;
+    away_odds: number;
+    match_type: string;
+    mapped_side_won: string;
+    zheng_fan: string | null;
+  }[];
+  model_ref: {
+    home_prob_pct: number;
+    away_prob_pct: number;
+    push_prob_pct: number;
+    expected_goals: { home: number; away: number };
+    home_elo: number;
+    away_elo: number;
+  } | null;
+  hist_line_ref: {
+    league: string;
+    ah_line: string;
+    total_matches: number;
+    home_cover: number;
+    away_cover: number;
+    push: number;
+    home_cover_pct: number;
+    away_cover_pct: number;
+  } | null;
+}
+
+export interface UpcomingAnalysisResponse {
+  db_settled_matches: number;
+  fixtures_analyzed: number;
+  saved_pending: number;
+  results: UpcomingAnalysisMatch[];
 }
 
 export interface PatternLookupResponse {
