@@ -9,8 +9,6 @@ services:
     envVars:
       - key: DATABASE_URL
         sync: false
-      - key: GEMINI_API_KEY
-        sync: false
       - key: AUTO_SYNC_ON_EMPTY
         value: "true"
       - key: AUTH_ENABLED

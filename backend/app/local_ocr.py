@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -207,7 +210,96 @@ def _detect_row_markings(
 
 
 def is_local_ocr_available() -> bool:
-    return OCR_BIN.exists() and OCR_BIN.is_file()
+    if OCR_BIN.exists() and OCR_BIN.is_file():
+        return True
+    return shutil.which("tesseract") is not None
+
+
+def _run_tesseract_and_color_grid(image_bytes: bytes, suffix: str) -> Dict[str, Any]:
+    """
+    Cross-platform (Linux Docker / Render Free) offline OCR using Tesseract (chi_tra+eng)
+    + Pillow red/green pixel sampling grid — ZERO API Key required!
+    """
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    width, height = img.size
+
+    # 1. Sample 100x200 red & green intensity grids with Pillow
+    grid_cols, grid_rows = 100, 200
+    red_grid = [[0] * grid_cols for _ in range(grid_rows)]
+    green_grid = [[0] * grid_cols for _ in range(grid_rows)]
+
+    # Downscale cleanly to 300x600 for blazing-fast pixel scan (~15ms in Python)
+    small = img.resize((min(300, width), min(600, height)))
+    sw, sh = small.size
+    pixels = small.load()
+    for py in range(sh):
+        gr = min(grid_rows - 1, (py * grid_rows) // sh)
+        for px in range(sw):
+            r, g, b = pixels[px, py]
+            if r > 165 and g < 85 and b < 85 and (r - g) > 100:
+                gc = min(grid_cols - 1, (px * grid_cols) // sw)
+                red_grid[gr][gc] += 1
+            elif g > 135 and r < 70 and b < 110 and (g - r) > 85:
+                gc = min(grid_cols - 1, (px * grid_cols) // sw)
+                green_grid[gr][gc] += 1
+
+    # 2. Upscale 2x grayscale for crisp Tesseract Traditional Chinese + numbers recognition
+    up_w, up_h = width * 2, height * 2
+    ocr_img = img.resize((up_w, up_h)).convert("L")
+
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp:
+        ocr_img.save(tmp.name, format="PNG")
+        proc = subprocess.run(
+            ["tesseract", tmp.name, "stdout", "-l", "chi_tra+eng", "--psm", "6", "tsv"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+
+    # Group Tesseract words into line/column chunks cleanly
+    word_boxes: List[Dict[str, Any]] = []
+    reader = csv.DictReader(io.StringIO(proc.stdout), delimiter="\t")
+    for row in reader:
+        txt = (row.get("text") or "").strip()
+        if not txt:
+            continue
+        try:
+            conf = float(row.get("conf") or -1)
+            if conf < 15:
+                continue
+            left = int(row["left"]) / up_w
+            top = int(row["top"]) / up_h
+            w = int(row["width"]) / up_w
+            h = int(row["height"]) / up_h
+        except Exception:
+            continue
+        word_boxes.append({"text": txt, "x": left, "y": top, "w": w, "h": h})
+
+    # Merge adjacent tokens on the same horizontal band & same column (x-gap < 0.045)
+    word_boxes.sort(key=lambda z: (round(z["y"] / 0.012), z["x"]))
+    merged: List[Dict[str, Any]] = []
+    for wb in word_boxes:
+        if merged:
+            prev = merged[-1]
+            same_y = abs(wb["y"] - prev["y"]) < 0.014
+            gap_x = wb["x"] - (prev["x"] + prev["w"])
+            # Merge Chinese characters or split date/time tokens within same column
+            if same_y and -0.01 <= gap_x <= 0.032:
+                prev["text"] = prev["text"] + wb["text"]
+                prev["w"] = (wb["x"] + wb["w"]) - prev["x"]
+                continue
+        merged.append(dict(wb))
+
+    return {
+        "width": width,
+        "height": height,
+        "texts": merged,
+        "red_grid": red_grid,
+        "green_grid": green_grid,
+    }
 
 
 def parse_hkjc_screenshot_locally(
@@ -216,21 +308,23 @@ def parse_hkjc_screenshot_locally(
     expect_annotations: bool = False,
 ) -> List[Dict[str, Any]]:
     if not is_local_ocr_available():
-        raise RuntimeError("本機 Apple Vision OCR 執行檔不存在")
+        raise RuntimeError("伺服器未安裝離線 OCR 引擎")
 
     suffix = Path(filename).suffix or ".jpg"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
-        tmp.write(image_bytes)
-        tmp.flush()
-        proc = subprocess.run(
-            [str(OCR_BIN), tmp.name],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=True,
-        )
-
-    raw = json.loads(proc.stdout)
+    if OCR_BIN.exists() and OCR_BIN.is_file():
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
+            tmp.write(image_bytes)
+            tmp.flush()
+            proc = subprocess.run(
+                [str(OCR_BIN), tmp.name],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+        raw = json.loads(proc.stdout)
+    else:
+        raw = _run_tesseract_and_color_grid(image_bytes, suffix)
     texts: List[Dict[str, Any]] = raw.get("texts", [])
     red_grid: List[List[int]] = raw.get("red_grid", [])
     green_grid: List[List[int]] = raw.get("green_grid", [])
