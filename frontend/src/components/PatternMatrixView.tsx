@@ -14,6 +14,8 @@ import {
 import { api } from '../api';
 import { extractOcrAndColorGridInBrowser } from '../browserOcr';
 import type {
+  LeagueOddsEntry,
+  LeagueSideLineGroup,
   PatternLookupResponse,
   PatternMatchRef,
   PatternMatrixResponse,
@@ -59,6 +61,11 @@ export const PatternMatrixView: React.FC = () => {
   const [loading, setLoading] = useState(false);
 
   // Filters for Matrix
+  const [matrixViewMode, setMatrixViewMode] = useState<'by_league' | 'by_line'>('by_league');
+  const [leagueSearch, setLeagueSearch] = useState('');
+  const [onlyPassedOdds, setOnlyPassedOdds] = useState(true);
+  const [expandedLeagues, setExpandedLeagues] = useState<Record<string, boolean>>({});
+  const [selectedOddsPill, setSelectedOddsPill] = useState<string | null>(null);
   const [leagueFilter, setLeagueFilter] = useState('ALL');
   const [zfFilter, setZfFilter] = useState('ALL');
   const [lineFilter, setLineFilter] = useState('ALL');
@@ -368,6 +375,176 @@ export const PatternMatrixView: React.FC = () => {
             </button>
           )}
         </div>
+      </div>
+    );
+  };
+
+  const renderLeagueSideBlock = (
+    leagueName: string,
+    sideKey: 'HOME' | 'AWAY',
+    lines: LeagueSideLineGroup[]
+  ) => {
+    const isHome = sideKey === 'HOME';
+    const filteredLines = lines
+      .map((ln) => ({
+        ...ln,
+        entries: onlyPassedOdds ? ln.entries.filter((e) => e.pass_count > 0) : ln.entries,
+      }))
+      .filter((ln) => ln.entries.length > 0);
+
+    return (
+      <div className="bg-[#090f1d] border border-slate-800/90 rounded-xl p-3 space-y-2.5">
+        <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
+          <span
+            className={`inline-flex items-center gap-1.5 text-xs font-black ${
+              isHome ? 'text-emerald-300' : 'text-sky-300'
+            }`}
+          >
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] ${
+                isHome
+                  ? 'bg-emerald-500/20 border border-emerald-500/40'
+                  : 'bg-sky-500/20 border border-sky-500/40'
+              }`}
+            >
+              {isHome ? '主' : '客'}
+            </span>
+            {isHome ? '主場讓球盤路' : '作客讓球盤路'}
+          </span>
+          <span className="text-[11px] text-slate-400 num">{filteredLines.length} 條盤口</span>
+        </div>
+
+        {filteredLines.length === 0 ? (
+          <div className="text-[11px] text-slate-500 py-3 text-center">
+            {onlyPassedOdds ? '此篩選下未有過關倍率紀錄（可切換「顯示全部倍率」）' : '暫無紀錄'}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {filteredLines.map((ln) => {
+              const selectedEntry: LeagueOddsEntry | undefined = ln.entries.find(
+                (e) => selectedOddsPill === `${leagueName}|${sideKey}|${ln.line}|${e.odds_str}`
+              );
+              return (
+                <div
+                  key={`${leagueName}_${sideKey}_${ln.line}`}
+                  className="bg-[#0f172a]/70 border border-slate-800/80 rounded-lg p-2.5 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-100 num font-black text-xs">
+                      [{ln.line}]
+                    </span>
+                    <div className="flex items-center gap-2 text-[11px] num">
+                      <span className="text-emerald-400 font-bold">剔 {ln.pass_total}</span>
+                      <span className="text-rose-400">冇 {ln.fail_total}</span>
+                      {ln.push_total > 0 && (
+                        <span className="text-amber-300">走 {ln.push_total}</span>
+                      )}
+                      <span
+                        className={`font-bold ${
+                          ln.pass_rate_pct >= 60
+                            ? 'text-emerald-300'
+                            : ln.pass_rate_pct >= 45
+                            ? 'text-sky-300'
+                            : 'text-rose-300'
+                        }`}
+                      >
+                        {ln.pass_rate_pct}%
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Exact Odds Pills */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {ln.entries.map((e) => {
+                      const pillKey = `${leagueName}|${sideKey}|${ln.line}|${e.odds_str}`;
+                      const isSelected = selectedOddsPill === pillKey;
+                      const dec = e.pass_count + e.fail_count;
+                      const toneCls =
+                        e.pass_count === 0
+                          ? 'bg-slate-900/90 border-slate-700/80 text-slate-400'
+                          : e.pass_rate_pct >= 65
+                          ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-200'
+                          : e.pass_rate_pct >= 45
+                          ? 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                          : 'bg-rose-500/10 border-rose-500/35 text-rose-200';
+                      return (
+                        <button
+                          key={pillKey}
+                          type="button"
+                          onClick={() => setSelectedOddsPill(isSelected ? null : pillKey)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] num cursor-pointer touch-manipulation transition ${toneCls} ${
+                            isSelected ? 'ring-2 ring-amber-400/80' : ''
+                          }`}
+                        >
+                          <span className="font-black">@{e.odds_str}</span>
+                          <span className="text-[10px] opacity-90">
+                            ✓{e.pass_count}/{dec}
+                          </span>
+                          <span className="text-[10px] font-bold">({e.pass_rate_pct}%)</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Expanded Match Details for Selected Odds Pill */}
+                  {selectedEntry && (
+                    <div className="mt-1.5 pt-2 border-t border-slate-800 space-y-1.5 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-slate-300">
+                        <span className="font-bold num">
+                          {leagueName} · {isHome ? '主' : '客'} [{ln.line}]@{selectedEntry.odds_str}
+                        </span>
+                        <span className="num text-[10px] text-slate-400">
+                          正 {selectedEntry.zheng_pass}/{selectedEntry.zheng_pass + selectedEntry.zheng_fail} · 反{' '}
+                          {selectedEntry.fan_pass}/{selectedEntry.fan_pass + selectedEntry.fan_fail}
+                        </span>
+                      </div>
+                      {selectedEntry.pass_matches.map((m, idx) => (
+                        <div key={`p_${idx}`} className="flex flex-wrap items-center gap-1.5 text-emerald-200">
+                          <span className="px-1 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">
+                            ✓過關
+                          </span>
+                          <span className="font-semibold">{m.team}</span>
+                          <span className="text-slate-500">vs {m.opponent}</span>
+                          <span className="num text-[10px] text-slate-500">{m.date}</span>
+                          {m.zheng_fan && (
+                            <span className="px-1 rounded bg-slate-800 text-amber-300 text-[10px] font-bold">
+                              {m.zheng_fan}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                      {selectedEntry.fail_matches.map((m, idx) => (
+                        <div key={`f_${idx}`} className="flex flex-wrap items-center gap-1.5 text-rose-200/85">
+                          <span className="px-1 rounded bg-rose-500/20 text-rose-300 font-bold text-[10px]">
+                            ✗未過
+                          </span>
+                          <span>{m.team}</span>
+                          <span className="text-slate-500">vs {m.opponent}</span>
+                          <span className="num text-[10px] text-slate-500">{m.date}</span>
+                          {m.zheng_fan && (
+                            <span className="px-1 rounded bg-slate-800 text-amber-300 text-[10px] font-bold">
+                              {m.zheng_fan}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                      {selectedEntry.push_matches.map((m, idx) => (
+                        <div key={`u_${idx}`} className="flex flex-wrap items-center gap-1.5 text-amber-200/90">
+                          <span className="px-1 rounded bg-amber-500/20 text-amber-300 font-bold text-[10px]">
+                            —走盤
+                          </span>
+                          <span>{m.team}</span>
+                          <span className="text-slate-500">vs {m.opponent}</span>
+                          <span className="num text-[10px] text-slate-500">{m.date}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   };
@@ -845,6 +1022,32 @@ export const PatternMatrixView: React.FC = () => {
 
           {/* Filters + Exact-Odds Grouped Breakdown */}
           <div className="bg-[#0f172a] border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-3.5">
+            {/* View Mode Toggle: By League (League -> Home/Away -> Line -> Odds) vs By Line */}
+            <div className="grid grid-cols-2 gap-1.5 bg-[#0b1120] p-1 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setMatrixViewMode('by_league')}
+                className={`py-2 px-2.5 rounded-lg text-xs font-bold transition cursor-pointer touch-manipulation ${
+                  matrixViewMode === 'by_league'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200'
+                }`}
+              >
+                按聯賽分類（主客 × 盤口 × 倍率）
+              </button>
+              <button
+                type="button"
+                onClick={() => setMatrixViewMode('by_line')}
+                className={`py-2 px-2.5 rounded-lg text-xs font-bold transition cursor-pointer touch-manipulation ${
+                  matrixViewMode === 'by_line'
+                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200'
+                }`}
+              >
+                按讓球盤口總表
+              </button>
+            </div>
+
             <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 border-b border-slate-800 pb-3">
               <button
                 type="button"
@@ -931,6 +1134,117 @@ export const PatternMatrixView: React.FC = () => {
 
             {loading || !data ? (
               <div className="py-12 text-center text-slate-400 text-xs">載入盤路大表中...</div>
+            ) : matrixViewMode === 'by_league' ? (
+              <div className="space-y-3">
+                {/* League search + Pass-only toggle */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={leagueSearch}
+                      onChange={(e) => setLeagueSearch(e.target.value)}
+                      placeholder="搜尋聯賽（如 英格蘭、西班牙、意大利、德國、日本...）"
+                      className="w-full bg-[#0b1120] border border-slate-700 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOnlyPassedOdds((v) => !v)}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer touch-manipulation transition shrink-0 ${
+                      onlyPassedOdds
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                        : 'bg-[#0b1120] text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    {onlyPassedOdds ? '✓ 只睇曾成功過關倍率' : '顯示全部倍率（含 0 過關）'}
+                  </button>
+                </div>
+
+                {(() => {
+                  const kw = leagueSearch.trim().toLowerCase();
+                  const filteredLeagues = (data.league_breakdowns || []).filter((lg) =>
+                    kw ? lg.league.toLowerCase().includes(kw) : true
+                  );
+                  if (filteredLeagues.length === 0) {
+                    return (
+                      <div className="py-10 text-center text-slate-500 text-xs">
+                        搵唔到符合條件嘅聯賽紀錄。
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="space-y-3">
+                      <div className="text-[11px] text-slate-400 flex items-center justify-between px-1">
+                        <span>
+                          共 <span className="num text-slate-200 font-bold">{filteredLeagues.length}</span> 個聯賽 · 點擊任何「@賠率」標籤可查看過去球隊明細
+                        </span>
+                      </div>
+                      {filteredLeagues.map((lg, idx) => {
+                        const isOpen =
+                          expandedLeagues[lg.league] !== undefined
+                            ? expandedLeagues[lg.league]
+                            : idx < 3 || !!kw || leagueFilter !== 'ALL';
+                        const showHome = sideFilter === 'ALL' || sideFilter === 'HOME';
+                        const showAway = sideFilter === 'ALL' || sideFilter === 'AWAY';
+                        return (
+                          <div
+                            key={lg.league}
+                            className="bg-[#0b1120] border border-slate-800/90 rounded-xl overflow-hidden"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedLeagues((prev) => ({
+                                  ...prev,
+                                  [lg.league]: !isOpen,
+                                }))
+                              }
+                              className="w-full px-3.5 py-3 bg-slate-900/95 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer touch-manipulation hover:bg-slate-900"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-sm font-black text-slate-100 truncate">
+                                  {lg.league}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-slate-800 text-sky-300 num text-[11px] font-bold shrink-0">
+                                  {lg.matches} 場
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2.5 text-[11px] num shrink-0">
+                                <span className="text-emerald-400 font-semibold">
+                                  主過 {lg.home_win}
+                                </span>
+                                <span className="text-sky-400 font-semibold">
+                                  客過 {lg.away_win}
+                                </span>
+                                {lg.push > 0 && (
+                                  <span className="text-amber-300">走 {lg.push}</span>
+                                )}
+                                <span className="text-slate-400 font-sans ml-1">
+                                  {isOpen ? '▲' : '▼'}
+                                </span>
+                              </div>
+                            </button>
+
+                            {isOpen && (
+                              <div
+                                className={`p-3 grid grid-cols-1 ${
+                                  showHome && showAway ? 'lg:grid-cols-2' : ''
+                                } gap-3`}
+                              >
+                                {showHome &&
+                                  renderLeagueSideBlock(lg.league, 'HOME', lg.home_lines)}
+                                {showAway &&
+                                  renderLeagueSideBlock(lg.league, 'AWAY', lg.away_lines)}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
             ) : data.line_groups.length === 0 ? (
               <div className="py-10 text-center text-slate-500 text-xs">
                 呢個篩選條件下未有紀錄。

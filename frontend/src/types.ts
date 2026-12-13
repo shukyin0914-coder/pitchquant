@@ -469,6 +469,44 @@ export interface PatternRawRecord {
   zheng_fan: string | null;
 }
 
+export interface LeagueOddsEntry {
+  odds: number;
+  odds_str: string;
+  pass_count: number;
+  fail_count: number;
+  push_count: number;
+  total_count: number;
+  pass_rate_pct: number;
+  zheng_pass: number;
+  zheng_fail: number;
+  fan_pass: number;
+  fan_fail: number;
+  pass_matches: PatternMatchRef[];
+  fail_matches: PatternMatchRef[];
+  push_matches: PatternMatchRef[];
+}
+
+export interface LeagueSideLineGroup {
+  line: string;
+  pass_total: number;
+  fail_total: number;
+  push_total: number;
+  pass_rate_pct: number;
+  entries: LeagueOddsEntry[];
+}
+
+export interface LeagueBreakdown {
+  league: string;
+  matches: number;
+  home_win: number;
+  away_win: number;
+  push: number;
+  zheng: number;
+  fan: number;
+  home_lines: LeagueSideLineGroup[];
+  away_lines: LeagueSideLineGroup[];
+}
+
 export interface PatternMatrixResponse {
   summary: {
     total_matches: number;
@@ -482,6 +520,7 @@ export interface PatternMatrixResponse {
   available_lines: string[];
   zheng_fan_summary: { label: string; matches: number; home_win: number; away_win: number; push: number }[];
   league_summary: { league: string; matches: number; zheng: number; fan: number; home_win: number; away_win: number; push: number }[];
+  league_breakdowns: LeagueBreakdown[];
   line_groups: PatternLineGroup[];
   pending_records: PatternRawRecord[];
   raw_records: PatternRawRecord[];

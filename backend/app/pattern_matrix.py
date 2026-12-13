@@ -231,6 +231,10 @@ def compute_pattern_matrix(
     # Expand every match into Home side + Away side entries
     # Structure: by_line[line][odds_str] -> stats
     by_line: Dict[str, Dict[str, Dict[str, Any]]] = defaultdict(dict)
+    # Structure: by_league_side[league][side_key('HOME'|'AWAY')][line][odds_str] -> stats
+    by_league_side: Dict[str, Dict[str, Dict[str, Dict[str, Dict[str, Any]]]]] = defaultdict(
+        lambda: {"HOME": defaultdict(dict), "AWAY": defaultdict(dict)}
+    )
     line_totals: Dict[str, Dict[str, int]] = defaultdict(
         lambda: {"pass": 0, "fail": 0, "push": 0, "zheng": 0, "fan": 0}
     )
@@ -331,6 +335,43 @@ def compute_pattern_matrix(
             elif zf == "反":
                 line_totals[line_str]["fan"] += 1
 
+            # Also accumulate per-league -> home/away -> line -> exact odds breakdown
+            side_key = "HOME" if side_zh == "主" else "AWAY"
+            lg_bucket = by_league_side[lg][side_key][line_str]
+            if odds_key not in lg_bucket:
+                lg_bucket[odds_key] = {
+                    "odds": round(odds_val, 2),
+                    "odds_str": odds_key,
+                    "pass_count": 0,
+                    "fail_count": 0,
+                    "push_count": 0,
+                    "zheng_pass": 0,
+                    "zheng_fail": 0,
+                    "fan_pass": 0,
+                    "fan_fail": 0,
+                    "pass_matches": [],
+                    "fail_matches": [],
+                    "push_matches": [],
+                }
+            lcell = lg_bucket[odds_key]
+            if outcome == "PASS":
+                lcell["pass_count"] += 1
+                lcell["pass_matches"].append(match_item)
+                if zf == "正":
+                    lcell["zheng_pass"] += 1
+                elif zf == "反":
+                    lcell["fan_pass"] += 1
+            elif outcome == "FAIL":
+                lcell["fail_count"] += 1
+                lcell["fail_matches"].append(match_item)
+                if zf == "正":
+                    lcell["zheng_fail"] += 1
+                elif zf == "反":
+                    lcell["fan_fail"] += 1
+            else:
+                lcell["push_count"] += 1
+                lcell["push_matches"].append(match_item)
+
     # Format grouped output sorted canonically by line, then by odds ascending
     sorted_lines = sorted(
         by_line.keys(),
@@ -419,6 +460,75 @@ def compute_pattern_matrix(
     )
     zf_out = [{"label": k, **v} for k, v in zf_summary.items()]
 
+    # Build hierarchical League -> Home/Away -> Handicap Line -> Exact Odds breakdown
+    def _build_side_lines(side_dict: Dict[str, Dict[str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        out_lines: List[Dict[str, Any]] = []
+        ordered_lns = sorted(side_dict.keys(), key=lambda x: (LINE_RANK.get(x, 999), x))
+        for ln in ordered_lns:
+            entries = []
+            l_pass = l_fail = l_push = 0
+            for ok in sorted(side_dict[ln].keys(), key=lambda x: float(x)):
+                c = side_dict[ln][ok]
+                tot = c["pass_count"] + c["fail_count"] + c["push_count"]
+                if tot < min_count:
+                    continue
+                dec = c["pass_count"] + c["fail_count"]
+                pr = round(c["pass_count"] / dec * 100.0, 1) if dec > 0 else 0.0
+                l_pass += c["pass_count"]
+                l_fail += c["fail_count"]
+                l_push += c["push_count"]
+                entries.append(
+                    {
+                        "odds": c["odds"],
+                        "odds_str": c["odds_str"],
+                        "pass_count": c["pass_count"],
+                        "fail_count": c["fail_count"],
+                        "push_count": c["push_count"],
+                        "total_count": tot,
+                        "pass_rate_pct": pr,
+                        "zheng_pass": c["zheng_pass"],
+                        "zheng_fail": c["zheng_fail"],
+                        "fan_pass": c["fan_pass"],
+                        "fan_fail": c["fan_fail"],
+                        "pass_matches": c["pass_matches"],
+                        "fail_matches": c["fail_matches"],
+                        "push_matches": c["push_matches"],
+                    }
+                )
+            if entries:
+                ldec = l_pass + l_fail
+                out_lines.append(
+                    {
+                        "line": ln,
+                        "pass_total": l_pass,
+                        "fail_total": l_fail,
+                        "push_total": l_push,
+                        "pass_rate_pct": round(l_pass / ldec * 100.0, 1) if ldec > 0 else 0.0,
+                        "entries": entries,
+                    }
+                )
+        return out_lines
+
+    league_breakdowns: List[Dict[str, Any]] = []
+    for lg_item in leagues_out:
+        lg_name = lg_item["league"]
+        home_lines = _build_side_lines(by_league_side[lg_name]["HOME"])
+        away_lines = _build_side_lines(by_league_side[lg_name]["AWAY"])
+        if home_lines or away_lines:
+            league_breakdowns.append(
+                {
+                    "league": lg_name,
+                    "matches": lg_item["matches"],
+                    "home_win": lg_item["home_win"],
+                    "away_win": lg_item["away_win"],
+                    "push": lg_item["push"],
+                    "zheng": lg_item["zheng"],
+                    "fan": lg_item["fan"],
+                    "home_lines": home_lines,
+                    "away_lines": away_lines,
+                }
+            )
+
     return {
         "summary": {
             "total_matches": total_raw_matches,
@@ -432,6 +542,7 @@ def compute_pattern_matrix(
         "available_lines": sorted_lines,
         "zheng_fan_summary": zf_out,
         "league_summary": leagues_out,
+        "league_breakdowns": league_breakdowns,
         "line_groups": line_groups,
         "pending_records": pending_rows,
         "raw_records": rows[:300],
