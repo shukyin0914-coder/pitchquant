@@ -7,6 +7,8 @@ from typing import Dict, List
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+SCREENSHOTS_DIR = DATA_DIR / "screenshots"
+SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 _env_db = os.getenv("PITCHQUANT_DB_PATH", "").strip()
 if _env_db:

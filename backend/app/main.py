@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
+import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
@@ -20,7 +23,7 @@ from .auth import (
     verify_credentials,
     verify_session_token,
 )
-from .config import AVAILABLE_SEASONS, DEFAULT_LEAGUES, DEFAULT_SEASONS, LEAGUES, SEASON_LABELS, STATIC_DIR
+from .config import AVAILABLE_SEASONS, DEFAULT_LEAGUES, DEFAULT_SEASONS, LEAGUES, SCREENSHOTS_DIR, SEASON_LABELS, STATIC_DIR
 from .database import db_session, init_db, is_postgres
 from .hkjc_vault import (
     delete_hkjc_fixture,
@@ -689,6 +692,20 @@ def patterns_lookup(
     return lookup_line_odds(line=line, odds=odds, league=league, tolerance=tolerance)
 
 
+def _archive_screenshot(img_bytes: bytes, orig_filename: str) -> str:
+    """Save a deduplicated copy of uploaded screenshot into backend/data/screenshots/."""
+    digest = hashlib.sha256(img_bytes).hexdigest()[:12]
+    ext = Path(orig_filename or "screenshot.jpg").suffix.lower()
+    if ext not in {".jpg", ".jpeg", ".png", ".webp", ".heic"}:
+        ext = ".jpg"
+    stem = re.sub(r"[^a-zA-Z0-9_\-]+", "_", Path(orig_filename or "img").stem)[:40] or "img"
+    saved_name = f"{digest}_{stem}{ext}"
+    dest = SCREENSHOTS_DIR / saved_name
+    if not dest.exists():
+        dest.write_bytes(img_bytes)
+    return saved_name
+
+
 @app.post("/api/patterns/upload-screenshot")
 async def upload_pattern_screenshot(
     file: UploadFile = File(...),
@@ -697,20 +714,21 @@ async def upload_pattern_screenshot(
     img_bytes = await file.read()
     if not img_bytes:
         raise HTTPException(status_code=400, detail="圖片檔案為空")
+    archived_name = _archive_screenshot(img_bytes, file.filename or "screenshot.jpg")
     key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     try:
         if key:
             parsed = await parse_hkjc_screenshot_with_gemini(
                 image_bytes=img_bytes,
                 mime_type=file.content_type or "image/jpeg",
-                filename=file.filename or "screenshot.jpg",
+                filename=archived_name,
                 api_key=key,
             )
             engine = "gemini"
         elif is_local_ocr_available():
             parsed = parse_hkjc_screenshot_locally(
                 image_bytes=img_bytes,
-                filename=file.filename or "screenshot.jpg",
+                filename=archived_name,
                 expect_annotations=True,
             )
             engine = "apple_vision_local"
@@ -719,6 +737,7 @@ async def upload_pattern_screenshot(
         stats = upsert_pattern_records(parsed)
         return {
             "filename": file.filename,
+            "archived_as": archived_name,
             "engine": engine,
             "matches_extracted": len(parsed),
             **stats,
@@ -728,6 +747,32 @@ async def upload_pattern_screenshot(
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/patterns/reprocess-archive")
+async def reprocess_archived_screenshots() -> Dict[str, Any]:
+    """Re-run local OCR on all archived screenshots in backend/data/screenshots/."""
+    if not is_local_ocr_available():
+        raise HTTPException(status_code=400, detail="本機離線 OCR 未就緒")
+    exts = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
+    files = sorted([p for p in SCREENSHOTS_DIR.iterdir() if p.is_file() and p.suffix.lower() in exts])
+    inserted = updated = skipped = errors = 0
+    for p in files:
+        try:
+            parsed = parse_hkjc_screenshot_locally(p.read_bytes(), filename=p.name, expect_annotations=True)
+            st = upsert_pattern_records(parsed)
+            inserted += st["inserted"]
+            updated += st["updated"]
+            skipped += st["skipped"]
+        except Exception:
+            errors += 1
+    return {
+        "archived_files": len(files),
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+        "errors": errors,
+    }
 
 
 @app.post("/api/patterns/seed-sample")
