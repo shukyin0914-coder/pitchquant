@@ -30,6 +30,15 @@ from .hkjc_vault import (
     settle_hkjc_fixture,
 )
 from .ingestion import import_custom_csv, sync_football_data
+from .pattern_matrix import (
+    compute_pattern_matrix,
+    delete_pattern_record,
+    export_pattern_matrix_csv,
+    lookup_line_odds,
+    parse_hkjc_screenshot_with_gemini,
+    seed_initial_7_screenshots,
+    upsert_pattern_records,
+)
 from .models.analytics import (
     _MODEL_CACHE,
     compute_league_trends,
@@ -612,6 +621,88 @@ def export_hkjc_csv() -> Response:
         content=csv_text.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=pitchquant_hkjc_vault.csv"},
+    )
+
+
+# -------------------- HKJC Screenshot Pattern Matrix (300+ Screenshots) --------------------
+
+
+@app.get("/api/patterns/matrix")
+def get_patterns_matrix(
+    league: Optional[str] = None,
+    zheng_fan: Optional[str] = None,
+    line: Optional[str] = None,
+    side: str = "ALL",
+    min_count: int = 1,
+) -> Dict[str, Any]:
+    return compute_pattern_matrix(
+        league_filter=league,
+        zheng_fan_filter=zheng_fan,
+        line_filter=line,
+        side_filter=side,
+        min_count=max(1, min_count),
+    )
+
+
+@app.get("/api/patterns/lookup")
+def patterns_lookup(
+    line: str,
+    odds: float,
+    league: Optional[str] = None,
+    tolerance: float = 0.03,
+) -> Dict[str, Any]:
+    return lookup_line_odds(line=line, odds=odds, league=league, tolerance=tolerance)
+
+
+@app.post("/api/patterns/upload-screenshot")
+async def upload_pattern_screenshot(
+    file: UploadFile = File(...),
+    gemini_api_key: Optional[str] = Form(None),
+) -> Dict[str, Any]:
+    img_bytes = await file.read()
+    if not img_bytes:
+        raise HTTPException(status_code=400, detail="圖片檔案為空")
+    try:
+        parsed = await parse_hkjc_screenshot_with_gemini(
+            image_bytes=img_bytes,
+            mime_type=file.content_type or "image/jpeg",
+            filename=file.filename or "screenshot.jpg",
+            api_key=gemini_api_key,
+        )
+        stats = upsert_pattern_records(parsed)
+        return {
+            "filename": file.filename,
+            "matches_extracted": len(parsed),
+            **stats,
+            "records": parsed,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/patterns/seed-sample")
+def seed_sample_patterns() -> Dict[str, int]:
+    return seed_initial_7_screenshots()
+
+
+@app.delete("/api/patterns/records/{record_id}")
+def remove_pattern_record(record_id: int) -> Dict[str, int]:
+    try:
+        delete_pattern_record(record_id)
+        return {"deleted": record_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/patterns/export")
+def export_patterns_csv() -> Response:
+    csv_text = export_pattern_matrix_csv()
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=pitchquant_pattern_matrix.csv"},
     )
 
 

@@ -5,6 +5,8 @@ import type {
   MatchPredictResponse,
   MetaResponse,
   OverviewResponse,
+  PatternLookupResponse,
+  PatternMatrixResponse,
   SavedBet,
   TeamProfileResponse,
 } from './types';
@@ -198,6 +200,59 @@ export const api = {
     ),
   deleteHkjcFixture: (fixtureId: number) =>
     request<{ deleted: number }>(`/hkjc/fixtures/${fixtureId}`, {
+      method: 'DELETE',
+    }),
+  getPatternMatrix: (params: {
+    league?: string;
+    zheng_fan?: string;
+    line?: string;
+    side?: string;
+    min_count?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.league && params.league !== 'ALL') qs.set('league', params.league);
+    if (params.zheng_fan && params.zheng_fan !== 'ALL') qs.set('zheng_fan', params.zheng_fan);
+    if (params.line && params.line !== 'ALL') qs.set('line', params.line);
+    if (params.side && params.side !== 'ALL') qs.set('side', params.side);
+    if (params.min_count && params.min_count > 1) qs.set('min_count', String(params.min_count));
+    return request<PatternMatrixResponse>(`/patterns/matrix?${qs.toString()}`);
+  },
+  lookupPattern: (line: string, odds: number, league = 'ALL') => {
+    const qs = new URLSearchParams({ line, odds: String(odds) });
+    if (league && league !== 'ALL') qs.set('league', league);
+    return request<PatternLookupResponse>(`/patterns/lookup?${qs.toString()}`);
+  },
+  uploadPatternScreenshot: async (file: File, geminiApiKey?: string) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (geminiApiKey && geminiApiKey.trim()) {
+      fd.append('gemini_api_key', geminiApiKey.trim());
+    }
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/patterns/upload-screenshot`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: fd,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return res.json() as Promise<{
+      filename: string;
+      matches_extracted: number;
+      inserted: number;
+      updated: number;
+      skipped: number;
+    }>;
+  },
+  seedSamplePatterns: () =>
+    request<{ inserted: number; updated: number; skipped: number }>('/patterns/seed-sample', {
+      method: 'POST',
+    }),
+  deletePatternRecord: (recordId: number) =>
+    request<{ deleted: number }>(`/patterns/records/${recordId}`, {
       method: 'DELETE',
     }),
 };

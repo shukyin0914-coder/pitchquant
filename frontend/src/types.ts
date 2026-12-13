@@ -408,3 +408,80 @@ export interface HkjcVaultResponse {
   };
   fixtures: HkjcVaultFixture[];
 }
+
+export interface PatternOddsEntry {
+  line: string;
+  odds: number;
+  odds_str: string;
+  pass_count: number;
+  fail_count: number;
+  push_count: number;
+  total_count: number;
+  pass_rate_pct: number;
+  roi_pct: number;
+  p_value: number | null;
+  significant: boolean;
+  pass_leagues: { league: string; count: number }[];
+  fail_leagues: { league: string; count: number }[];
+  push_leagues: { league: string; count: number }[];
+  zheng_pass: number;
+  zheng_fail: number;
+  fan_pass: number;
+  fan_fail: number;
+}
+
+export interface PatternLineGroup {
+  line: string;
+  pass_total: number;
+  fail_total: number;
+  push_total: number;
+  pass_rate_pct: number;
+  odds_count: number;
+  entries: PatternOddsEntry[];
+}
+
+export interface PatternRawRecord {
+  id: number;
+  source_image: string | null;
+  match_date: string;
+  kickoff_time: string | null;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: number;
+  away_line: string;
+  away_odds: number;
+  result: string;
+  zheng_fan: string | null;
+}
+
+export interface PatternMatrixResponse {
+  summary: {
+    total_matches: number;
+    filtered_matches: number;
+    total_images: number;
+    leagues_count: number;
+    unique_line_odds: number;
+  };
+  available_leagues: string[];
+  available_lines: string[];
+  zheng_fan_summary: { label: string; matches: number; home_win: number; away_win: number; push: number }[];
+  league_summary: { league: string; matches: number; zheng: number; fan: number; home_win: number; away_win: number; push: number }[];
+  line_groups: PatternLineGroup[];
+  raw_records: PatternRawRecord[];
+}
+
+export interface PatternLookupResponse {
+  query: { line: string; odds: number; league: string; tolerance: number };
+  exact: PatternOddsEntry | null;
+  nearby_summary: {
+    pass_count: number;
+    fail_count: number;
+    push_count: number;
+    total_count: number;
+    pass_rate_pct: number;
+    roi_pct: number;
+  };
+  nearby_entries: PatternOddsEntry[];
+}

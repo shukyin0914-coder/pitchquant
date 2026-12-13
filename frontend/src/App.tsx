@@ -4,6 +4,7 @@ import {
   BarChart3,
   Compass,
   Database,
+  Grid3X3,
   LayoutDashboard,
   LogOut,
   RefreshCw,
@@ -15,12 +16,13 @@ import type { MetaResponse, OverviewResponse } from './types';
 import { OverviewView } from './components/OverviewView';
 import { BacktestView } from './components/BacktestView';
 import { MatchAnalyzerView } from './components/MatchAnalyzerView';
+import { PatternMatrixView } from './components/PatternMatrixView';
 import { HkjcVaultView } from './components/HkjcVaultView';
 import { ExplorerView } from './components/ExplorerView';
 import { DataLedgerView } from './components/DataLedgerView';
 import { LoginView } from './components/LoginView';
 
-type TabId = 'overview' | 'backtest' | 'analyzer' | 'hkjc' | 'explorer' | 'data';
+type TabId = 'overview' | 'backtest' | 'analyzer' | 'patterns' | 'hkjc' | 'explorer' | 'data';
 
 const NAV_ITEMS: {
   id: TabId;
@@ -33,7 +35,8 @@ const NAV_ITEMS: {
   { id: 'overview', label: '數據總覽', mobileLabel: '總覽', sub: 'Overview & Elo', mobileBottom: true, icon: LayoutDashboard },
   { id: 'backtest', label: '多年歷史回測', mobileLabel: '回測', sub: 'Walk-Forward Lab', mobileBottom: true, icon: BarChart3 },
   { id: 'analyzer', label: '賽事分析推介', mobileLabel: '分析', sub: 'Value Bet Finder', mobileBottom: true, icon: Target },
-  { id: 'hkjc', label: '馬會儲盤庫', mobileLabel: '儲盤', sub: 'HKJC Odds Vault', mobileBottom: true, icon: Archive },
+  { id: 'patterns', label: '截圖盤路表', mobileLabel: '盤路表', sub: 'HKJC Odds Matrix', mobileBottom: true, icon: Grid3X3 },
+  { id: 'hkjc', label: '馬會即時儲盤', mobileLabel: '儲盤', sub: 'HKJC Odds Vault', mobileBottom: false, icon: Archive },
   { id: 'explorer', label: '球隊數據庫', mobileLabel: '球隊', sub: 'Team & League', mobileBottom: false, icon: Compass },
   { id: 'data', label: '數據 & 注單', mobileLabel: '數據', sub: 'Sync & Ledger', mobileBottom: true, icon: Database },
 ];
@@ -278,6 +281,9 @@ export default function App() {
               onSync={handleQuickSync}
               syncing={syncing}
             />
+          )}
+          {activeTab === 'patterns' && (
+            <PatternMatrixView onSwitchToVault={() => setActiveTab('hkjc')} />
           )}
           {activeTab === 'hkjc' && (
             <HkjcVaultView

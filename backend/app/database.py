@@ -174,6 +174,30 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_hkjc_snapshots_fixture
                 ON hkjc_odds_snapshots(fixture_id, captured_at ASC);
+
+            CREATE TABLE IF NOT EXISTS hkjc_pattern_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT DEFAULT (datetime('now')),
+                source_image TEXT,
+                match_date TEXT NOT NULL,
+                kickoff_time TEXT,
+                league TEXT NOT NULL,
+                home_team TEXT NOT NULL,
+                away_team TEXT NOT NULL,
+                home_line TEXT NOT NULL,
+                home_odds REAL NOT NULL,
+                away_line TEXT NOT NULL,
+                away_odds REAL NOT NULL,
+                result TEXT NOT NULL,
+                zheng_fan TEXT,
+                UNIQUE(match_date, home_team, away_team, home_line)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_pattern_league
+                ON hkjc_pattern_records(league);
+
+            CREATE INDEX IF NOT EXISTS idx_pattern_lines
+                ON hkjc_pattern_records(home_line, away_line);
             """
         )
 
