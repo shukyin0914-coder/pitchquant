@@ -124,10 +124,17 @@ def upsert_pattern_records(records: List[Dict[str, Any]]) -> Dict[str, int]:
                 kickoff = str(r.get("kickoff_time") or "").strip() or None
                 src_img = str(r.get("source_image") or "").strip() or None
 
-                if not match_date or not league or not home_team or not away_team or not home_line or not away_line:
+                if result == "UNMARKED":
                     skipped += 1
                     continue
-                if home_odds <= 1.0 or away_odds <= 1.0:
+                if not match_date or len(league) < 2 or len(home_team) < 2 or len(away_team) < 2 or not home_line or not away_line:
+                    skipped += 1
+                    continue
+                if home_team in {"正", "反"} or away_team in {"正", "反"}:
+                    skipped += 1
+                    continue
+                inv_sum = (1.0 / home_odds) + (1.0 / away_odds)
+                if not (1.02 <= inv_sum <= 1.16) or home_odds < 1.10 or away_odds < 1.10 or home_odds > 6.50 or away_odds > 6.50:
                     skipped += 1
                     continue
 

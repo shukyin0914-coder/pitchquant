@@ -85,10 +85,19 @@ def _classify_zheng_fan(red_grid: List[List[int]], odds_y: float) -> Optional[st
     vec /= norm
 
     sims = sorted(((float(np.dot(vec, pv)), lbl) for lbl, pv in protos), reverse=True)
+    # Confidence gate: do NOT guess if handwriting stroke is ambiguous or poorly matched
+    if not sims or sims[0][0] < 0.52:
+        return None
     votes = {"正": 0.0, "反": 0.0}
     for sim, lbl in sims[:5]:
         votes[lbl] += max(0.0, sim) ** 2
-    return "正" if votes["正"] >= votes["反"] else "反"
+    total_v = votes["正"] + votes["反"]
+    if total_v <= 1e-6:
+        return None
+    margin = abs(votes["正"] - votes["反"]) / total_v
+    if margin < 0.14:
+        return None
+    return "正" if votes["正"] > votes["反"] else "反"
 
 
 def _clean_league_name(raw: str) -> str:
@@ -543,11 +552,23 @@ def parse_hkjc_screenshot_locally(
 
         if not league or not home_team or not away_team:
             continue
+        if len(league) < 2 or len(home_team) < 2 or len(away_team) < 2:
+            continue
+        if home_team in {"正", "反"} or away_team in {"正", "反"} or league in {"正", "反"}:
+            continue
+
+        # HKJC Asian Handicap mathematical checksum (overround must be realistic 2%..16%)
+        inv_sum = (1.0 / h_odds) + (1.0 / a_odds)
+        if not (1.02 <= inv_sum <= 1.16) or h_odds < 1.10 or a_odds < 1.10 or h_odds > 6.50 or a_odds > 6.50:
+            continue
 
         result = "PENDING"
         zf: Optional[str] = None
         if expect_annotations:
             result, zf = _detect_row_markings(red_grid, green_grid, odds_y, row_texts)
+            # Do NOT count unrecognized / unmarked rows into database!
+            if result == "UNMARKED":
+                continue
 
         records.append(
             {
