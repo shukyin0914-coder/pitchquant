@@ -170,8 +170,21 @@ export const PatternMatrixView: React.FC = () => {
 
   const handleSettlePending = async (recordId: number, result: 'HOME_WIN' | 'AWAY_WIN' | 'PUSH') => {
     const zf = pendingZf[recordId] || null;
-    await api.settlePatternRecord(recordId, result, zf);
-    loadMatrix();
+    // Optimistic instant UI removal so mobile tap feels immediate (0ms)
+    setData((prev) => {
+      if (!prev) return prev;
+      const nextPending = prev.pending_records.filter((r) => r.id !== recordId);
+      return {
+        ...prev,
+        pending_records: nextPending,
+        summary: { ...prev.summary, pending_count: nextPending.length },
+      };
+    });
+    try {
+      await api.settlePatternRecord(recordId, result, zf);
+    } finally {
+      loadMatrix();
+    }
   };
 
   const handleBatchFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -254,14 +267,44 @@ export const PatternMatrixView: React.FC = () => {
   };
 
   const handleDeleteRaw = async (id: number) => {
-    await api.deletePatternRecord(id);
-    loadMatrix();
+    // Optimistic instant removal so mobile delete responds on the VERY first tap (0ms)
+    setData((prev) => {
+      if (!prev) return prev;
+      const nextPending = prev.pending_records.filter((r) => r.id !== id);
+      const nextRaw = prev.raw_records.filter((r) => r.id !== id);
+      return {
+        ...prev,
+        pending_records: nextPending,
+        raw_records: nextRaw,
+        summary: { ...prev.summary, pending_count: nextPending.length },
+      };
+    });
+    try {
+      await api.deletePatternRecord(id);
+    } catch {
+      // ignore if already deleted by double-tap
+    } finally {
+      loadMatrix();
+    }
   };
 
   const handleToggleRawZf = async (id: number, currentResult: string, currentZf: string | null) => {
     const nextZf = currentZf === '正' ? '反' : currentZf === '反' ? 'CLEAR' : '正';
-    await api.settlePatternRecord(id, currentResult, nextZf);
-    loadMatrix();
+    const nextDisplay = nextZf === 'CLEAR' ? null : nextZf;
+    setData((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        raw_records: prev.raw_records.map((r) =>
+          r.id === id ? { ...r, zheng_fan: nextDisplay } : r
+        ),
+      };
+    });
+    try {
+      await api.settlePatternRecord(id, currentResult, nextZf);
+    } finally {
+      loadMatrix();
+    }
   };
 
   const renderDetailCell = (
@@ -615,8 +658,9 @@ export const PatternMatrixView: React.FC = () => {
                         </div>
                       </div>
                       <button
+                        type="button"
                         onClick={() => handleDeleteRaw(r.id)}
-                        className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        className="shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-900/90 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 active:scale-90 active:bg-rose-500/20 active:text-rose-300 cursor-pointer touch-manipulation transition"
                         title="移除"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -1217,10 +1261,12 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
                   </div>
                   <button
+                    type="button"
                     onClick={() => handleDeleteRaw(r.id)}
-                    className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                    className="shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-900/90 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 active:scale-90 active:bg-rose-500/20 active:text-rose-300 cursor-pointer touch-manipulation transition"
+                    title="刪除"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               ))}
