@@ -99,6 +99,7 @@ def _clean_league_name(raw: str) -> str:
         .replace("外圍養", "外圍賽")
         .replace("聯赛", "聯賽")
         .replace("英格間", "英格蘭")
+        .replace("英格闌", "英格蘭")
         .replace("出運男足", "亞運男足")
         .replace("出運女足", "亞運女足")
     )
@@ -106,9 +107,9 @@ def _clean_league_name(raw: str) -> str:
     s = re.sub(r"\s+.*$", "", s)
     s = re.sub(r"[（(【\[].*$", "", s)
     # Strip trailing single/double icon misread chars glued to the end of league name
-    s = re.sub(r"[區團圓口★☆→←>+\-\]」」$|し]+$", "", s)
+    s = re.sub(r"[區團圓口★☆→←>+\-\]」」$|し）)]+$", "", s)
     s = re.sub(
-        r"(聯賽|冠軍盃|總統盃|荷蘭盃|東盟盃|外圍賽|國際賽|女足|男足|歐國外)[a-zA-Z0-9區團圓子多★☆→し]+$",
+        r"(聯賽|冠軍盃|總統盃|荷蘭盃|東盟盃|外圍賽|國際賽|女足|男足|歐國外|聯賽盃|天皇盃|精英盃|歐霸盃|歐協聯)[a-zA-Z0-9區團圓子多★☆→し）)]+$",
         r"\1",
         s,
     )
@@ -407,30 +408,53 @@ def parse_hkjc_screenshot_locally(
 
     match_date = _parse_date_from_texts(texts)
 
-    # Filter to main list area (below date bar y > 0.255, above footer y < 0.865)
-    body = [t for t in texts if 0.255 <= t["y"] <= 0.865]
+    # Dynamically detect list header ("主" / "客") and footer ("更新時間" / "加入注項")
+    # so cropped screenshots or different aspect ratios also parse cleanly!
+    y_min = 0.0
+    y_max = 0.99
+    hdr_home_x: Optional[float] = None
+    hdr_away_x: Optional[float] = None
 
-    # Step 1: Anchor every match row by pairs of decimal odds (home_odds at x~0.53-0.67, away_odds at x~0.73-0.88)
+    for t in texts:
+        txt = t["text"].strip()
+        if txt == "主" and 0.40 <= t["x"] <= 0.75 and t["y"] < 0.45:
+            y_min = max(y_min, t["y"] + 0.012)
+            hdr_home_x = t["x"]
+        elif txt == "客" and 0.65 <= t["x"] <= 0.95 and t["y"] < 0.45:
+            y_min = max(y_min, t["y"] + 0.012)
+            hdr_away_x = t["x"]
+        elif ("更新時間" in txt or "加入注項" in txt or txt in {"主頁", "馬上發現", "投注區"}) and t["y"] > 0.50:
+            y_max = min(y_max, t["y"] - 0.006)
+
+    body = [t for t in texts if y_min <= t["y"] <= y_max]
+
+    # Dynamic x-bounds for Home & Away odds columns
+    h_x0 = (hdr_home_x - 0.11) if hdr_home_x is not None else 0.48
+    h_x1 = (hdr_home_x + 0.10) if hdr_home_x is not None else 0.70
+    a_x0 = (hdr_away_x - 0.11) if hdr_away_x is not None else 0.70
+    a_x1 = (hdr_away_x + 0.12) if hdr_away_x is not None else 0.95
+
+    # Step 1: Anchor every match row by pairs of decimal odds
     home_odds_tokens = []
     away_odds_tokens = []
     for t in body:
         val = _parse_odds_token(t["text"])
         if val is None:
             continue
-        if 0.52 <= t["x"] <= 0.68:
+        if h_x0 <= t["x"] <= h_x1:
             home_odds_tokens.append((t["y"], val, t))
-        elif 0.72 <= t["x"] <= 0.89:
+        elif a_x0 <= t["x"] <= a_x1:
             away_odds_tokens.append((t["y"], val, t))
 
     home_odds_tokens.sort(key=lambda z: z[0])
     away_odds_tokens.sort(key=lambda z: z[0])
 
-    # Pair home & away odds within Δy <= 0.018
+    # Pair home & away odds within Δy <= 0.025 (handles taller/cropped aspect ratios)
     anchors: List[Tuple[float, float, float]] = []
     used_away = set()
     for hy, hval, _ in home_odds_tokens:
         best_idx = None
-        best_dy = 0.018
+        best_dy = 0.025
         for idx, (ay, aval, _) in enumerate(away_odds_tokens):
             if idx in used_away:
                 continue
@@ -443,16 +467,20 @@ def parse_hkjc_screenshot_locally(
             ay, aval, _ = away_odds_tokens[best_idx]
             anchors.append(((hy + ay) / 2.0, hval, aval))
 
+    # Estimate row spacing dynamically (handles cropped screenshots where 1 match takes 25% of height!)
+    if len(anchors) >= 2:
+        spacings = [anchors[i + 1][0] - anchors[i][0] for i in range(len(anchors) - 1)]
+        row_step = max(0.075, min(0.35, float(np.median(spacings))))
+    else:
+        row_step = 0.105
+
     records: List[Dict[str, Any]] = []
     for idx, (odds_y, h_odds, a_odds) in enumerate(anchors):
-        # Define vertical band for this match row:
-        # League sits around odds_y - 0.036, lines at odds_y - 0.023,
-        # Home team at odds_y - 0.015, Away team at odds_y + 0.012, Kickoff at odds_y + 0.041
-        y_top = max(0.255, odds_y - 0.048)
-        y_bot = min(0.865, odds_y + 0.056)
+        y_top = max(y_min, odds_y - row_step * 0.48)
+        y_bot = min(y_max, odds_y + row_step * 0.56)
         if idx > 0:
             prev_y = anchors[idx - 1][0]
-            y_top = max(y_top, (prev_y + odds_y) / 2.0 + 0.004)
+            y_top = max(y_top, (prev_y + odds_y) / 2.0 + 0.003)
         if idx + 1 < len(anchors):
             next_y = anchors[idx + 1][0]
             y_bot = min(y_bot, (odds_y + next_y) / 2.0 - 0.002)
@@ -463,11 +491,11 @@ def parse_hkjc_screenshot_locally(
         h_line: Optional[str] = None
         a_line: Optional[str] = None
         for t in row_texts:
-            if not (odds_y - 0.036 <= t["y"] <= odds_y - 0.006):
+            if not (odds_y - row_step * 0.40 <= t["y"] <= odds_y - 0.004):
                 continue
-            if 0.50 <= t["x"] <= 0.70 and h_line is None:
+            if (h_x0 - 0.04) <= t["x"] <= (h_x1 + 0.02) and h_line is None:
                 h_line = _clean_line_token(t["text"])
-            elif 0.70 <= t["x"] <= 0.92 and a_line is None:
+            elif (a_x0 - 0.04) <= t["x"] <= (a_x1 + 0.04) and a_line is None:
                 a_line = _clean_line_token(t["text"])
 
         # Cross-fill & cross-validate opposite lines (HKJC home & away lines are ALWAYS mathematical opposites!)

@@ -392,19 +392,28 @@ export const PatternMatrixView: React.FC = () => {
           {/* Analysis Results Cards */}
           {askResult && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs text-slate-400 px-1">
-                <span>
-                  已分析 <strong className="text-slate-100">{askResult.fixtures_analyzed} 場</strong>（對比資料庫 {askResult.db_settled_matches} 場歷史截圖）
-                </span>
-                {askResult.saved_pending > 0 && (
-                  <button
-                    onClick={() => setMode('pending')}
-                    className="text-emerald-400 font-semibold hover:underline cursor-pointer"
-                  >
-                    已加入 {askResult.saved_pending} 場到待補錄 →
-                  </button>
-                )}
-              </div>
+              {askResult.fixtures_analyzed === 0 ? (
+                <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs space-y-1.5">
+                  <div className="font-bold text-sm">⚠️ 呢張截圖未能偵測到完整嘅「讓球」賽事行</div>
+                  <div>
+                    請確認你截嘅係馬會 App「所有賽事 → 讓球」清單頁，而且圖片入面完整顯示咗**聯賽、主客隊、讓球線 `[...]` 同主客賠率**（唔好揀「主客和」或單場詳細頁）。
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-emerald-500/12 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-200">
+                  <span className="font-semibold">
+                    ✅ 已分析 <strong>{askResult.fixtures_analyzed} 場</strong>（對比資料庫 {askResult.db_settled_matches.toLocaleString()} 場歷史截圖）
+                  </span>
+                  {askResult.saved_pending > 0 && (
+                    <button
+                      onClick={() => setMode('pending')}
+                      className="text-emerald-300 font-bold underline cursor-pointer"
+                    >
+                      已加入 {askResult.saved_pending} 場到待補錄 →
+                    </button>
+                  )}
+                </div>
+              )}
 
               {askResult.results.map((m, idx) => (
                 <div
