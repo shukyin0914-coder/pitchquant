@@ -62,6 +62,15 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getHealth: () =>
+    request<{
+      status: string;
+      service: string;
+      auth_enabled: boolean;
+      db_engine: string;
+      has_gemini_key: boolean;
+      has_local_ocr: boolean;
+    }>('/health'),
   authStatus: () =>
     request<{ auth_enabled: boolean; authenticated: boolean; username: string | null }>(
       '/auth/status'
@@ -281,4 +290,20 @@ export const api = {
     }
     return res.json() as Promise<UpcomingAnalysisResponse>;
   },
+  analyzeOcrPayload: (payload: Record<string, unknown>) =>
+    request<UpcomingAnalysisResponse>('/patterns/analyze-ocr-payload', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  uploadOcrPayload: (payload: Record<string, unknown>) =>
+    request<{
+      filename: string;
+      matches_extracted: number;
+      inserted: number;
+      updated: number;
+      skipped: number;
+    }>('/patterns/upload-ocr-payload', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

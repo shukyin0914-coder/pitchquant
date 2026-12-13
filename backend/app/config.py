@@ -5,10 +5,20 @@ from pathlib import Path
 from typing import Dict, List
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+if os.getenv("VERCEL") or os.getenv("PITCHQUANT_DATA_DIR"):
+    DATA_DIR = Path(os.getenv("PITCHQUANT_DATA_DIR", "/tmp/pitchquant_data"))
+else:
+    DATA_DIR = BASE_DIR / "data"
+try:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    DATA_DIR = Path("/tmp/pitchquant_data")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
 SCREENSHOTS_DIR = DATA_DIR / "screenshots"
-SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    pass
 
 _env_db = os.getenv("PITCHQUANT_DB_PATH", "").strip()
 if _env_db:

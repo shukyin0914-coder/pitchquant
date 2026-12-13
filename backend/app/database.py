@@ -109,8 +109,19 @@ class _PGConnWrapper:
 def get_connection() -> Any:
     if is_postgres():
         import psycopg2
+        from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-        raw = psycopg2.connect(get_database_url())
+        url = get_database_url()
+        try:
+            raw = psycopg2.connect(url)
+        except psycopg2.OperationalError as exc:
+            if "channel_binding" in str(exc).lower() and "channel_binding" in url:
+                parsed = urlparse(url)
+                qs = [(k, v) for k, v in parse_qsl(parsed.query) if k.lower() != "channel_binding"]
+                fallback_url = urlunparse(parsed._replace(query=urlencode(qs)))
+                raw = psycopg2.connect(fallback_url)
+            else:
+                raise
         return _PGConnWrapper(raw)
 
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)

@@ -411,6 +411,18 @@ def parse_hkjc_screenshot_locally(
         raw = json.loads(proc.stdout)
     else:
         raw = _run_tesseract_and_color_grid(image_bytes, suffix)
+    return parse_hkjc_from_ocr_payload(
+        raw=raw,
+        filename=filename,
+        expect_annotations=expect_annotations,
+    )
+
+
+def parse_hkjc_from_ocr_payload(
+    raw: Dict[str, Any],
+    filename: str = "screenshot.jpg",
+    expect_annotations: bool = False,
+) -> List[Dict[str, Any]]:
     texts: List[Dict[str, Any]] = raw.get("texts", [])
     red_grid: List[List[int]] = raw.get("red_grid", [])
     green_grid: List[List[int]] = raw.get("green_grid", [])

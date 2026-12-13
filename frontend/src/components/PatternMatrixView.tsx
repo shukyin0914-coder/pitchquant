@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
+import { extractOcrAndColorGridInBrowser } from '../browserOcr';
 import type {
   PatternLookupResponse,
   PatternMatchRef,
@@ -82,6 +83,8 @@ export const PatternMatrixView: React.FC = () => {
   });
 
   const [showApiKeyBox, setShowApiKeyBox] = useState(false);
+  const [serverHasOcr, setServerHasOcr] = useState<boolean>(true);
+  const [ocrStatus, setOcrStatus] = useState<string>('');
 
   // Mode 1: Ask Upcoming Screenshot
   const [asking, setAsking] = useState(false);
@@ -122,6 +125,13 @@ export const PatternMatrixView: React.FC = () => {
     loadMatrix();
   }, [loadMatrix]);
 
+  useEffect(() => {
+    api
+      .getHealth()
+      .then((h) => setServerHasOcr(Boolean(h.has_local_ocr || h.has_gemini_key)))
+      .catch(() => setServerHasOcr(false));
+  }, []);
+
   const handleApiKeyChange = (v: string) => {
     setApiKey(v);
     try {
@@ -136,14 +146,24 @@ export const PatternMatrixView: React.FC = () => {
     if (!file) return;
     setAsking(true);
     setAskError(null);
+    setOcrStatus('');
     try {
-      const res = await api.analyzeUpcomingScreenshot(file, apiKey, saveAsPending);
+      const useBrowserOcr = !serverHasOcr && !apiKey.trim();
+      let res: UpcomingAnalysisResponse;
+      if (useBrowserOcr) {
+        const payload = await extractOcrAndColorGridInBrowser(file, setOcrStatus);
+        setOcrStatus('正在對比雲端盤路資料庫...');
+        res = await api.analyzeOcrPayload({ ...payload, save_as_pending: saveAsPending });
+      } else {
+        res = await api.analyzeUpcomingScreenshot(file, apiKey, saveAsPending);
+      }
       setAskResult(res);
       loadMatrix();
     } catch (err: unknown) {
       setAskError(err instanceof Error ? err.message : '分析截圖失敗');
     } finally {
       setAsking(false);
+      setOcrStatus('');
       e.target.value = '';
     }
   };
@@ -171,14 +191,28 @@ export const PatternMatrixView: React.FC = () => {
       lastMsg: '開始批次讀取截圖...',
     });
 
-    const concurrency = 3;
+    const useBrowserOcr = !serverHasOcr && !apiKey.trim();
+    const concurrency = useBrowserOcr ? 1 : 3;
     let cursor = 0;
     const worker = async () => {
       while (cursor < files.length) {
         const idx = cursor++;
         const f = files[idx];
         try {
-          const res = await api.uploadPatternScreenshot(f, apiKey);
+          const res = useBrowserOcr
+            ? await api.uploadOcrPayload(
+                (await extractOcrAndColorGridInBrowser(f, (msg) =>
+                  setProgress({
+                    done,
+                    total: files.length,
+                    inserted,
+                    updated,
+                    errors,
+                    lastMsg: `${f.name}：${msg}`,
+                  })
+                )) as unknown as Record<string, unknown>
+              )
+            : await api.uploadPatternScreenshot(f, apiKey);
           inserted += res.inserted;
           updated += res.updated;
           done += 1;
@@ -342,7 +376,9 @@ export const PatternMatrixView: React.FC = () => {
             <div className="space-y-2.5">
               <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm cursor-pointer transition shadow-lg shadow-sky-500/20">
                 <Sparkles className="w-4 h-4" />
-                {asking ? '正在離線讀圖並對比資料庫中...' : '📸 揀一張馬會讓球截圖即時分析（免 API Key）'}
+                {asking
+                  ? ocrStatus || '正在離線讀圖並對比資料庫中...'
+                  : '📸 揀一張馬會讓球截圖即時分析（免 API Key）'}
                 <input
                   type="file"
                   accept="image/*"

@@ -33,7 +33,7 @@ from .hkjc_vault import (
     settle_hkjc_fixture,
 )
 from .ingestion import import_custom_csv, sync_football_data
-from .local_ocr import is_local_ocr_available, parse_hkjc_screenshot_locally
+from .local_ocr import is_local_ocr_available, parse_hkjc_from_ocr_payload, parse_hkjc_screenshot_locally
 from .pattern_matrix import (
     analyze_upcoming_fixtures,
     compute_pattern_matrix,
@@ -72,7 +72,10 @@ async def _auto_sync_if_empty() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    if os.getenv("AUTO_SYNC_ON_EMPTY", "false").strip().lower() in {"1", "true", "yes"}:
+    if (
+        not os.getenv("VERCEL")
+        and os.getenv("AUTO_SYNC_ON_EMPTY", "false").strip().lower() in {"1", "true", "yes"}
+    ):
         asyncio.create_task(_auto_sync_if_empty())
     yield
 
@@ -260,6 +263,24 @@ class AnalyzeFixturesRequest(BaseModel):
     save_as_pending: bool = True
 
 
+class OcrTextBox(BaseModel):
+    text: str
+    x: float
+    y: float
+    w: float = 0.0
+    h: float = 0.0
+
+
+class OcrPayloadRequest(BaseModel):
+    filename: str = "screenshot.jpg"
+    width: int = 0
+    height: int = 0
+    texts: List[OcrTextBox] = Field(default_factory=list)
+    red_grid: List[List[int]] = Field(default_factory=list)
+    green_grid: List[List[int]] = Field(default_factory=list)
+    save_as_pending: bool = True
+
+
 # -------------------- Auth & Health Routes --------------------
 
 
@@ -352,7 +373,7 @@ def league_teams(league_code: str) -> Dict[str, Any]:
                 SELECT home_team AS team FROM matches WHERE league_code = ?
                 UNION
                 SELECT away_team AS team FROM matches WHERE league_code = ?
-            ) ORDER BY team ASC
+            ) AS t ORDER BY team ASC
             """,
             (league_code, league_code),
         ).fetchall()
@@ -371,7 +392,7 @@ def league_teams(league_code: str) -> Dict[str, Any]:
                     SELECT home_team AS team FROM matches WHERE league_code = ? AND season = ?
                     UNION
                     SELECT away_team AS team FROM matches WHERE league_code = ? AND season = ?
-                ) ORDER BY team ASC
+                ) AS t ORDER BY team ASC
                 """,
                 (league_code, latest_sn, league_code, latest_sn),
             ).fetchall()
@@ -700,9 +721,12 @@ def _archive_screenshot(img_bytes: bytes, orig_filename: str) -> str:
         ext = ".jpg"
     stem = re.sub(r"[^a-zA-Z0-9_\-]+", "_", Path(orig_filename or "img").stem)[:40] or "img"
     saved_name = f"{digest}_{stem}{ext}"
-    dest = SCREENSHOTS_DIR / saved_name
-    if not dest.exists():
-        dest.write_bytes(img_bytes)
+    try:
+        dest = SCREENSHOTS_DIR / saved_name
+        if not dest.exists():
+            dest.write_bytes(img_bytes)
+    except OSError:
+        pass
     return saved_name
 
 
@@ -840,6 +864,49 @@ def analyze_pattern_fixtures(req: AnalyzeFixturesRequest) -> Dict[str, Any]:
         [f.model_dump() for f in req.fixtures],
         save_as_pending=req.save_as_pending,
     )
+
+
+@app.post("/api/patterns/analyze-ocr-payload")
+def analyze_pattern_ocr_payload(req: OcrPayloadRequest) -> Dict[str, Any]:
+    raw = {
+        "width": req.width,
+        "height": req.height,
+        "texts": [t.model_dump() for t in req.texts],
+        "red_grid": req.red_grid,
+        "green_grid": req.green_grid,
+    }
+    parsed = parse_hkjc_from_ocr_payload(
+        raw=raw,
+        filename=req.filename or "upcoming.jpg",
+        expect_annotations=False,
+    )
+    res = analyze_upcoming_fixtures(parsed, save_as_pending=req.save_as_pending)
+    res["engine"] = "browser_tesseract"
+    return res
+
+
+@app.post("/api/patterns/upload-ocr-payload")
+def upload_pattern_ocr_payload(req: OcrPayloadRequest) -> Dict[str, Any]:
+    raw = {
+        "width": req.width,
+        "height": req.height,
+        "texts": [t.model_dump() for t in req.texts],
+        "red_grid": req.red_grid,
+        "green_grid": req.green_grid,
+    }
+    parsed = parse_hkjc_from_ocr_payload(
+        raw=raw,
+        filename=req.filename or "screenshot.jpg",
+        expect_annotations=True,
+    )
+    stats = upsert_pattern_records(parsed)
+    return {
+        "filename": req.filename,
+        "engine": "browser_tesseract",
+        "matches_extracted": len(parsed),
+        **stats,
+        "records": parsed,
+    }
 
 
 @app.get("/api/patterns/export")
