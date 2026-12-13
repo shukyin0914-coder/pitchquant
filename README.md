@@ -1,3 +1,13 @@
+---
+title: PitchQuant
+emoji: ⚽
+colorFrom: green
+colorTo: blue
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # PitchQuant — 足球量化分析及多年歷史回測系統（支援手機 PWA + 雲端 24/7）
 
 全端足球數據量化分析平台（**FastAPI** 後端 + **React / TypeScript / Tailwind / Recharts** 前端），結合過去 8 季歐洲五大聯賽真實賽果同莊家賠率，提供全盤口預測、價值投注（Value Bet）推薦、凱利注碼管理，以及嚴謹防未來數據洩漏嘅多年 Walk-Forward 歷史回測。

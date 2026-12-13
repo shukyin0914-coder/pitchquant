@@ -12,7 +12,7 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8000 \
+    PORT=7860 \
     STATIC_DIR=/app/static \
     AUTO_SYNC_ON_EMPTY=true
 
@@ -30,8 +30,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY backend/app ./app
 COPY --from=frontend-builder /build/frontend/dist ./static
 
-RUN mkdir -p /app/data /data
+RUN mkdir -p /app/data/screenshots /data && chmod -R 777 /app/data /data
 
-EXPOSE 8000
+EXPOSE 7860
 
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
