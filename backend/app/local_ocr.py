@@ -25,10 +25,13 @@ def _clean_league_name(raw: str) -> str:
         .replace("出運男足", "亞運男足")
         .replace("出運女足", "亞運女足")
     )
-    # Strip trailing HKJC green "$->" icon misreads (區, 區子, （, （多, （E, 【, し, ★, →)
-    s = re.sub(r"[\s（(【\[區團國圓回口★☆→←>+\-\]」」$|し]+.*$", "", s)
+    # Strip icon noise after space or opening bracket (e.g. "歐洲國家聯賽 （E", "日本乙組聯賽 區子", "日本乙組聯賽 【")
+    s = re.sub(r"\s+.*$", "", s)
+    s = re.sub(r"[（(【\[].*$", "", s)
+    # Strip trailing single/double icon misread chars glued to the end of league name
+    s = re.sub(r"[區團圓口★☆→←>+\-\]」」$|し]+$", "", s)
     s = re.sub(
-        r"(聯賽|冠軍盃|總統盃|荷蘭盃|東盟盃|外圍賽|國際賽|女足|男足|歐國外)[a-zA-Z0-9區團國圓回子多★☆→し]+$",
+        r"(聯賽|冠軍盃|總統盃|荷蘭盃|東盟盃|外圍賽|國際賽|女足|男足|歐國外)[a-zA-Z0-9區團圓子多★☆→し]+$",
         r"\1",
         s,
     )
