@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .config import BASE_DIR
+from .pattern_matrix import CANONICAL_LINE_ORDER, normalize_hkjc_line
+
+OCR_BIN = BASE_DIR.parent / ".bin" / "hkjc_ocr"
+VALID_LINES = set(CANONICAL_LINE_ORDER) | {"-3/-3.5", "+3/+3.5", "-3.5", "+3.5"}
+
+
+def _clean_league_name(raw: str) -> str:
+    s = raw.strip()
+    # Fix rare OCR character typos
+    s = (
+        s.replace("聯養", "聯賽")
+        .replace("外圍養", "外圍賽")
+        .replace("聯赛", "聯賽")
+        .replace("英格間", "英格蘭")
+        .replace("出運男足", "亞運男足")
+        .replace("出運女足", "亞運女足")
+    )
+    # Strip trailing HKJC green "$->" icon misreads (區, 區子, （, （多, （E, 【, し, ★, →)
+    s = re.sub(r"[\s（(【\[區團國圓回口★☆→←>+\-\]」」$|し]+.*$", "", s)
+    s = re.sub(
+        r"(聯賽|冠軍盃|總統盃|荷蘭盃|東盟盃|外圍賽|國際賽|女足|男足|歐國外)[a-zA-Z0-9區團國圓回子多★☆→し]+$",
+        r"\1",
+        s,
+    )
+    return s.strip()
+
+
+def _clean_line_token(raw: str) -> Optional[str]:
+    """Clean OCR token like '［O/+0.5］', '10」', 'レ-1」', '1+1」', '[-1.5/-2]' -> canonical HKJC line."""
+    s = raw.strip()
+    s = s.replace("O", "0").replace("o", "0").replace("Ｏ", "0")
+    s = s.replace("−", "-").replace("－", "-").replace("＋", "+")
+    # Remove bracket characters & common bracket OCR artifacts
+    s = re.sub(r"^[\[\(［「『レlI|]+", "", s)
+    s = re.sub(r"[\]\)］」』lI|]+$", "", s)
+    s = s.replace(" ", "")
+
+    # Common `[0]` misread as `10`, `[-1]` as `1-1`, `[+1]` as `1+1`, `[0/+0.5]` as `10/+0.5`
+    if s.startswith("1") and len(s) >= 2 and s[1] in {"0", "+", "-"}:
+        cand = s[1:]
+        norm_c = normalize_hkjc_line(cand)
+        if norm_c in VALID_LINES:
+            return norm_c
+    # Also trailing `1` misread from `]` e.g. `01` or `-11` -> check stripped
+    norm = normalize_hkjc_line(s)
+    if norm in VALID_LINES:
+        return norm
+    if s.endswith("1") and len(s) >= 2:
+        cand2 = normalize_hkjc_line(s[:-1])
+        if cand2 in VALID_LINES:
+            return cand2
+    # Extract pattern like [+-]?\d(?:\.5)?(?:/[+-]?\d(?:\.5)?)?
+    m = re.search(r"([+-]?\d(?:\.5)?(?:/[+-]?\d(?:\.5)?)?)", s)
+    if m:
+        cand3 = normalize_hkjc_line(m.group(1))
+        if cand3 in VALID_LINES:
+            return cand3
+    return None
+
+
+def _opposite_line(line: str) -> str:
+    if line == "0":
+        return "0"
+    parts = line.split("/")
+    out = []
+    for p in parts:
+        if p == "0":
+            out.append("0")
+        elif p.startswith("+"):
+            out.append("-" + p[1:])
+        elif p.startswith("-"):
+            out.append("+" + p[1:])
+        else:
+            out.append("-" + p)
+    return "/".join(out)
+
+
+def _parse_odds_token(raw: str) -> Optional[float]:
+    s = raw.strip().replace(",", ".")
+    m = re.fullmatch(r"(\d\.\d{2})", s)
+    if not m:
+        return None
+    val = float(m.group(1))
+    return val if 1.02 <= val <= 9.99 else None
+
+
+def _parse_date_from_texts(texts: List[Dict[str, Any]]) -> str:
+    # Prefer top date header (y < 0.30) like "13/12/2026 星期日", fallback to 更新時間
+    date_candidates: List[Tuple[float, str]] = []
+    for t in texts:
+        m = re.search(r"(\d{2})/(\d{2})/(\d{4})", t["text"])
+        if m:
+            d, mo, y = m.group(1), m.group(2), m.group(3)
+            date_candidates.append((t["y"], f"{y}-{mo}-{d}"))
+    date_candidates.sort(key=lambda x: x[0])
+    return date_candidates[0][1] if date_candidates else "2026-12-13"
+
+
+def _sum_grid(grid: List[List[int]], y0: float, y1: float, x0: float, x1: float) -> int:
+    if not grid:
+        return 0
+    rows = len(grid)
+    cols = len(grid[0])
+    r0 = max(0, min(rows - 1, int(y0 * rows)))
+    r1 = max(r0 + 1, min(rows, int(y1 * rows) + 1))
+    c0 = max(0, min(cols - 1, int(x0 * cols)))
+    c1 = max(c0 + 1, min(cols, int(x1 * cols) + 1))
+    total = 0
+    for r in range(r0, r1):
+        row = grid[r]
+        for c in range(c0, c1):
+            total += row[c]
+    return total
+
+
+def _grid_x_coverage(grid: List[List[int]], y0: float, y1: float, x0: float, x1: float) -> float:
+    """Fraction of horizontal grid columns in [x0, x1] that contain red pixels."""
+    if not grid:
+        return 0.0
+    rows = len(grid)
+    cols = len(grid[0])
+    r0 = max(0, min(rows - 1, int(y0 * rows)))
+    r1 = max(r0 + 1, min(rows, int(y1 * rows) + 1))
+    c0 = max(0, min(cols - 1, int(x0 * cols)))
+    c1 = max(c0 + 1, min(cols, int(x1 * cols) + 1))
+    hit_cols = 0
+    for c in range(c0, c1):
+        if any(grid[r][c] > 0 for r in range(r0, r1)):
+            hit_cols += 1
+    return hit_cols / max(1, c1 - c0)
+
+
+def _detect_row_markings(
+    red_grid: List[List[int]],
+    green_grid: List[List[int]],
+    odds_y: float,
+    row_texts: List[Dict[str, Any]],
+) -> Tuple[str, Optional[str]]:
+    """
+    Detect hand-drawn annotations for a match row anchored at `odds_y`:
+    - Home checkbox sits around y in [odds_y + 0.015, odds_y + 0.062], x in [0.56, 0.68]
+    - Bridge between boxes sits around y in [odds_y + 0.015, odds_y + 0.058], x in [0.68, 0.77]
+    - Away checkbox sits around y in [odds_y + 0.015, odds_y + 0.062], x in [0.77, 0.90]
+    """
+    cb_y0 = odds_y + 0.014
+    cb_y1 = min(0.875, odds_y + 0.060)
+
+    red_home = _sum_grid(red_grid, cb_y0, cb_y1, 0.56, 0.68)
+    red_bridge = _sum_grid(red_grid, cb_y0 + 0.004, cb_y1 - 0.004, 0.68, 0.77)
+    red_away = _sum_grid(red_grid, cb_y0, cb_y1, 0.77, 0.91)
+    bridge_cov = _grid_x_coverage(red_grid, cb_y0, cb_y1, 0.58, 0.88)
+
+    green_home = _sum_grid(green_grid, cb_y0, cb_y1, 0.57, 0.66)
+    green_away = _sum_grid(green_grid, cb_y0, cb_y1, 0.77, 0.87)
+
+    # Check if there is a red horizontal line connecting BOTH boxes (PUSH / 走盤)
+    # Notice: a normal red checkmark on Home can extend its tail slightly right toward 0.72,
+    # whereas a PUSH horizontal line spans continuously from x~0.58 all the way to x~0.88 (high x-coverage + red in BOTH boxes + bridge!)
+    result = "UNMARKED"
+    if bridge_cov >= 0.72 and red_home >= 4 and red_away >= 4 and red_bridge >= 4:
+        # Also verify it isn't a crossed-out green box + red tick on other side:
+        # In crossed-out green box, one box has strong green (>= 12) + red scribble, NOT a clean horizontal line!
+        if green_home < 10 and green_away < 10:
+            result = "PUSH"
+
+    if result == "UNMARKED":
+        # Check crossed-out green box: if green_away >= 10 AND red_home >= 8 -> Home tick wins (green away was scratched out!)
+        # If green_home >= 10 AND red_away >= 8 -> Away tick wins
+        if green_away >= 10 and red_home >= 6:
+            result = "HOME_WIN"
+        elif green_home >= 10 and red_away >= 6:
+            result = "AWAY_WIN"
+        elif red_home >= 6 and red_home > red_away * 1.4:
+            result = "HOME_WIN"
+        elif red_away >= 6 and red_away > red_home * 1.4:
+            result = "AWAY_WIN"
+        elif green_home >= 10 and red_home < 5:
+            result = "HOME_WIN"
+        elif green_away >= 10 and red_away < 5:
+            result = "AWAY_WIN"
+
+    # Detect 正 / 反 written in the middle column (x in [0.24, 0.54]) from OCR if Vision caught it
+    zf: Optional[str] = None
+    for t in row_texts:
+        if 0.22 <= t["x"] <= 0.55:
+            if "正" in t["text"]:
+                zf = "正"
+                break
+            if "反" in t["text"]:
+                zf = "反"
+                break
+
+    return result, zf
+
+
+def is_local_ocr_available() -> bool:
+    return OCR_BIN.exists() and OCR_BIN.is_file()
+
+
+def parse_hkjc_screenshot_locally(
+    image_bytes: bytes,
+    filename: str = "screenshot.jpg",
+    expect_annotations: bool = False,
+) -> List[Dict[str, Any]]:
+    if not is_local_ocr_available():
+        raise RuntimeError("本機 Apple Vision OCR 執行檔不存在")
+
+    suffix = Path(filename).suffix or ".jpg"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
+        tmp.write(image_bytes)
+        tmp.flush()
+        proc = subprocess.run(
+            [str(OCR_BIN), tmp.name],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+
+    raw = json.loads(proc.stdout)
+    texts: List[Dict[str, Any]] = raw.get("texts", [])
+    red_grid: List[List[int]] = raw.get("red_grid", [])
+    green_grid: List[List[int]] = raw.get("green_grid", [])
+
+    match_date = _parse_date_from_texts(texts)
+
+    # Filter to main list area (below date bar y > 0.255, above footer y < 0.865)
+    body = [t for t in texts if 0.255 <= t["y"] <= 0.865]
+
+    # Step 1: Anchor every match row by pairs of decimal odds (home_odds at x~0.53-0.67, away_odds at x~0.73-0.88)
+    home_odds_tokens = []
+    away_odds_tokens = []
+    for t in body:
+        val = _parse_odds_token(t["text"])
+        if val is None:
+            continue
+        if 0.52 <= t["x"] <= 0.68:
+            home_odds_tokens.append((t["y"], val, t))
+        elif 0.72 <= t["x"] <= 0.89:
+            away_odds_tokens.append((t["y"], val, t))
+
+    home_odds_tokens.sort(key=lambda z: z[0])
+    away_odds_tokens.sort(key=lambda z: z[0])
+
+    # Pair home & away odds within Δy <= 0.018
+    anchors: List[Tuple[float, float, float]] = []
+    used_away = set()
+    for hy, hval, _ in home_odds_tokens:
+        best_idx = None
+        best_dy = 0.018
+        for idx, (ay, aval, _) in enumerate(away_odds_tokens):
+            if idx in used_away:
+                continue
+            dy = abs(ay - hy)
+            if dy <= best_dy:
+                best_dy = dy
+                best_idx = idx
+        if best_idx is not None:
+            used_away.add(best_idx)
+            ay, aval, _ = away_odds_tokens[best_idx]
+            anchors.append(((hy + ay) / 2.0, hval, aval))
+
+    records: List[Dict[str, Any]] = []
+    for idx, (odds_y, h_odds, a_odds) in enumerate(anchors):
+        # Define vertical band for this match row:
+        # League sits around odds_y - 0.036, lines at odds_y - 0.023,
+        # Home team at odds_y - 0.015, Away team at odds_y + 0.012, Kickoff at odds_y + 0.041
+        y_top = max(0.255, odds_y - 0.048)
+        y_bot = min(0.865, odds_y + 0.056)
+        if idx > 0:
+            prev_y = anchors[idx - 1][0]
+            y_top = max(y_top, (prev_y + odds_y) / 2.0 + 0.004)
+        if idx + 1 < len(anchors):
+            next_y = anchors[idx + 1][0]
+            y_bot = min(y_bot, (odds_y + next_y) / 2.0 - 0.002)
+
+        row_texts = [t for t in body if y_top <= t["y"] <= y_bot]
+
+        # Extract Home & Away lines just above odds_y
+        h_line: Optional[str] = None
+        a_line: Optional[str] = None
+        for t in row_texts:
+            if not (odds_y - 0.036 <= t["y"] <= odds_y - 0.006):
+                continue
+            if 0.50 <= t["x"] <= 0.70 and h_line is None:
+                h_line = _clean_line_token(t["text"])
+            elif 0.70 <= t["x"] <= 0.92 and a_line is None:
+                a_line = _clean_line_token(t["text"])
+
+        # Cross-fill & cross-validate opposite lines (HKJC home & away lines are ALWAYS mathematical opposites!)
+        if h_line and not a_line:
+            a_line = _opposite_line(h_line)
+        elif a_line and not h_line:
+            h_line = _opposite_line(a_line)
+        elif h_line and a_line and a_line != _opposite_line(h_line):
+            # One side had red-pen overlap; trust the more specific (longer / slash) line!
+            if "/" in h_line and "/" not in a_line:
+                a_line = _opposite_line(h_line)
+            elif "/" in a_line and "/" not in h_line:
+                h_line = _opposite_line(a_line)
+            elif len(h_line) >= len(a_line):
+                a_line = _opposite_line(h_line)
+            else:
+                h_line = _opposite_line(a_line)
+
+        if not h_line or not a_line:
+            # Top/bottom cropped incomplete match row -> skip cleanly
+            continue
+
+        # Extract left-column texts (x < 0.25): ordered top-to-bottom -> [League, HomeTeam, AwayTeam, KickoffTime]
+        left_items = sorted(
+            [t for t in row_texts if t["x"] < 0.25],
+            key=lambda z: z["y"],
+        )
+
+        kickoff: Optional[str] = None
+        non_time_left: List[Dict[str, Any]] = []
+        for it in left_items:
+            m_time = re.search(r"(\d{2}:\d{2})", it["text"])
+            if m_time and it["y"] > odds_y + 0.022:
+                kickoff = m_time.group(1)
+            else:
+                non_time_left.append(it)
+
+        if len(non_time_left) < 3:
+            # Cropped top/bottom row missing league or team
+            continue
+
+        league = _clean_league_name(non_time_left[0]["text"])
+        home_team = non_time_left[1]["text"].strip()
+        away_team = non_time_left[2]["text"].strip()
+
+        if not league or not home_team or not away_team:
+            continue
+
+        result = "PENDING"
+        zf: Optional[str] = None
+        if expect_annotations:
+            result, zf = _detect_row_markings(red_grid, green_grid, odds_y, row_texts)
+
+        records.append(
+            {
+                "source_image": filename,
+                "match_date": match_date,
+                "kickoff_time": kickoff,
+                "league": league,
+                "home_team": home_team,
+                "away_team": away_team,
+                "home_line": h_line,
+                "home_odds": h_odds,
+                "away_line": a_line,
+                "away_odds": a_odds,
+                "result": result,
+                "zheng_fan": zf,
+            }
+        )
+
+    return records

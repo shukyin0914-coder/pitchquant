@@ -81,6 +81,8 @@ export const PatternMatrixView: React.FC = () => {
     }
   });
 
+  const [showApiKeyBox, setShowApiKeyBox] = useState(false);
+
   // Mode 1: Ask Upcoming Screenshot
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
@@ -331,43 +333,48 @@ export const PatternMatrixView: React.FC = () => {
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-6">
-                <label className="block text-[11px] text-slate-300 mb-1">
-                  Gemini API Key（aistudio.google.com 免費領取，只需輸入一次）
+            <div className="space-y-2.5">
+              <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm cursor-pointer transition shadow-lg shadow-sky-500/20">
+                <Sparkles className="w-4 h-4" />
+                {asking ? '正在離線讀圖並對比資料庫中...' : '📸 揀一張馬會讓球截圖即時分析（免 API Key）'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={asking}
+                  onChange={handleAskScreenshot}
+                  className="hidden"
+                />
+              </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={saveAsPending}
+                    onChange={(e) => setSaveAsPending(e.target.checked)}
+                    className="rounded accent-emerald-500"
+                  />
+                  分析後自動加入「待補錄賽果」清單
                 </label>
+                <button
+                  type="button"
+                  onClick={() => setShowApiKeyBox(!showApiKeyBox)}
+                  className="text-[11px] text-slate-400 hover:text-sky-300 underline cursor-pointer"
+                >
+                  {showApiKeyBox ? '收起進階 API 設定' : '進階：自選 Gemini API Key（可留空）'}
+                </button>
+              </div>
+
+              {showApiKeyBox && (
                 <input
                   type="password"
                   value={apiKey}
                   onChange={(e) => handleApiKeyChange(e.target.value)}
-                  placeholder="AIzaSy..."
+                  placeholder="留空即自動使用本機免費 Apple Vision 離線引擎"
                   className="w-full bg-[#0b1120] border border-slate-700 rounded-lg px-3 py-2 text-xs num text-slate-100"
                 />
-              </div>
-              <div className="md:col-span-6">
-                <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs cursor-pointer transition">
-                  <Sparkles className="w-4 h-4" />
-                  {asking ? '正在讀圖並對比資料庫中...' : '揀一張馬會讓球截圖即時分析'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    disabled={asking}
-                    onChange={handleAskScreenshot}
-                    className="hidden"
-                  />
-                </label>
-              </div>
+              )}
             </div>
-
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={saveAsPending}
-                onChange={(e) => setSaveAsPending(e.target.checked)}
-                className="rounded accent-emerald-500"
-              />
-              分析後自動加入「待補錄賽果」清單（方便完場後一鍵補錄入庫）
-            </label>
 
             {askError && (
               <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs">
@@ -1004,33 +1011,39 @@ export const PatternMatrixView: React.FC = () => {
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-6">
-                <label className="block text-[11px] text-slate-300 mb-1">
-                  Gemini API Key（aistudio.google.com 免費領取）
-                </label>
+            <div className="space-y-2.5">
+              <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm cursor-pointer transition shadow-lg shadow-emerald-500/20">
+                <ImagePlus className="w-4 h-4" />
+                {uploading ? '正在本機離線批次解析截圖中...' : '📤 選擇多張已標記截圖入庫（免 API Key，支援 300+ 張）'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  disabled={uploading}
+                  onChange={handleBatchFiles}
+                  className="hidden"
+                />
+              </label>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowApiKeyBox(!showApiKeyBox)}
+                  className="text-[11px] text-slate-400 hover:text-emerald-300 underline cursor-pointer"
+                >
+                  {showApiKeyBox ? '收起進階設定' : '進階：填 Gemini API Key（可額外識別手寫「正／反」）'}
+                </button>
+              </div>
+
+              {showApiKeyBox && (
                 <input
                   type="password"
                   value={apiKey}
                   onChange={(e) => handleApiKeyChange(e.target.value)}
-                  placeholder="AIzaSy..."
+                  placeholder="留空即用本機免費 Apple Vision（自動認晒紅剔／綠剔／劃走／紅橫線走盤）"
                   className="w-full bg-[#0b1120] border border-slate-700 rounded-lg px-3 py-2 text-xs num text-slate-100"
                 />
-              </div>
-              <div className="md:col-span-6">
-                <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer transition">
-                  <ImagePlus className="w-4 h-4" />
-                  {uploading ? '正在批次解析截圖中...' : '選擇多張已標記截圖（支援 300+ 張）'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    disabled={uploading}
-                    onChange={handleBatchFiles}
-                    className="hidden"
-                  />
-                </label>
-              </div>
+              )}
             </div>
 
             {progress && (

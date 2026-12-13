@@ -30,6 +30,7 @@ from .hkjc_vault import (
     settle_hkjc_fixture,
 )
 from .ingestion import import_custom_csv, sync_football_data
+from .local_ocr import is_local_ocr_available, parse_hkjc_screenshot_locally
 from .pattern_matrix import (
     analyze_upcoming_fixtures,
     compute_pattern_matrix,
@@ -689,16 +690,29 @@ async def upload_pattern_screenshot(
     img_bytes = await file.read()
     if not img_bytes:
         raise HTTPException(status_code=400, detail="圖片檔案為空")
+    key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     try:
-        parsed = await parse_hkjc_screenshot_with_gemini(
-            image_bytes=img_bytes,
-            mime_type=file.content_type or "image/jpeg",
-            filename=file.filename or "screenshot.jpg",
-            api_key=gemini_api_key,
-        )
+        if key:
+            parsed = await parse_hkjc_screenshot_with_gemini(
+                image_bytes=img_bytes,
+                mime_type=file.content_type or "image/jpeg",
+                filename=file.filename or "screenshot.jpg",
+                api_key=key,
+            )
+            engine = "gemini"
+        elif is_local_ocr_available():
+            parsed = parse_hkjc_screenshot_locally(
+                image_bytes=img_bytes,
+                filename=file.filename or "screenshot.jpg",
+                expect_annotations=True,
+            )
+            engine = "apple_vision_local"
+        else:
+            raise ValueError("伺服器未安裝本機 OCR，請提供 Gemini API Key")
         stats = upsert_pattern_records(parsed)
         return {
             "filename": file.filename,
+            "engine": engine,
             "matches_extracted": len(parsed),
             **stats,
             "records": parsed,
@@ -740,14 +754,28 @@ async def analyze_pattern_screenshot(
     img_bytes = await file.read()
     if not img_bytes:
         raise HTTPException(status_code=400, detail="圖片檔案為空")
+    key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     try:
-        parsed = await parse_upcoming_screenshot_with_gemini(
-            image_bytes=img_bytes,
-            mime_type=file.content_type or "image/jpeg",
-            filename=file.filename or "upcoming.jpg",
-            api_key=gemini_api_key,
-        )
-        return analyze_upcoming_fixtures(parsed, save_as_pending=save_as_pending)
+        if key:
+            parsed = await parse_upcoming_screenshot_with_gemini(
+                image_bytes=img_bytes,
+                mime_type=file.content_type or "image/jpeg",
+                filename=file.filename or "upcoming.jpg",
+                api_key=key,
+            )
+            engine = "gemini"
+        elif is_local_ocr_available():
+            parsed = parse_hkjc_screenshot_locally(
+                image_bytes=img_bytes,
+                filename=file.filename or "upcoming.jpg",
+                expect_annotations=False,
+            )
+            engine = "apple_vision_local"
+        else:
+            raise ValueError("伺服器未安裝本機 OCR，請提供 Gemini API Key")
+        res = analyze_upcoming_fixtures(parsed, save_as_pending=save_as_pending)
+        res["engine"] = engine
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
