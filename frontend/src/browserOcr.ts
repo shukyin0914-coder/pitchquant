@@ -9,38 +9,64 @@ export interface BrowserOcrPayload {
   green_grid: number[][];
 }
 
-let workerPromise: Promise<Worker> | null = null;
+let zhWorkerPromise: Promise<Worker> | null = null;
+let engWorkerPromise: Promise<Worker> | null = null;
 let workerQueue: Promise<unknown> = Promise.resolve();
 let activeStatusCb: ((msg: string) => void) | null = null;
 
-async function getOcrWorker(onStatus?: (msg: string) => void): Promise<Worker> {
-  if (!workerPromise) {
-    workerPromise = (async () => {
-      onStatus?.('首次載入繁體中文 OCR 字庫（之後會自動快取，唔使再等）...');
+async function getZhWorker(onStatus?: (msg: string) => void): Promise<Worker> {
+  if (!zhWorkerPromise) {
+    zhWorkerPromise = (async () => {
+      onStatus?.('首次載入繁體中文字庫（之後會自動快取）...');
       const Tesseract = await import('tesseract.js');
-      const w = await Tesseract.createWorker('chi_tra+eng', Tesseract.OEM.LSTM_ONLY, {
+      const w = await Tesseract.createWorker('chi_tra', Tesseract.OEM.LSTM_ONLY, {
         logger: (m) => {
           if (!activeStatusCb) return;
           const pct = Math.round((m.progress || 0) * 100);
           if (m.status === 'loading language traineddata') {
-            activeStatusCb(`正在下載繁體字庫 (${pct}%)...`);
-          } else if (m.status === 'initializing api') {
-            activeStatusCb('正在初始化離線讀圖引擎...');
+            activeStatusCb(`下載繁體中文字庫 (${pct}%)...`);
           } else if (m.status === 'recognizing text') {
-            activeStatusCb(`手機離線讀圖中 (${pct}%)...`);
+            activeStatusCb(`辨識球隊及聯賽 (${pct}%)...`);
           }
         },
       });
       await w.setParameters({
-        tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK,
+        tessedit_pageseg_mode: Tesseract.PSM.SINGLE_COLUMN,
       });
       return w;
     })().catch((err) => {
-      workerPromise = null;
+      zhWorkerPromise = null;
       throw err;
     });
   }
-  return workerPromise;
+  return zhWorkerPromise;
+}
+
+async function getEngWorker(onStatus?: (msg: string) => void): Promise<Worker> {
+  if (!engWorkerPromise) {
+    engWorkerPromise = (async () => {
+      onStatus?.('載入盤口數字字庫...');
+      const Tesseract = await import('tesseract.js');
+      const w = await Tesseract.createWorker('eng', Tesseract.OEM.LSTM_ONLY, {
+        logger: (m) => {
+          if (!activeStatusCb) return;
+          const pct = Math.round((m.progress || 0) * 100);
+          if (m.status === 'recognizing text') {
+            activeStatusCb(`辨識讓球盤口及賠率 (${pct}%)...`);
+          }
+        },
+      });
+      await w.setParameters({
+        tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
+        tessedit_char_whitelist: '0123456789.+-/[]()',
+      });
+      return w;
+    })().catch((err) => {
+      engWorkerPromise = null;
+      throw err;
+    });
+  }
+  return engWorkerPromise;
 }
 
 function loadImageFromFile(file: File): Promise<{ img: HTMLImageElement; cleanup: () => void }> {
@@ -94,99 +120,180 @@ function buildColorGrids(img: HTMLImageElement): { red_grid: number[][]; green_g
   return { red_grid, green_grid };
 }
 
-function buildOcrCanvas(img: HTMLImageElement): HTMLCanvasElement {
+/**
+ * Crop a vertical slice [xFrac0..xFrac1] of the screenshot, upscale cleanly,
+ * erase colored UI icons / red pen marks (saturation > 45 -> pure white),
+ * auto-handle dark mode, and boost contrast directly on pixel data (iOS Safari safe!).
+ */
+function buildCroppedCleanCanvas(
+  img: HTMLImageElement,
+  xFrac0: number,
+  xFrac1: number,
+  targetWidth: number
+): HTMLCanvasElement {
   const nw = Math.max(1, img.naturalWidth);
   const nh = Math.max(1, img.naturalHeight);
-  // Target crisp ~1200px width (upscale small screenshots, keep retina iPhone screenshots fast)
-  const scale = Math.min(2.0, Math.max(1.0, 1200 / nw));
-  const cw = Math.round(nw * scale);
+  const sx = Math.floor(nw * xFrac0);
+  const sw = Math.max(1, Math.floor(nw * (xFrac1 - xFrac0)));
+  const scale = Math.min(2.4, Math.max(1.0, targetWidth / sw));
+  const cw = Math.round(sw * scale);
   const ch = Math.round(nh * scale);
+
   const canvas = document.createElement('canvas');
   canvas.width = cw;
   canvas.height = ch;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (ctx) {
-    ctx.filter = 'grayscale(100%) contrast(115%)';
-    ctx.drawImage(img, 0, 0, cw, ch);
+  if (!ctx) return canvas;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, 0, sw, nh, 0, 0, cw, ch);
+
+  const imgData = ctx.getImageData(0, 0, cw, ch);
+  const d = imgData.data;
+
+  // Detect dark-mode screenshots using mid-body luminance sample
+  let lumSum = 0;
+  let lumCnt = 0;
+  const startRow = Math.floor(ch * 0.25);
+  const endRow = Math.floor(ch * 0.85);
+  for (let y = startRow; y < endRow; y += 8) {
+    const off = y * cw * 4;
+    for (let x = 0; x < cw; x += 8) {
+      const i = off + x * 4;
+      lumSum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      lumCnt++;
+    }
   }
+  const isDarkBg = lumCnt > 0 && lumSum / lumCnt < 110;
+
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    // Erase colored icons (green [$->], red clock, red/green checkmarks, green top bar)
+    if (maxC - minC > 45) {
+      d[i] = 255;
+      d[i + 1] = 255;
+      d[i + 2] = 255;
+      continue;
+    }
+    let gray = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (isDarkBg) {
+      gray = 255 - gray;
+    }
+    // Crisp contrast stretch so light-grey league names turn dark & clean on white
+    let out = (gray - 165) * 2.1 + 165;
+    if (out > 230) out = 255;
+    else if (out < 0) out = 0;
+    d[i] = out;
+    d[i + 1] = out;
+    d[i + 2] = out;
+  }
+
+  ctx.putImageData(imgData, 0, 0);
   return canvas;
+}
+
+function cleanZhLineText(raw: string): string {
+  // Strip spaces inserted by Tesseract between Chinese characters while keeping date/time readable
+  let s = raw.trim();
+  // Remove spaces adjacent to CJK characters
+  s = s.replace(/([\u4e00-\u9fff])\s+/g, '$1').replace(/\s+([\u4e00-\u9fff])/g, '$1');
+  // Collapse multiple spaces
+  s = s.replace(/\s+/g, ' ').trim();
+  return s;
 }
 
 export function extractOcrAndColorGridInBrowser(
   file: File,
   onStatus?: (msg: string) => void
 ): Promise<BrowserOcrPayload> {
-  // Serialize calls so the single WASM worker never collides across batch uploads
   const task = workerQueue.then(async () => {
     activeStatusCb = onStatus || null;
     try {
       const { img, cleanup } = await loadImageFromFile(file);
       let red_grid: number[][];
       let green_grid: number[][];
-      let ocrCanvas: HTMLCanvasElement;
+      let leftCanvas: HTMLCanvasElement;
+      let rightCanvas: HTMLCanvasElement;
       const width = img.naturalWidth;
       const height = img.naturalHeight;
+
+      const leftX0 = 0.0;
+      const leftX1 = 0.48;
+      const rightX0 = 0.46;
+      const rightX1 = 0.98;
+
       try {
         const grids = buildColorGrids(img);
         red_grid = grids.red_grid;
         green_grid = grids.green_grid;
-        ocrCanvas = buildOcrCanvas(img);
+        leftCanvas = buildCroppedCleanCanvas(img, leftX0, leftX1, 760);
+        rightCanvas = buildCroppedCleanCanvas(img, rightX0, rightX1, 680);
       } finally {
         cleanup();
       }
 
-      const worker = await getOcrWorker(onStatus);
-      const cw = ocrCanvas.width;
-      const ch = ocrCanvas.height;
-      const result = await worker.recognize(ocrCanvas, {}, { blocks: true });
+      const texts: { text: string; x: number; y: number; w: number; h: number }[] = [];
 
-      const wordBoxes: { text: string; x: number; y: number; w: number; h: number }[] = [];
-      for (const block of result.data.blocks || []) {
+      // Pass 1: Right Column (HKJC handicap lines & decimal odds) with eng + numeric whitelist
+      const engWorker = await getEngWorker(onStatus);
+      const rightRes = await engWorker.recognize(rightCanvas, {}, { blocks: true });
+      const rw = rightCanvas.width;
+      const rh = rightCanvas.height;
+      const rightSpan = rightX1 - rightX0;
+
+      for (const block of rightRes.data.blocks || []) {
         for (const para of block.paragraphs || []) {
           for (const line of para.lines || []) {
             for (const word of line.words || []) {
               const txt = (word.text || '').trim();
-              if (!txt || word.confidence < 15) continue;
+              if (!txt || word.confidence < 20) continue;
               const { x0, y0, x1, y1 } = word.bbox;
-              wordBoxes.push({
+              texts.push({
                 text: txt,
-                x: x0 / cw,
-                y: y0 / ch,
-                w: (x1 - x0) / cw,
-                h: (y1 - y0) / ch,
+                x: rightX0 + (x0 / rw) * rightSpan,
+                y: y0 / rh,
+                w: ((x1 - x0) / rw) * rightSpan,
+                h: (y1 - y0) / rh,
               });
             }
           }
         }
       }
 
-      // Merge adjacent tokens on the same horizontal band & same column (matching Python parser)
-      wordBoxes.sort((a, b) => {
-        const ya = Math.round(a.y / 0.012);
-        const yb = Math.round(b.y / 0.012);
-        return ya !== yb ? ya - yb : a.x - b.x;
-      });
+      // Pass 2: Left Column (HKJC Traditional Chinese leagues, teams, dates, kickoff times)
+      const zhWorker = await getZhWorker(onStatus);
+      const leftRes = await zhWorker.recognize(leftCanvas, {}, { blocks: true });
+      const lw = leftCanvas.width;
+      const lh = leftCanvas.height;
+      const leftSpan = leftX1 - leftX0;
 
-      const merged: { text: string; x: number; y: number; w: number; h: number }[] = [];
-      for (const wb of wordBoxes) {
-        if (merged.length > 0) {
-          const prev = merged[merged.length - 1];
-          const sameY = Math.abs(wb.y - prev.y) < 0.014;
-          const gapX = wb.x - (prev.x + prev.w);
-          if (sameY && gapX >= -0.01 && gapX <= 0.032) {
-            prev.text = prev.text + wb.text;
-            prev.w = wb.x + wb.w - prev.x;
-            continue;
+      for (const block of leftRes.data.blocks || []) {
+        for (const para of block.paragraphs || []) {
+          for (const line of para.lines || []) {
+            const txt = cleanZhLineText(line.text || '');
+            if (!txt || line.confidence < 25) continue;
+            const { x0, y0, x1, y1 } = line.bbox;
+            texts.push({
+              text: txt,
+              x: leftX0 + (x0 / lw) * leftSpan,
+              y: y0 / lh,
+              w: ((x1 - x0) / lw) * leftSpan,
+              h: (y1 - y0) / lh,
+            });
           }
         }
-        merged.push({ ...wb });
       }
 
       return {
         filename: file.name || 'screenshot.jpg',
         width,
         height,
-        texts: merged,
+        texts,
         red_grid,
         green_grid,
       };

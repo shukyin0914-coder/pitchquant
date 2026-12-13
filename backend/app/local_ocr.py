@@ -105,24 +105,38 @@ def _clean_league_name(raw: str) -> str:
     # Fix rare OCR character typos
     s = (
         s.replace("聯養", "聯賽")
+        .replace("聯寢", "聯賽")
         .replace("外圍養", "外圍賽")
         .replace("聯赛", "聯賽")
+        .replace("荷蘭理", "荷蘭盃")
+        .replace("冠軍理", "冠軍盃")
         .replace("英格間", "英格蘭")
         .replace("英格闌", "英格蘭")
         .replace("出運男足", "亞運男足")
         .replace("出運女足", "亞運女足")
     )
-    # Strip icon noise after space or opening bracket (e.g. "歐洲國家聯賽 （E", "日本乙組聯賽 區子", "日本乙組聯賽 【")
+    # Strip icon noise after space or opening bracket (e.g. "歐洲國家聯賽 （E", "日本乙組聯賽 區子", "泰國甲組聯賽 [5>")
     s = re.sub(r"\s+.*$", "", s)
-    s = re.sub(r"[（(【\[].*$", "", s)
+    s = re.sub(r"[（(【\[<].*$", "", s)
     # Strip trailing single/double icon misread chars glued to the end of league name
-    s = re.sub(r"[區團圓口★☆→←>+\-\]」」$|し）)]+$", "", s)
+    s = re.sub(r"[區團圓口★☆→←>+\-\]」」$|し）)@©®]+$", "", s)
     s = re.sub(
-        r"(聯賽|冠軍盃|總統盃|荷蘭盃|東盟盃|外圍賽|國際賽|女足|男足|歐國外|聯賽盃|天皇盃|精英盃|歐霸盃|歐協聯)[a-zA-Z0-9區團圓子多★☆→し）)]+$",
+        r"(聯賽|冠軍盃|總統盃|荷蘭盃|東盟盃|外圍賽|國際賽|女足|男足|歐國外|聯賽盃|天皇盃|精英盃|歐霸盃|歐協聯)[a-zA-Z0-9區團圓子多★☆→し）)\[\]>]+$",
         r"\1",
         s,
     )
     return s.strip()
+
+
+def _clean_team_name(raw: str) -> str:
+    s = raw.strip()
+    s = re.sub(r"[\[\]<>{}|@©®★☆→←]+", "", s)
+    s = re.sub(r"\s+", "", s)
+    return s.strip()
+
+
+def _has_cjk(s: str) -> bool:
+    return bool(re.search(r"[\u4e00-\u9fff]", s))
 
 
 def _clean_line_token(raw: str) -> Optional[str]:
@@ -178,10 +192,16 @@ def _opposite_line(line: str) -> str:
 def _parse_odds_token(raw: str) -> Optional[float]:
     s = raw.strip().replace(",", ".")
     m = re.fullmatch(r"(\d\.\d{2})", s)
-    if not m:
-        return None
-    val = float(m.group(1))
-    return val if 1.02 <= val <= 9.99 else None
+    if m:
+        val = float(m.group(1))
+        return val if 1.02 <= val <= 9.99 else None
+    # Handle tiny decimal dot dropped by low-res mobile OCR (e.g. "189" -> 1.89, "175" -> 1.75);
+    # downstream HKJC overround checksum (1.02 <= 1/h + 1/a <= 1.16) guards against false positives.
+    m3 = re.fullmatch(r"([1-5]\d{2})", s)
+    if m3:
+        val = int(m3.group(1)) / 100.0
+        return val if 1.10 <= val <= 5.99 else None
+    return None
 
 
 def _parse_date_from_texts(texts: List[Dict[str, Any]]) -> str:
@@ -444,7 +464,9 @@ def parse_hkjc_from_ocr_payload(
         elif txt == "客" and 0.65 <= t["x"] <= 0.95 and t["y"] < 0.45:
             y_min = max(y_min, t["y"] + 0.012)
             hdr_away_x = t["x"]
-        elif ("更新時間" in txt or "加入注項" in txt or txt in {"主頁", "馬上發現", "投注區"}) and t["y"] > 0.50:
+        elif re.search(r"\d{2}/\d{2}/\d{4}", txt) and "更新" not in txt and t["y"] < 0.32:
+            y_min = max(y_min, t["y"] + 0.014)
+        elif ("更新時間" in txt or "更新" in txt or "加入注項" in txt or txt in {"主頁", "馬上發現", "投注區"}) and t["y"] > 0.50:
             y_max = min(y_max, t["y"] - 0.006)
 
     body = [t for t in texts if y_min <= t["y"] <= y_max]
@@ -488,10 +510,11 @@ def parse_hkjc_from_ocr_payload(
             ay, aval, _ = away_odds_tokens[best_idx]
             anchors.append(((hy + ay) / 2.0, hval, aval))
 
-    # Estimate row spacing dynamically (handles cropped screenshots where 1 match takes 25% of height!)
+    # Estimate row spacing dynamically (use minimum adjacent gap so a skipped match never inflates row_step!)
     if len(anchors) >= 2:
         spacings = [anchors[i + 1][0] - anchors[i][0] for i in range(len(anchors) - 1)]
-        row_step = max(0.075, min(0.35, float(np.median(spacings))))
+        smallest_gap = min(spacings)
+        row_step = max(0.080, min(0.145, float(smallest_gap)))
     else:
         row_step = 0.105
 
@@ -508,16 +531,24 @@ def parse_hkjc_from_ocr_payload(
 
         row_texts = [t for t in body if y_top <= t["y"] <= y_bot]
 
-        # Extract Home & Away lines just above odds_y
+        # Extract Home & Away lines just above odds_y (track whether sign was explicitly observed)
         h_line: Optional[str] = None
         a_line: Optional[str] = None
+        h_raw_line: str = ""
+        a_raw_line: str = ""
         for t in row_texts:
             if not (odds_y - row_step * 0.40 <= t["y"] <= odds_y - 0.004):
                 continue
             if (h_x0 - 0.04) <= t["x"] <= (h_x1 + 0.02) and h_line is None:
-                h_line = _clean_line_token(t["text"])
+                cand = _clean_line_token(t["text"])
+                if cand:
+                    h_line = cand
+                    h_raw_line = t["text"]
             elif (a_x0 - 0.04) <= t["x"] <= (a_x1 + 0.04) and a_line is None:
-                a_line = _clean_line_token(t["text"])
+                cand = _clean_line_token(t["text"])
+                if cand:
+                    a_line = cand
+                    a_raw_line = t["text"]
 
         # Cross-fill & cross-validate opposite lines (HKJC home & away lines are ALWAYS mathematical opposites!)
         if h_line and not a_line:
@@ -525,8 +556,14 @@ def parse_hkjc_from_ocr_payload(
         elif a_line and not h_line:
             h_line = _opposite_line(a_line)
         elif h_line and a_line and a_line != _opposite_line(h_line):
-            # One side had red-pen overlap; trust the more specific (longer / slash) line!
-            if "/" in h_line and "/" not in a_line:
+            h_has_sign = any(ch in h_raw_line for ch in ("+", "-", "＋", "－", "−"))
+            a_has_sign = any(ch in a_raw_line for ch in ("+", "-", "＋", "－", "−"))
+            # Trust explicit sign first (e.g. home="1]" missing '-', away="+1]" has explicit '+')
+            if a_has_sign and not h_has_sign:
+                h_line = _opposite_line(a_line)
+            elif h_has_sign and not a_has_sign:
+                a_line = _opposite_line(h_line)
+            elif "/" in h_line and "/" not in a_line:
                 a_line = _opposite_line(h_line)
             elif "/" in a_line and "/" not in h_line:
                 h_line = _opposite_line(a_line)
@@ -548,23 +585,39 @@ def parse_hkjc_from_ocr_payload(
         kickoff: Optional[str] = None
         non_time_left: List[Dict[str, Any]] = []
         for it in left_items:
-            m_time = re.search(r"(\d{2}:\d{2})", it["text"])
-            if m_time and it["y"] > odds_y + 0.022:
+            raw_txt = it["text"].strip()
+            m_time = re.search(r"(\d{2}:\d{2})", raw_txt)
+            if m_time and it["y"] > odds_y + 0.018:
                 kickoff = m_time.group(1)
-            else:
+            elif _has_cjk(raw_txt) or re.fullmatch(r"[A-Z]{2,4}", raw_txt):
+                # Skip icon noise (e.g. "$→", "[5>", "1$", "sb") so real league/teams align cleanly
                 non_time_left.append(it)
 
-        if len(non_time_left) < 3:
+        if len(non_time_left) >= 3:
+            league = _clean_league_name(non_time_left[0]["text"])
+            home_team = _clean_team_name(non_time_left[1]["text"])
+            away_team = _clean_team_name(non_time_left[2]["text"])
+        elif (
+            not expect_annotations
+            and len(non_time_left) == 2
+            and abs(non_time_left[0]["y"] - odds_y) <= row_step * 0.25
+            and abs(non_time_left[1]["y"] - odds_y) <= row_step * 0.25
+        ):
+            # Pre-match Ask-Image fallback when faint grey league header dropped out on compressed screenshot
+            league = "未知聯賽"
+            home_team = _clean_team_name(non_time_left[0]["text"])
+            away_team = _clean_team_name(non_time_left[1]["text"])
+        else:
             # Cropped top/bottom row missing league or team
             continue
-
-        league = _clean_league_name(non_time_left[0]["text"])
-        home_team = non_time_left[1]["text"].strip()
-        away_team = non_time_left[2]["text"].strip()
 
         if not league or not home_team or not away_team:
             continue
         if len(league) < 2 or len(home_team) < 2 or len(away_team) < 2:
+            continue
+        # HKJC Traditional Chinese UI always contains Chinese characters in league & team names;
+        # reject garbled pure-Latin OCR artifacts (e.g. "sb", "FELBELE")
+        if not (_has_cjk(league) and _has_cjk(home_team) and _has_cjk(away_team)):
             continue
         if home_team in {"正", "反"} or away_team in {"正", "反"} or league in {"正", "反"}:
             continue
