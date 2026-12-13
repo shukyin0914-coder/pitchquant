@@ -747,15 +747,18 @@ def _analyze_one_fixture(
     home_odds = float(fx["home_odds"])
     away_odds = float(fx["away_odds"])
 
-    # 1. Cross-reference HKJC Screenshot Pattern DB
+    # 1. Cross-reference HKJC Screenshot Pattern DB (overall + split by 正 / 反)
     def scan_side(target_line: str, target_odds: float) -> Dict[str, Any]:
         exact_all = {"pass": 0, "fail": 0, "push": 0, "matches": []}
         exact_league = {"pass": 0, "fail": 0, "push": 0, "matches": []}
         near_all = {"pass": 0, "fail": 0, "push": 0}
         near_league = {"pass": 0, "fail": 0, "push": 0}
+        zf_exact = {"正": {"pass": 0, "fail": 0, "push": 0}, "反": {"pass": 0, "fail": 0, "push": 0}}
+        zf_near = {"正": {"pass": 0, "fail": 0, "push": 0}, "反": {"pass": 0, "fail": 0, "push": 0}}
 
         for r in settled_rows:
             res = r["result"]
+            r_zf = r.get("zheng_fan")
             sides = [
                 ("主", r["home_line"], float(r["home_odds"]), "PASS" if res == "HOME_WIN" else ("PUSH" if res == "PUSH" else "FAIL"), r["home_team"], r["away_team"]),
                 ("客", r["away_line"], float(r["away_odds"]), "PASS" if res == "AWAY_WIN" else ("PUSH" if res == "PUSH" else "FAIL"), r["away_team"], r["home_team"]),
@@ -765,8 +768,8 @@ def _analyze_one_fixture(
                     continue
                 diff = abs(od - target_odds)
                 same_lg = r["league"] == league
+                key = "pass" if out == "PASS" else ("push" if out == "PUSH" else "fail")
                 if diff < 0.005:
-                    key = "pass" if out == "PASS" else ("push" if out == "PUSH" else "fail")
                     exact_all[key] += 1
                     exact_all["matches"].append(
                         {
@@ -776,17 +779,20 @@ def _analyze_one_fixture(
                             "team": tm,
                             "opponent": opp,
                             "outcome": out,
-                            "zheng_fan": r.get("zheng_fan"),
+                            "zheng_fan": r_zf,
                         }
                     )
                     if same_lg:
                         exact_league[key] += 1
                         exact_league["matches"].append(exact_all["matches"][-1])
+                    if r_zf in zf_exact:
+                        zf_exact[r_zf][key] += 1
                 if diff <= 0.035:
-                    key = "pass" if out == "PASS" else ("push" if out == "PUSH" else "fail")
                     near_all[key] += 1
                     if same_lg:
                         near_league[key] += 1
+                    if r_zf in zf_near:
+                        zf_near[r_zf][key] += 1
 
         def pct(d: Dict[str, Any]) -> Optional[float]:
             dec = d["pass"] + d["fail"]
@@ -799,6 +805,8 @@ def _analyze_one_fixture(
             "exact_league": {**exact_league, "pass_rate_pct": pct(exact_league), "matches": exact_league["matches"][:10]},
             "near_all": {**near_all, "pass_rate_pct": pct(near_all)},
             "near_league": {**near_league, "pass_rate_pct": pct(near_league)},
+            "zf_exact": zf_exact,
+            "zf_near": zf_near,
         }
 
     home_stats = scan_side(home_line, home_odds)
@@ -955,6 +963,53 @@ def _analyze_one_fixture(
     if not reasons:
         reasons.append("目前截圖庫未有相同或相近盤口紀錄（上傳 300+ 張歷史圖後準確度會大幅提升）")
 
+    # 3b. Dedicated 正 vs 反 conditional split analysis
+    zf_analysis: Dict[str, Any] = {}
+    for tag in ("正", "反"):
+        ex_h = home_stats["zf_exact"][tag]["pass"] + away_stats["zf_exact"][tag]["fail"]
+        ex_a = away_stats["zf_exact"][tag]["pass"] + home_stats["zf_exact"][tag]["fail"]
+        nr_h = home_stats["zf_near"][tag]["pass"] + away_stats["zf_near"][tag]["fail"]
+        nr_a = away_stats["zf_near"][tag]["pass"] + home_stats["zf_near"][tag]["fail"]
+        e_h = ex_h * 1.0 + max(0, nr_h - ex_h) * 0.35
+        e_a = ex_a * 1.0 + max(0, nr_a - ex_a) * 0.35
+        e_tot = e_h + e_a
+        p_h_tag = (e_h + 4.0 * prior_h) / (e_tot + 4.0)
+        hp = round(p_h_tag * 100.0, 1)
+        ap = round(100.0 - hp, 1)
+        if e_tot < 1.0:
+            rec_t = "NEUTRAL"
+            lbl_t = "暫無足夠樣本"
+        elif hp >= 55.0:
+            rec_t = "HOME"
+            lbl_t = f"買主 {home_team}"
+        elif ap >= 55.0:
+            rec_t = "AWAY"
+            lbl_t = f"買客 {away_team}"
+        else:
+            rec_t = "NEUTRAL"
+            lbl_t = "五五波"
+        zf_analysis[tag] = {
+            "exact_home_wins": ex_h,
+            "exact_away_wins": ex_a,
+            "near_home_wins": nr_h,
+            "near_away_wins": nr_a,
+            "home_prob_pct": hp,
+            "away_prob_pct": ap,
+            "recommendation": rec_t,
+            "rec_label": lbl_t,
+        }
+
+    zf_flip_alert = (
+        zf_analysis["正"]["recommendation"] in ("HOME", "AWAY")
+        and zf_analysis["反"]["recommendation"] in ("HOME", "AWAY")
+        and zf_analysis["正"]["recommendation"] != zf_analysis["反"]["recommendation"]
+    )
+    if zf_flip_alert:
+        reasons.insert(
+            0,
+            f"⚡ 正反強反轉訊號：若屬「正」傾向{zf_analysis['正']['rec_label']} ({max(zf_analysis['正']['home_prob_pct'], zf_analysis['正']['away_prob_pct'])}%)；若屬「反」傾向{zf_analysis['反']['rec_label']} ({max(zf_analysis['反']['home_prob_pct'], zf_analysis['反']['away_prob_pct'])}%)",
+        )
+
     return {
         "match_date": str(fx.get("match_date", "")),
         "kickoff_time": fx.get("kickoff_time"),
@@ -971,6 +1026,8 @@ def _analyze_one_fixture(
         "rec_label": rec_label,
         "sample_strength": "高" if eff_n >= 15 else ("中" if eff_n >= 5 or model_ref else "低（待補更多舊圖）"),
         "reasons": reasons,
+        "zf_analysis": zf_analysis,
+        "zf_flip_alert": zf_flip_alert,
         "home_db_stats": home_stats,
         "away_db_stats": away_stats,
         "pair_matches": pair_matches,

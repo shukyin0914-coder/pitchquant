@@ -482,6 +482,48 @@ export const PatternMatrixView: React.FC = () => {
                     <div style={{ width: `${m.away_prob_pct}%` }} className="bg-sky-500" />
                   </div>
 
+                  {/* 正 vs 反 Conditional Split Analysis */}
+                  {m.zf_analysis && (
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      {(['正', '反'] as const).map((tag) => {
+                        const z = m.zf_analysis![tag];
+                        const isHome = z.recommendation === 'HOME';
+                        const isAway = z.recommendation === 'AWAY';
+                        return (
+                          <div
+                            key={tag}
+                            className={`rounded-xl p-2.5 border ${
+                              m.zf_flip_alert
+                                ? 'bg-amber-500/8 border-amber-500/40'
+                                : 'bg-[#0b1120] border-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-bold text-amber-300">若為「{tag}」</span>
+                              <span
+                                className={`text-[11px] font-bold ${
+                                  isHome
+                                    ? 'text-emerald-300'
+                                    : isAway
+                                    ? 'text-sky-300'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {z.rec_label}
+                              </span>
+                            </div>
+                            <div className="num text-[11px] text-slate-300 mt-1">
+                              主 {z.home_prob_pct}% vs 客 {z.away_prob_pct}%
+                            </div>
+                            <div className="num text-[10px] text-slate-500 mt-0.5">
+                              同水位 主{z.exact_home_wins}:客{z.exact_away_wins} · 相近 主{z.near_home_wins}:客{z.near_away_wins}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Reasons & Evidence */}
                   <div className="bg-[#0b1120] border border-slate-800/80 rounded-xl p-3 space-y-1 text-xs">
                     <div className="text-[11px] text-slate-400 font-semibold mb-1">

@@ -504,6 +504,20 @@ export interface UpcomingAnalysisMatch {
   rec_label: string;
   sample_strength: string;
   reasons: string[];
+  zf_flip_alert?: boolean;
+  zf_analysis?: Record<
+    '正' | '反',
+    {
+      exact_home_wins: number;
+      exact_away_wins: number;
+      near_home_wins: number;
+      near_away_wins: number;
+      home_prob_pct: number;
+      away_prob_pct: number;
+      recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
+      rec_label: string;
+    }
+  >;
   pair_matches: {
     date: string;
     league: string;
