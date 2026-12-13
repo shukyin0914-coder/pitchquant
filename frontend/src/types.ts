@@ -1,0 +1,346 @@
+export interface LeagueInfo {
+  code: string;
+  name: string;
+  zh_name: string;
+  short_zh: string;
+  country?: string;
+  flag: string;
+  tier?: string;
+}
+
+export interface SeasonInfo {
+  code: string;
+  label: string;
+}
+
+export interface MetaResponse {
+  leagues: LeagueInfo[];
+  seasons: SeasonInfo[];
+  default_leagues: string[];
+  default_seasons: string[];
+}
+
+export interface LeagueCoverage extends LeagueInfo {
+  league_code: string;
+  matches: number;
+  seasons: number;
+  first_date: string;
+  last_date: string;
+  has_1x2: number;
+  has_ou25: number;
+  has_ah: number;
+  has_btts: number;
+}
+
+export interface OverviewResponse {
+  total_matches: number;
+  leagues: LeagueCoverage[];
+  seasons_available: string[];
+  coverage_matrix: Record<string, Record<string, number>>;
+  recent_syncs: {
+    synced_at: string;
+    league_code: string;
+    season: string;
+    rows_imported: number;
+    status: string;
+    message: string;
+  }[];
+}
+
+export interface MarketEvaluation {
+  market: string;
+  selection: string;
+  selection_label: string;
+  line: number | null;
+  model_prob: number;
+  fair_odds: number;
+  bookie_odds: number | null;
+  implied_prob: number | null;
+  market_fair_prob: number | null;
+  edge_pct: number | null;
+  ev_pct: number | null;
+  kelly_pct: number;
+  recommended_stake: number;
+  grade: string;
+  ah_breakdown?: {
+    line: number;
+    p_win: number;
+    p_half_win: number;
+    p_push: number;
+    p_half_loss: number;
+    p_loss: number;
+    effective_prob: number;
+    fair_odds: number;
+  };
+}
+
+export interface TeamSplitStats {
+  played: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  gf: number;
+  ga: number;
+  ppg: number;
+  gf_pg: number;
+  ga_pg: number;
+  over25_pct: number;
+  btts_pct: number;
+  clean_sheet_pct: number;
+  ah_cover_pct: number | null;
+  shots_pg: number | null;
+  sot_pg: number | null;
+  form: string;
+}
+
+export interface MatchPredictResponse {
+  league: LeagueInfo;
+  home_team: string;
+  away_team: string;
+  model_meta: {
+    matches_trained: number;
+    latest_match_date: string;
+    dc_weight: number;
+    elo_weight: number;
+    rho: number;
+    home_advantage_gamma: number;
+  };
+  expected_goals: { home: number; away: number; total: number };
+  blended_1x2: {
+    home: number;
+    draw: number;
+    away: number;
+    fair_home: number;
+    fair_draw: number;
+    fair_away: number;
+  };
+  dc_1x2: { home: number; draw: number; away: number };
+  elo_1x2: { home: number; draw: number; away: number };
+  over_under_all: Record<
+    string,
+    { over: number; under: number; fair_over: number; fair_under: number }
+  >;
+  btts: { yes: number; no: number; fair_yes: number; fair_no: number };
+  selected_ah_line: number;
+  asian_handicap_table: Record<
+    string,
+    {
+      home: {
+        line: number;
+        p_win: number;
+        p_half_win: number;
+        p_push: number;
+        p_half_loss: number;
+        p_loss: number;
+        effective_prob: number;
+        fair_odds: number;
+      };
+      away: {
+        line: number;
+        p_win: number;
+        p_half_win: number;
+        p_push: number;
+        p_half_loss: number;
+        p_loss: number;
+        effective_prob: number;
+        fair_odds: number;
+      };
+    }
+  >;
+  overrounds: {
+    '1x2': number | null;
+    ou25: number | null;
+    ah: number | null;
+    btts: number | null;
+  };
+  market_evaluations: MarketEvaluation[];
+  recommendations: MarketEvaluation[];
+  top_scorelines: { home: number; away: number; score: string; prob: number }[];
+  scoreline_heatmap: number[][];
+  team_comparison: {
+    home: {
+      team: string;
+      elo: number;
+      strength: { attack_index: number; defense_index: number; net_strength: number };
+      recent_10: TeamSplitStats;
+      home_split: TeamSplitStats;
+    };
+    away: {
+      team: string;
+      elo: number;
+      strength: { attack_index: number; defense_index: number; net_strength: number };
+      recent_10: TeamSplitStats;
+      away_split: TeamSplitStats;
+    };
+    elo_diff_with_home_adv: number;
+  };
+  h2h: {
+    total_meetings: number;
+    home_team_wins: number;
+    draws: number;
+    away_team_wins: number;
+    avg_goals: number;
+    over25_pct: number;
+    btts_pct: number;
+    recent_matches: {
+      date: string;
+      season: string;
+      home_team: string;
+      away_team: string;
+      score: string;
+      ftr: string;
+    }[];
+  };
+}
+
+export interface BacktestGroupRow {
+  bets: number;
+  wins: number;
+  half_wins: number;
+  pushes: number;
+  half_losses: number;
+  losses: number;
+  win_rate_pct: number;
+  total_staked: number;
+  net_profit: number;
+  roi_pct: number;
+  avg_odds: number;
+  avg_ev_pct: number;
+}
+
+export interface BacktestResponse {
+  config: Record<string, unknown>;
+  summary: BacktestGroupRow & {
+    initial_bankroll: number;
+    final_bankroll: number;
+    bankroll_return_pct: number;
+    max_drawdown_pct: number;
+    max_drawdown_amount: number;
+    sharpe_ratio: number;
+    profit_factor: number;
+    longest_win_streak: number;
+    longest_loss_streak: number;
+    matches_evaluated: number;
+    model_brier: number | null;
+    bookie_brier: number | null;
+    model_logloss: number | null;
+    bookie_logloss: number | null;
+    elapsed_seconds: number;
+  };
+  notes: string[];
+  equity_curve: {
+    bet_num: number;
+    date: string;
+    bankroll: number;
+    cum_profit: number;
+    drawdown_pct: number;
+  }[];
+  by_league: (BacktestGroupRow & { league_code: string; league_name: string; flag: string })[];
+  by_season: (BacktestGroupRow & { season: string; label: string })[];
+  by_market: (BacktestGroupRow & { market: string; label: string })[];
+  by_submarket: (BacktestGroupRow & { submarket: string; label: string })[];
+  by_odds_band: (BacktestGroupRow & { band: string })[];
+  by_ev_band: (BacktestGroupRow & { band: string })[];
+  bet_ledger: {
+    bet_num: number;
+    match_date: string;
+    league_code: string;
+    league_name: string;
+    season_label: string;
+    home_team: string;
+    away_team: string;
+    score: string;
+    market: string;
+    selection_label: string;
+    model_prob: number;
+    fair_odds: number;
+    odds: number;
+    ev_pct: number;
+    stake: number;
+    outcome: string;
+    pnl: number;
+    bankroll_after: number;
+  }[];
+  total_ledger_count: number;
+}
+
+export interface LeagueTrendsResponse {
+  league: LeagueInfo;
+  total_matches: number;
+  date_range?: { start: string; end: string };
+  seasons: {
+    season: string;
+    label: string;
+    matches: number;
+    home_win_pct: number;
+    draw_pct: number;
+    away_win_pct: number;
+    avg_goals: number;
+    over25_pct: number;
+    btts_pct: number;
+    fav_win_pct: number | null;
+    avg_overround_pct: number | null;
+  }[];
+  elo_rankings: {
+    rank: number;
+    team: string;
+    rating: number;
+    matches: number;
+    recent_delta_5: number;
+    attack_index: number;
+    defense_index: number;
+    recent_form: string;
+  }[];
+}
+
+export interface TeamProfileResponse {
+  league: LeagueInfo;
+  team: string;
+  current_elo: number;
+  strength: { attack_index: number; defense_index: number; net_strength: number };
+  overall: TeamSplitStats;
+  home: TeamSplitStats;
+  away: TeamSplitStats;
+  last_10: TeamSplitStats;
+  season_breakdown: (TeamSplitStats & { season: string; label: string })[];
+  elo_history: {
+    date: string;
+    season: string;
+    rating: number;
+    delta: number;
+    opponent: string;
+    venue: string;
+    score: string;
+  }[];
+  recent_matches: {
+    date: string;
+    season: string;
+    venue: string;
+    opponent: string;
+    score: string;
+    result: string;
+    over25: boolean;
+    btts: boolean;
+    ah_line: number | null;
+    ah_result: string | null;
+  }[];
+}
+
+export interface SavedBet {
+  id: number;
+  created_at: string;
+  match_date: string;
+  league_code: string;
+  home_team: string;
+  away_team: string;
+  market: string;
+  selection: string;
+  line: number | null;
+  odds: number;
+  model_prob: number | null;
+  ev_pct: number | null;
+  stake: number;
+  status: string;
+  pnl: number;
+  notes: string | null;
+}

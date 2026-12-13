@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: pitchquant
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: singapore
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: pitchquant-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: PITCHQUANT_DB_PATH
+        value: /data/pitchquant.db
+      - key: AUTO_SYNC_ON_EMPTY
+        value: "true"
+      - key: AUTH_ENABLED
+        value: "true"
+      - key: AUTH_USERNAME
+        value: admin
+      - key: AUTH_PASSWORD
+        generateValue: true
+      - key: AUTH_SECRET
+        generateValue: true

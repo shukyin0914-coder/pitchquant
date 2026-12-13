@@ -1,0 +1,28 @@
+# Fly.io Deployment Config (Hong Kong region for ultra-low mobile latency)
+app = "pitchquant-hk"
+primary_region = "hkg"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8000"
+  PITCHQUANT_DB_PATH = "/data/pitchquant.db"
+  AUTO_SYNC_ON_EMPTY = "true"
+  AUTH_ENABLED = "true"
+  AUTH_USERNAME = "admin"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[mounts]]
+  source = "pitchquant_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

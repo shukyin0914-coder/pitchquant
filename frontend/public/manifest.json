@@ -1,0 +1,18 @@
+{
+  "name": "PitchQuant 足球量化分析",
+  "short_name": "PitchQuant",
+  "description": "足球量化預測、Value Bet 推介及多年 Walk-Forward 歷史回測平台",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#080d16",
+  "theme_color": "#080d16",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
