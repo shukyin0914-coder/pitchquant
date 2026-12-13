@@ -698,14 +698,21 @@ def settle_pattern_record(
     res = result.strip().upper()
     if res not in {"HOME_WIN", "AWAY_WIN", "PUSH", "PENDING"}:
         raise ValueError("Invalid result status")
+    clear_zf = zheng_fan is not None and zheng_fan.strip() in {"", "CLEAR", "NONE"}
     zf = zheng_fan.strip() if zheng_fan else None
     if zf not in {"正", "反"}:
         zf = None
     with db_session() as conn:
-        cur = conn.execute(
-            "UPDATE hkjc_pattern_records SET result = ?, zheng_fan = COALESCE(?, zheng_fan) WHERE id = ?",
-            (res, zf, record_id),
-        )
+        if clear_zf:
+            cur = conn.execute(
+                "UPDATE hkjc_pattern_records SET result = ?, zheng_fan = NULL WHERE id = ?",
+                (res, record_id),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE hkjc_pattern_records SET result = ?, zheng_fan = COALESCE(?, zheng_fan) WHERE id = ?",
+                (res, zf, record_id),
+            )
         if cur.rowcount == 0:
             raise ValueError("Record not found")
         row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()

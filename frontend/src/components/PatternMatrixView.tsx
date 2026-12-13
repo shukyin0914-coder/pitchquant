@@ -225,7 +225,7 @@ export const PatternMatrixView: React.FC = () => {
   };
 
   const handleToggleRawZf = async (id: number, currentResult: string, currentZf: string | null) => {
-    const nextZf = currentZf === '正' ? '反' : '正';
+    const nextZf = currentZf === '正' ? '反' : currentZf === '反' ? 'CLEAR' : '正';
     await api.settlePatternRecord(id, currentResult, nextZf);
     loadMatrix();
   };
