@@ -224,6 +224,12 @@ export const PatternMatrixView: React.FC = () => {
     loadMatrix();
   };
 
+  const handleToggleRawZf = async (id: number, currentResult: string, currentZf: string | null) => {
+    const nextZf = currentZf === '正' ? '反' : '正';
+    await api.settlePatternRecord(id, currentResult, nextZf);
+    loadMatrix();
+  };
+
   const renderDetailCell = (
     cellKey: string,
     leagues: { league: string; count: number }[],
@@ -1091,11 +1097,14 @@ export const PatternMatrixView: React.FC = () => {
                   <div>
                     <div className="text-[11px] text-slate-400">
                       {r.league} · <span className="num">{r.match_date}</span>
-                      {r.zheng_fan && (
-                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-bold">
-                          {r.zheng_fan}
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleToggleRawZf(r.id, r.result, r.zheng_fan)}
+                        title="按此切換 正 / 反"
+                        className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold border border-slate-700 cursor-pointer"
+                      >
+                        {r.zheng_fan || '補標正/反'}
+                      </button>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2">
                       <span
