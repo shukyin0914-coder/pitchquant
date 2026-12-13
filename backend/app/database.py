@@ -10,6 +10,13 @@ from .config import DB_PATH
 
 def get_database_url() -> str:
     url = os.getenv("DATABASE_URL", "").strip()
+    # Gracefully unwrap copy-pasted Neon snippets like: psql 'postgresql://...' or DATABASE_URL="..."
+    if url.startswith("DATABASE_URL="):
+        url = url[len("DATABASE_URL=") :].strip()
+    if url.startswith("psql "):
+        url = url[len("psql ") :].strip()
+    if len(url) >= 2 and url[0] == url[-1] and url[0] in {"'", '"'}:
+        url = url[1:-1].strip()
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://") :]
     return url
