@@ -4,15 +4,13 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     region: singapore
-    plan: starter
+    plan: free
     healthCheckPath: /api/health
-    disk:
-      name: pitchquant-data
-      mountPath: /data
-      sizeGB: 1
     envVars:
-      - key: PITCHQUANT_DB_PATH
-        value: /data/pitchquant.db
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
       - key: AUTO_SYNC_ON_EMPTY
         value: "true"
       - key: AUTH_ENABLED
@@ -20,6 +18,6 @@ services:
       - key: AUTH_USERNAME
         value: admin
       - key: AUTH_PASSWORD
-        generateValue: true
+        sync: false
       - key: AUTH_SECRET
         generateValue: true

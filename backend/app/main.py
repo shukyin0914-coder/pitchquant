@@ -21,7 +21,7 @@ from .auth import (
     verify_session_token,
 )
 from .config import AVAILABLE_SEASONS, DEFAULT_LEAGUES, DEFAULT_SEASONS, LEAGUES, SEASON_LABELS, STATIC_DIR
-from .database import db_session, init_db
+from .database import db_session, init_db, is_postgres
 from .hkjc_vault import (
     delete_hkjc_fixture,
     export_hkjc_vault_csv,
@@ -262,7 +262,14 @@ class AnalyzeFixturesRequest(BaseModel):
 
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
-    return {"status": "ok", "service": "PitchQuant API", "auth_enabled": is_auth_enabled()}
+    return {
+        "status": "ok",
+        "service": "PitchQuant API",
+        "auth_enabled": is_auth_enabled(),
+        "db_engine": "postgres" if is_postgres() else "sqlite",
+        "has_gemini_key": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "has_local_ocr": is_local_ocr_available(),
+    }
 
 
 @app.get("/api/auth/status")
