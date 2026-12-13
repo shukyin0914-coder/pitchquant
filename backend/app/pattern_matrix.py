@@ -246,15 +246,15 @@ def compute_pattern_matrix(
             zf_summary[zf]["push"] += 1
         zf_summary[zf]["matches"] += 1
 
-        sides_to_process: List[Tuple[str, str, float, str]] = []
+        sides_to_process: List[Tuple[str, str, float, str, str, str]] = []
         if side_filter in ("ALL", "HOME"):
             h_out = "PASS" if res == "HOME_WIN" else ("PUSH" if res == "PUSH" else "FAIL")
-            sides_to_process.append(("HOME", r["home_line"], float(r["home_odds"]), h_out))
+            sides_to_process.append(("主", r["home_line"], float(r["home_odds"]), h_out, r["home_team"], r["away_team"]))
         if side_filter in ("ALL", "AWAY"):
             a_out = "PASS" if res == "AWAY_WIN" else ("PUSH" if res == "PUSH" else "FAIL")
-            sides_to_process.append(("AWAY", r["away_line"], float(r["away_odds"]), a_out))
+            sides_to_process.append(("客", r["away_line"], float(r["away_odds"]), a_out, r["away_team"], r["home_team"]))
 
-        for _side, line_str, odds_val, outcome in sides_to_process:
+        for side_zh, line_str, odds_val, outcome, team_name, opp_name in sides_to_process:
             if line_filter and line_filter != "ALL" and line_str != line_filter:
                 continue
             odds_key = f"{odds_val:.2f}"
@@ -269,15 +269,27 @@ def compute_pattern_matrix(
                     "pass_leagues": defaultdict(int),
                     "fail_leagues": defaultdict(int),
                     "push_leagues": defaultdict(int),
+                    "pass_matches": [],
+                    "fail_matches": [],
+                    "push_matches": [],
                     "zheng_pass": 0,
                     "zheng_fail": 0,
                     "fan_pass": 0,
                     "fan_fail": 0,
                 }
             cell = by_line[line_str][odds_key]
+            match_item = {
+                "date": r["match_date"],
+                "league": lg,
+                "side": side_zh,
+                "team": team_name,
+                "opponent": opp_name,
+                "zheng_fan": r.get("zheng_fan"),
+            }
             if outcome == "PASS":
                 cell["pass_count"] += 1
                 cell["pass_leagues"][lg] += 1
+                cell["pass_matches"].append(match_item)
                 line_totals[line_str]["pass"] += 1
                 if zf == "正":
                     cell["zheng_pass"] += 1
@@ -286,6 +298,7 @@ def compute_pattern_matrix(
             elif outcome == "FAIL":
                 cell["fail_count"] += 1
                 cell["fail_leagues"][lg] += 1
+                cell["fail_matches"].append(match_item)
                 line_totals[line_str]["fail"] += 1
                 if zf == "正":
                     cell["zheng_fail"] += 1
@@ -294,6 +307,7 @@ def compute_pattern_matrix(
             else:
                 cell["push_count"] += 1
                 cell["push_leagues"][lg] += 1
+                cell["push_matches"].append(match_item)
                 line_totals[line_str]["push"] += 1
 
             if zf == "正":
@@ -357,6 +371,9 @@ def compute_pattern_matrix(
                         key=lambda x: x["count"],
                         reverse=True,
                     ),
+                    "pass_matches": c["pass_matches"],
+                    "fail_matches": c["fail_matches"],
+                    "push_matches": c["push_matches"],
                     "zheng_pass": c["zheng_pass"],
                     "zheng_fail": c["zheng_fail"],
                     "fan_pass": c["fan_pass"],
@@ -457,11 +474,11 @@ def export_pattern_matrix_csv() -> str:
             "讓球盤口",
             "精確賠率",
             "剔(能過關)次數",
-            "剔-聯賽明細",
+            "剔-聯賽及球隊明細",
             "冇剔/劃走(不能過關)次數",
-            "冇剔-聯賽明細",
+            "冇剔-聯賽及球隊明細",
             "紅橫線(走盤)次數",
-            "走盤-聯賽明細",
+            "走盤-聯賽及球隊明細",
             "總出現次數",
             "過關率%",
             "實戰ROI%",
@@ -472,9 +489,15 @@ def export_pattern_matrix_csv() -> str:
     )
     for grp in data["line_groups"]:
         for e in grp["entries"]:
-            p_lg = "、".join(f"{x['league']}×{x['count']}" for x in e["pass_leagues"])
-            f_lg = "、".join(f"{x['league']}×{x['count']}" for x in e["fail_leagues"])
-            u_lg = "、".join(f"{x['league']}×{x['count']}" for x in e["push_leagues"])
+            p_lg = "；".join(
+                f"{m['league']} {m['side']}{m['team']}(vs{m['opponent']})" for m in e["pass_matches"]
+            )
+            f_lg = "；".join(
+                f"{m['league']} {m['side']}{m['team']}(vs{m['opponent']})" for m in e["fail_matches"]
+            )
+            u_lg = "；".join(
+                f"{m['league']} {m['side']}{m['team']}(vs{m['opponent']})" for m in e["push_matches"]
+            )
             writer.writerow(
                 [
                     e["line"],

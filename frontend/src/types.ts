@@ -409,6 +409,15 @@ export interface HkjcVaultResponse {
   fixtures: HkjcVaultFixture[];
 }
 
+export interface PatternMatchRef {
+  date: string;
+  league: string;
+  side: string;
+  team: string;
+  opponent: string;
+  zheng_fan: string | null;
+}
+
 export interface PatternOddsEntry {
   line: string;
   odds: number;
@@ -424,6 +433,9 @@ export interface PatternOddsEntry {
   pass_leagues: { league: string; count: number }[];
   fail_leagues: { league: string; count: number }[];
   push_leagues: { league: string; count: number }[];
+  pass_matches: PatternMatchRef[];
+  fail_matches: PatternMatchRef[];
+  push_matches: PatternMatchRef[];
   zheng_pass: number;
   zheng_fail: number;
   fan_pass: number;

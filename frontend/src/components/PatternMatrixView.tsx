@@ -9,7 +9,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
-import type { PatternLookupResponse, PatternMatrixResponse } from '../types';
+import type { PatternLookupResponse, PatternMatchRef, PatternMatrixResponse } from '../types';
 import { KpiCard } from './FormBadges';
 
 const ALL_LINES_OPTIONS = [
@@ -57,6 +57,7 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
   const [sideFilter, setSideFilter] = useState('ALL');
   const [minCount, setMinCount] = useState(1);
   const [subTab, setSubTab] = useState<'matrix' | 'leagues' | 'raw'>('matrix');
+  const [expandedCells, setExpandedCells] = useState<Record<string, boolean>>({});
 
   // Quick Mobile Lookup
   const [lookupLine, setLookupLine] = useState('0/+0.5');
@@ -176,19 +177,67 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
     loadMatrix();
   };
 
-  const formatLeagues = (items: { league: string; count: number }[]) => {
-    if (!items || items.length === 0) return <span className="text-slate-600">—</span>;
+  const renderDetailCell = (
+    cellKey: string,
+    leagues: { league: string; count: number }[],
+    matches: PatternMatchRef[],
+    tone: 'pass' | 'fail' | 'push'
+  ) => {
+    if (!matches || matches.length === 0) return <span className="text-slate-600">—</span>;
+    const isExpanded = !!expandedCells[cellKey];
+    const visible = isExpanded ? matches : matches.slice(0, 4);
+    const teamCls =
+      tone === 'pass'
+        ? 'text-emerald-200'
+        : tone === 'push'
+        ? 'text-amber-200'
+        : 'text-rose-200';
+    const sideCls =
+      tone === 'pass'
+        ? 'bg-emerald-500/20 text-emerald-300'
+        : tone === 'push'
+        ? 'bg-amber-500/20 text-amber-300'
+        : 'bg-rose-500/20 text-rose-300';
+
     return (
-      <div className="flex flex-wrap gap-1">
-        {items.map((x) => (
-          <span
-            key={x.league}
-            className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700/80 text-[11px] text-slate-200"
-          >
-            {x.league}
-            <span className="num text-sky-300 font-bold ml-1">×{x.count}</span>
-          </span>
-        ))}
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap gap-1">
+          {leagues.map((x) => (
+            <span
+              key={x.league}
+              className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700/80 text-[10px] text-slate-300"
+            >
+              {x.league}
+              <span className="num text-sky-300 font-bold ml-1">×{x.count}</span>
+            </span>
+          ))}
+        </div>
+        <div className="space-y-1">
+          {visible.map((m, idx) => (
+            <div key={idx} className="text-[11px] leading-snug flex flex-wrap items-center gap-1">
+              <span className={`px-1 rounded text-[10px] font-bold ${sideCls}`}>{m.side}</span>
+              <span className={`font-semibold ${teamCls}`}>{m.team}</span>
+              <span className="text-slate-500">vs {m.opponent}</span>
+              <span className="text-[10px] text-slate-500">({m.league})</span>
+              {m.zheng_fan && (
+                <span className="text-[10px] px-1 rounded bg-slate-800 text-slate-300">
+                  {m.zheng_fan}
+                </span>
+              )}
+            </div>
+          ))}
+          {matches.length > 4 && (
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedCells((prev) => ({ ...prev, [cellKey]: !prev[cellKey] }))
+              }
+              className="text-[10px] text-sky-400 hover:underline cursor-pointer"
+            >
+              {isExpanded ? '收起部分球隊' : `+ 展開其餘 ${matches.length - 4} 隊...`}
+            </button>
+          )}
+        </div>
       </div>
     );
   };
@@ -361,7 +410,14 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
                       ROI {lookupRes.exact.roi_pct >= 0 ? '+' : ''}{lookupRes.exact.roi_pct}%
                     </span>
                   </div>
-                  <div className="pt-1">{formatLeagues(lookupRes.exact.pass_leagues)}</div>
+                  <div className="pt-1.5">
+                    {renderDetailCell(
+                      'lookup_pass',
+                      lookupRes.exact.pass_leagues,
+                      lookupRes.exact.pass_matches || [],
+                      'pass'
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="text-slate-500">資料庫暫時未有完全相同水位紀錄。</div>
@@ -537,8 +593,8 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
                           <th className="py-2 px-2 text-center whitespace-nowrap">剔 / 冇剔 / 走</th>
                           <th className="py-2 px-2 text-right whitespace-nowrap">過關率</th>
                           <th className="py-2 px-2 text-right whitespace-nowrap">ROI%</th>
-                          <th className="py-2 px-3 text-left min-w-[180px]">✓ 剔（能過關）聯賽明細</th>
-                          <th className="py-2 px-3 text-left min-w-[180px]">✗ 冇剔／劃走（不能過關）聯賽明細</th>
+                          <th className="py-2 px-3 text-left min-w-[230px]">✓ 剔（能過關）聯賽 & 球隊</th>
+                          <th className="py-2 px-3 text-left min-w-[230px]">✗ 冇剔／劃走（不能過關）聯賽 & 球隊</th>
                           <th className="py-2 px-2 text-right whitespace-nowrap">正 / 反</th>
                         </tr>
                       </thead>
@@ -546,9 +602,9 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
                         {grp.entries.map((e) => (
                           <tr
                             key={`${e.line}_${e.odds_str}`}
-                            className={`hover:bg-slate-800/35 ${e.significant ? 'bg-emerald-500/5' : ''}`}
+                            className={`hover:bg-slate-800/35 align-top ${e.significant ? 'bg-emerald-500/5' : ''}`}
                           >
-                            <td className="py-2 px-3 num font-bold text-slate-100 whitespace-nowrap">
+                            <td className="py-2.5 px-3 num font-bold text-slate-100 whitespace-nowrap">
                               {e.line}@{e.odds_str}
                               {e.significant && (
                                 <span
@@ -559,7 +615,7 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
                                 </span>
                               )}
                             </td>
-                            <td className="py-2 px-2 text-center num whitespace-nowrap">
+                            <td className="py-2.5 px-2 text-center num whitespace-nowrap">
                               <span className="text-emerald-400 font-bold">{e.pass_count}</span>
                               <span className="text-slate-600 mx-1">/</span>
                               <span className="text-rose-400 font-bold">{e.fail_count}</span>
@@ -570,11 +626,11 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
                                 </>
                               )}
                             </td>
-                            <td className="py-2 px-2 text-right num font-semibold text-sky-300">
+                            <td className="py-2.5 px-2 text-right num font-semibold text-sky-300">
                               {e.pass_rate_pct.toFixed(0)}%
                             </td>
                             <td
-                              className={`py-2 px-2 text-right num font-bold ${
+                              className={`py-2.5 px-2 text-right num font-bold ${
                                 e.roi_pct > 0
                                   ? 'text-emerald-400'
                                   : e.roi_pct < 0
@@ -585,9 +641,36 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
                               {e.roi_pct >= 0 ? '+' : ''}
                               {e.roi_pct.toFixed(1)}%
                             </td>
-                            <td className="py-2 px-3">{formatLeagues(e.pass_leagues)}</td>
-                            <td className="py-2 px-3">{formatLeagues(e.fail_leagues)}</td>
-                            <td className="py-2 px-2 text-right num text-[11px] text-slate-400 whitespace-nowrap">
+                            <td className="py-2.5 px-3">
+                              {renderDetailCell(
+                                `${e.line}_${e.odds_str}_pass`,
+                                e.pass_leagues,
+                                e.pass_matches || [],
+                                'pass'
+                              )}
+                              {e.push_count > 0 && (
+                                <div className="mt-2 pt-1.5 border-t border-slate-800/80">
+                                  <div className="text-[10px] text-amber-400 font-semibold mb-1">
+                                    — 紅橫線（走盤）
+                                  </div>
+                                  {renderDetailCell(
+                                    `${e.line}_${e.odds_str}_push`,
+                                    e.push_leagues,
+                                    e.push_matches || [],
+                                    'push'
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {renderDetailCell(
+                                `${e.line}_${e.odds_str}_fail`,
+                                e.fail_leagues,
+                                e.fail_matches || [],
+                                'fail'
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 text-right num text-[11px] text-slate-400 whitespace-nowrap">
                               正 {e.zheng_pass}/{e.zheng_fail} · 反 {e.fan_pass}/{e.fan_fail}
                             </td>
                           </tr>
