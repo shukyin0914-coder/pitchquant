@@ -58,6 +58,7 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
   const [minCount, setMinCount] = useState(1);
   const [subTab, setSubTab] = useState<'matrix' | 'leagues' | 'raw'>('matrix');
   const [expandedCells, setExpandedCells] = useState<Record<string, boolean>>({});
+  const [showMobileFilters, setShowMobileFilters] = useState(false);
 
   // Quick Mobile Lookup
   const [lookupLine, setLookupLine] = useState('0/+0.5');
@@ -473,21 +474,22 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
       )}
 
       {/* Filter Bar + Sub-view Tabs */}
-      <div className="bg-[#0f172a] border border-slate-800 rounded-2xl p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-          <div className="flex flex-wrap gap-1.5">
+      <div className="bg-[#0f172a] border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-3.5">
+        {/* Clean 1-row Segmented Tabs + Mobile Filter Toggle */}
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 border-b border-slate-800 pb-3">
+          <div className="grid grid-cols-3 md:flex gap-1 bg-[#0b1120] p-1 rounded-xl border border-slate-800">
             {[
-              { id: 'matrix', label: '全盤口精確賠率大表' },
-              { id: 'leagues', label: '按聯賽 & 正/反統計' },
-              { id: 'raw', label: `原始截圖場次 (${data?.raw_records.length ?? 0})` },
+              { id: 'matrix', label: '賠率大表' },
+              { id: 'leagues', label: '聯賽 / 正反' },
+              { id: 'raw', label: `場次 (${data?.raw_records.length ?? 0})` },
             ].map((t) => (
               <button
                 key={t.id}
                 onClick={() => setSubTab(t.id as 'matrix' | 'leagues' | 'raw')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition text-center ${
                   subTab === t.id
-                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                    : 'bg-slate-900 text-slate-400 border-slate-800'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    : 'text-slate-400 border border-transparent'
                 }`}
               >
                 {t.label}
@@ -495,12 +497,32 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Filter className="w-3.5 h-3.5 text-slate-500" />
+          {/* Mobile Collapsible Filter Trigger */}
+          <button
+            type="button"
+            onClick={() => setShowMobileFilters(!showMobileFilters)}
+            className="md:hidden w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[#0b1120] border border-slate-800 text-xs text-slate-200 font-semibold"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Filter className="w-3.5 h-3.5 text-sky-400" />
+              篩選條件（聯賽 / 盤口 / 正反 / 次數）
+            </span>
+            <span className="text-[11px] text-sky-400">
+              {showMobileFilters ? '收起 ▲' : '展開 ▼'}
+            </span>
+          </button>
+
+          {/* Filters: Always visible on Desktop, collapsible 2-col grid on Mobile */}
+          <div
+            className={`${
+              showMobileFilters ? 'grid' : 'hidden'
+            } md:flex grid-cols-2 md:flex-wrap items-center gap-2 text-xs`}
+          >
+            <Filter className="hidden md:block w-3.5 h-3.5 text-slate-500" />
             <select
               value={leagueFilter}
               onChange={(e) => setLeagueFilter(e.target.value)}
-              className="bg-[#0b1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+              className="col-span-2 md:col-span-1 bg-[#0b1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
             >
               <option value="ALL">全部聯賽</option>
               {(data?.available_leagues || []).map((lg) => (
@@ -512,9 +534,9 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
             <select
               value={lineFilter}
               onChange={(e) => setLineFilter(e.target.value)}
-              className="bg-[#0b1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs num text-slate-100"
+              className="bg-[#0b1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs num text-slate-100"
             >
-              <option value="ALL">全部盤口線</option>
+              <option value="ALL">全部盤口</option>
               {(data?.available_lines || []).map((ln) => (
                 <option key={ln} value={ln}>
                   [{ln}]
@@ -524,16 +546,16 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
             <select
               value={zfFilter}
               onChange={(e) => setZfFilter(e.target.value)}
-              className="bg-[#0b1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+              className="bg-[#0b1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
             >
-              <option value="ALL">正 + 反 全部</option>
+              <option value="ALL">正 + 反</option>
               <option value="正">只睇「正」</option>
               <option value="反">只睇「反」</option>
             </select>
             <select
               value={sideFilter}
               onChange={(e) => setSideFilter(e.target.value)}
-              className="bg-[#0b1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+              className="bg-[#0b1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
             >
               <option value="ALL">主客兩邊</option>
               <option value="HOME">只睇主隊</option>
@@ -542,12 +564,12 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
             <select
               value={minCount}
               onChange={(e) => setMinCount(parseInt(e.target.value, 10))}
-              className="bg-[#0b1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs num text-slate-100"
+              className="bg-[#0b1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs num text-slate-100"
             >
-              <option value={1}>最少 1 次 (全部顯示)</option>
-              <option value={3}>最少出現 3 次</option>
-              <option value={5}>最少出現 5 次</option>
-              <option value={10}>最少出現 10 次</option>
+              <option value={1}>最少 1 次</option>
+              <option value={3}>最少 3 次</option>
+              <option value={5}>最少 5 次</option>
+              <option value={10}>最少 10 次</option>
             </select>
           </div>
         </div>
@@ -555,7 +577,7 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
         {loading || !data ? (
           <div className="py-12 text-center text-slate-400 text-xs">載入統計大表中...</div>
         ) : subTab === 'matrix' ? (
-          <div className="space-y-5">
+          <div className="space-y-4">
             {data.line_groups.length === 0 ? (
               <div className="py-10 text-center text-slate-500 text-xs">
                 呢個篩選條件下未有紀錄，請放寬篩選或批次上傳更多截圖。
@@ -567,25 +589,134 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
                   className="bg-[#0b1120] border border-slate-800/90 rounded-xl overflow-hidden"
                 >
                   {/* Group Header */}
-                  <div className="px-4 py-2.5 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="px-3.5 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 num font-black text-xs">
                         讓球 [{grp.line}]
                       </span>
-                      <span className="text-xs text-slate-400">
-                        共 {grp.odds_count} 個獨立賠率
+                      <span className="text-[11px] text-slate-400">
+                        {grp.odds_count} 個賠率
                       </span>
                     </div>
-                    <div className="flex items-center gap-3 text-xs num">
-                      <span className="text-emerald-400 font-semibold">剔 {grp.pass_total}</span>
-                      <span className="text-rose-400 font-semibold">冇剔 {grp.fail_total}</span>
-                      <span className="text-slate-400">走盤 {grp.push_total}</span>
-                      <span className="text-sky-300 font-bold">總過關率 {grp.pass_rate_pct}%</span>
+                    <div className="flex items-center gap-2.5 text-xs num">
+                      <span className="text-emerald-400 font-semibold">剔{grp.pass_total}</span>
+                      <span className="text-rose-400 font-semibold">冇{grp.fail_total}</span>
+                      {grp.push_total > 0 && (
+                        <span className="text-amber-300">走{grp.push_total}</span>
+                      )}
+                      <span className="text-sky-300 font-bold">{grp.pass_rate_pct}%</span>
                     </div>
                   </div>
 
-                  {/* Per-Exact-Odds Table */}
-                  <div className="overflow-x-auto">
+                  {/* Mobile Native Card Layout (< md): Zero horizontal scrolling! */}
+                  <div className="md:hidden divide-y divide-slate-800/70">
+                    {grp.entries.map((e) => (
+                      <div
+                        key={`m_${e.line}_${e.odds_str}`}
+                        className={`p-3.5 space-y-2.5 ${e.significant ? 'bg-emerald-500/5' : ''}`}
+                      >
+                        {/* Top KPI Strip */}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="num text-base font-black text-slate-100">
+                              {e.line}@{e.odds_str}
+                            </span>
+                            {e.significant && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                                ★ 顯著
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 num text-xs">
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold">
+                              剔 {e.pass_count}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 font-bold">
+                              冇 {e.fail_count}
+                            </span>
+                            {e.push_count > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold">
+                                走 {e.push_count}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Secondary Stats Bar */}
+                        <div className="flex items-center justify-between text-[11px] num text-slate-400 bg-slate-900/70 rounded-lg px-2.5 py-1.5">
+                          <span>
+                            過關率 <strong className="text-sky-300">{e.pass_rate_pct.toFixed(0)}%</strong>
+                          </span>
+                          <span>
+                            ROI{' '}
+                            <strong
+                              className={
+                                e.roi_pct > 0
+                                  ? 'text-emerald-400'
+                                  : e.roi_pct < 0
+                                  ? 'text-rose-400'
+                                  : 'text-slate-300'
+                              }
+                            >
+                              {e.roi_pct >= 0 ? '+' : ''}
+                              {e.roi_pct.toFixed(1)}%
+                            </strong>
+                          </span>
+                          <span>
+                            正 {e.zheng_pass}/{e.zheng_fail} · 反 {e.fan_pass}/{e.fan_fail}
+                          </span>
+                        </div>
+
+                        {/* Full-width Pass / Fail / Push Teams */}
+                        <div className="space-y-2">
+                          {e.pass_count > 0 && (
+                            <div className="rounded-lg bg-emerald-500/8 border border-emerald-500/25 p-2.5">
+                              <div className="text-[10px] font-bold text-emerald-400 mb-1.5">
+                                ✓ 剔（能過關）
+                              </div>
+                              {renderDetailCell(
+                                `m_${e.line}_${e.odds_str}_pass`,
+                                e.pass_leagues,
+                                e.pass_matches || [],
+                                'pass'
+                              )}
+                            </div>
+                          )}
+
+                          {e.fail_count > 0 && (
+                            <div className="rounded-lg bg-rose-500/8 border border-rose-500/25 p-2.5">
+                              <div className="text-[10px] font-bold text-rose-400 mb-1.5">
+                                ✗ 冇剔／劃走（不能過關）
+                              </div>
+                              {renderDetailCell(
+                                `m_${e.line}_${e.odds_str}_fail`,
+                                e.fail_leagues,
+                                e.fail_matches || [],
+                                'fail'
+                              )}
+                            </div>
+                          )}
+
+                          {e.push_count > 0 && (
+                            <div className="rounded-lg bg-amber-500/8 border border-amber-500/25 p-2.5">
+                              <div className="text-[10px] font-bold text-amber-400 mb-1.5">
+                                — 紅橫線（走盤）
+                              </div>
+                              {renderDetailCell(
+                                `m_${e.line}_${e.odds_str}_push`,
+                                e.push_leagues,
+                                e.push_matches || [],
+                                'push'
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Desktop Wide Table (>= md) */}
+                  <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="text-slate-400 border-b border-slate-800/80">
@@ -683,94 +814,181 @@ export const PatternMatrixView: React.FC<Props> = ({ onSwitchToVault }) => {
             )}
           </div>
         ) : subTab === 'leagues' ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="text-slate-400 border-b border-slate-800">
-                  <th className="py-2 text-left">聯賽</th>
-                  <th className="py-2 text-right">總場數</th>
-                  <th className="py-2 text-right">主過關</th>
-                  <th className="py-2 text-right">客過關</th>
-                  <th className="py-2 text-right">走盤</th>
-                  <th className="py-2 text-right">標記「正」</th>
-                  <th className="py-2 text-right">標記「反」</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60">
-                {data.league_summary.map((lg) => (
-                  <tr key={lg.league} className="hover:bg-slate-800/35">
-                    <td className="py-2 font-semibold text-slate-100">{lg.league}</td>
-                    <td className="py-2 text-right num text-slate-200">{lg.matches}</td>
-                    <td className="py-2 text-right num text-emerald-400">{lg.home_win}</td>
-                    <td className="py-2 text-right num text-sky-400">{lg.away_win}</td>
-                    <td className="py-2 text-right num text-amber-300">{lg.push}</td>
-                    <td className="py-2 text-right num text-emerald-300">{lg.zheng}</td>
-                    <td className="py-2 text-right num text-rose-300">{lg.fan}</td>
+          <>
+            {/* Mobile League Cards */}
+            <div className="md:hidden space-y-2">
+              {data.league_summary.map((lg) => (
+                <div
+                  key={lg.league}
+                  className="bg-[#0b1120] border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <div className="font-bold text-slate-100">{lg.league}</div>
+                    <div className="text-[11px] text-slate-400 num mt-0.5">
+                      共 {lg.matches} 場 · 主過 {lg.home_win} · 客過 {lg.away_win}
+                      {lg.push > 0 ? ` · 走 ${lg.push}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right num text-xs shrink-0">
+                    <div className="text-emerald-300 font-semibold">正 {lg.zheng}</div>
+                    <div className="text-rose-300 font-semibold">反 {lg.fan}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {/* Desktop League Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-slate-400 border-b border-slate-800">
+                    <th className="py-2 text-left">聯賽</th>
+                    <th className="py-2 text-right">總場數</th>
+                    <th className="py-2 text-right">主過關</th>
+                    <th className="py-2 text-right">客過關</th>
+                    <th className="py-2 text-right">走盤</th>
+                    <th className="py-2 text-right">標記「正」</th>
+                    <th className="py-2 text-right">標記「反」</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {data.league_summary.map((lg) => (
+                    <tr key={lg.league} className="hover:bg-slate-800/35">
+                      <td className="py-2 font-semibold text-slate-100">{lg.league}</td>
+                      <td className="py-2 text-right num text-slate-200">{lg.matches}</td>
+                      <td className="py-2 text-right num text-emerald-400">{lg.home_win}</td>
+                      <td className="py-2 text-right num text-sky-400">{lg.away_win}</td>
+                      <td className="py-2 text-right num text-amber-300">{lg.push}</td>
+                      <td className="py-2 text-right num text-emerald-300">{lg.zheng}</td>
+                      <td className="py-2 text-right num text-rose-300">{lg.fan}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         ) : (
-          <div className="overflow-x-auto max-h-[500px] overflow-y-auto">
-            <table className="w-full text-xs">
-              <thead className="sticky top-0 bg-[#0f172a]">
-                <tr className="text-slate-400 border-b border-slate-800">
-                  <th className="py-2 text-left">日期</th>
-                  <th className="py-2 text-left">聯賽</th>
-                  <th className="py-2 text-left">對賽</th>
-                  <th className="py-2 text-center">主盤口@賠</th>
-                  <th className="py-2 text-center">客盤口@賠</th>
-                  <th className="py-2 text-center">結果</th>
-                  <th className="py-2 text-center">正/反</th>
-                  <th className="py-2 text-right">刪除</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/50">
-                {data.raw_records.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-800/35">
-                    <td className="py-2 num text-slate-400 whitespace-nowrap">{r.match_date}</td>
-                    <td className="py-2 text-slate-300 whitespace-nowrap">{r.league}</td>
-                    <td className="py-2 text-slate-100 font-medium whitespace-nowrap">
-                      {r.home_team} vs {r.away_team}
-                    </td>
-                    <td
-                      className={`py-2 text-center num whitespace-nowrap ${
-                        r.result === 'HOME_WIN' ? 'text-emerald-400 font-bold' : 'text-slate-400'
-                      }`}
-                    >
-                      [{r.home_line}] @{r.home_odds.toFixed(2)} {r.result === 'HOME_WIN' ? '✓' : ''}
-                    </td>
-                    <td
-                      className={`py-2 text-center num whitespace-nowrap ${
-                        r.result === 'AWAY_WIN' ? 'text-emerald-400 font-bold' : 'text-slate-400'
-                      }`}
-                    >
-                      [{r.away_line}] @{r.away_odds.toFixed(2)} {r.result === 'AWAY_WIN' ? '✓' : ''}
-                    </td>
-                    <td className="py-2 text-center">
-                      {r.result === 'PUSH' ? (
-                        <span className="text-amber-300 font-semibold">走盤</span>
-                      ) : r.result === 'HOME_WIN' ? (
-                        <span className="text-emerald-400 font-semibold">主過</span>
-                      ) : (
-                        <span className="text-sky-400 font-semibold">客過</span>
+          <>
+            {/* Mobile Raw Match Cards */}
+            <div className="md:hidden space-y-2.5">
+              {data.raw_records.map((r) => (
+                <div
+                  key={r.id}
+                  className="bg-[#0b1120] border border-slate-800 rounded-xl p-3 space-y-2 text-xs"
+                >
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>
+                      {r.league} · <span className="num">{r.match_date}</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {r.zheng_fan && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-bold">
+                          {r.zheng_fan}
+                        </span>
                       )}
-                    </td>
-                    <td className="py-2 text-center font-bold text-slate-200">{r.zheng_fan || '—'}</td>
-                    <td className="py-2 text-right">
                       <button
                         onClick={() => handleDeleteRaw(r.id)}
-                        className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        className="text-slate-500 active:text-rose-400"
                       >
-                        <Trash2 className="w-3.5 h-3.5 inline" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                    </td>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div
+                      className={`p-2 rounded-lg border ${
+                        r.result === 'HOME_WIN'
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                          : r.result === 'PUSH'
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                          : 'bg-slate-900/70 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <div className="font-bold truncate">主：{r.home_team}</div>
+                      <div className="num text-[11px] mt-0.5">
+                        [{r.home_line}] @{r.home_odds.toFixed(2)}{' '}
+                        {r.result === 'HOME_WIN' ? '✓' : r.result === 'PUSH' ? '走' : ''}
+                      </div>
+                    </div>
+                    <div
+                      className={`p-2 rounded-lg border ${
+                        r.result === 'AWAY_WIN'
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                          : r.result === 'PUSH'
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                          : 'bg-slate-900/70 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <div className="font-bold truncate">客：{r.away_team}</div>
+                      <div className="num text-[11px] mt-0.5">
+                        [{r.away_line}] @{r.away_odds.toFixed(2)}{' '}
+                        {r.result === 'AWAY_WIN' ? '✓' : r.result === 'PUSH' ? '走' : ''}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {/* Desktop Raw Match Table */}
+            <div className="hidden md:block overflow-x-auto max-h-[500px] overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-[#0f172a]">
+                  <tr className="text-slate-400 border-b border-slate-800">
+                    <th className="py-2 text-left">日期</th>
+                    <th className="py-2 text-left">聯賽</th>
+                    <th className="py-2 text-left">對賽</th>
+                    <th className="py-2 text-center">主盤口@賠</th>
+                    <th className="py-2 text-center">客盤口@賠</th>
+                    <th className="py-2 text-center">結果</th>
+                    <th className="py-2 text-center">正/反</th>
+                    <th className="py-2 text-right">刪除</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-800/50">
+                  {data.raw_records.map((r) => (
+                    <tr key={r.id} className="hover:bg-slate-800/35">
+                      <td className="py-2 num text-slate-400 whitespace-nowrap">{r.match_date}</td>
+                      <td className="py-2 text-slate-300 whitespace-nowrap">{r.league}</td>
+                      <td className="py-2 text-slate-100 font-medium whitespace-nowrap">
+                        {r.home_team} vs {r.away_team}
+                      </td>
+                      <td
+                        className={`py-2 text-center num whitespace-nowrap ${
+                          r.result === 'HOME_WIN' ? 'text-emerald-400 font-bold' : 'text-slate-400'
+                        }`}
+                      >
+                        [{r.home_line}] @{r.home_odds.toFixed(2)} {r.result === 'HOME_WIN' ? '✓' : ''}
+                      </td>
+                      <td
+                        className={`py-2 text-center num whitespace-nowrap ${
+                          r.result === 'AWAY_WIN' ? 'text-emerald-400 font-bold' : 'text-slate-400'
+                        }`}
+                      >
+                        [{r.away_line}] @{r.away_odds.toFixed(2)} {r.result === 'AWAY_WIN' ? '✓' : ''}
+                      </td>
+                      <td className="py-2 text-center">
+                        {r.result === 'PUSH' ? (
+                          <span className="text-amber-300 font-semibold">走盤</span>
+                        ) : r.result === 'HOME_WIN' ? (
+                          <span className="text-emerald-400 font-semibold">主過</span>
+                        ) : (
+                          <span className="text-sky-400 font-semibold">客過</span>
+                        )}
+                      </td>
+                      <td className="py-2 text-center font-bold text-slate-200">{r.zheng_fan || '—'}</td>
+                      <td className="py-2 text-right">
+                        <button
+                          onClick={() => handleDeleteRaw(r.id)}
+                          className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 inline" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>
