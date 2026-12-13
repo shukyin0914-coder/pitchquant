@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Archive,
   BarChart3,
   Compass,
   Database,
@@ -14,24 +15,27 @@ import type { MetaResponse, OverviewResponse } from './types';
 import { OverviewView } from './components/OverviewView';
 import { BacktestView } from './components/BacktestView';
 import { MatchAnalyzerView } from './components/MatchAnalyzerView';
+import { HkjcVaultView } from './components/HkjcVaultView';
 import { ExplorerView } from './components/ExplorerView';
 import { DataLedgerView } from './components/DataLedgerView';
 import { LoginView } from './components/LoginView';
 
-type TabId = 'overview' | 'backtest' | 'analyzer' | 'explorer' | 'data';
+type TabId = 'overview' | 'backtest' | 'analyzer' | 'hkjc' | 'explorer' | 'data';
 
 const NAV_ITEMS: {
   id: TabId;
   label: string;
   mobileLabel: string;
   sub: string;
+  mobileBottom?: boolean;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'overview', label: '數據總覽', mobileLabel: '總覽', sub: 'Overview & Elo', icon: LayoutDashboard },
-  { id: 'backtest', label: '多年歷史回測', mobileLabel: '回測', sub: 'Walk-Forward Lab', icon: BarChart3 },
-  { id: 'analyzer', label: '賽事分析推介', mobileLabel: '分析', sub: 'Value Bet Finder', icon: Target },
-  { id: 'explorer', label: '球隊數據庫', mobileLabel: '球隊', sub: 'Team & League', icon: Compass },
-  { id: 'data', label: '數據 & 注單', mobileLabel: '數據', sub: 'Sync & Ledger', icon: Database },
+  { id: 'overview', label: '數據總覽', mobileLabel: '總覽', sub: 'Overview & Elo', mobileBottom: true, icon: LayoutDashboard },
+  { id: 'backtest', label: '多年歷史回測', mobileLabel: '回測', sub: 'Walk-Forward Lab', mobileBottom: true, icon: BarChart3 },
+  { id: 'analyzer', label: '賽事分析推介', mobileLabel: '分析', sub: 'Value Bet Finder', mobileBottom: true, icon: Target },
+  { id: 'hkjc', label: '馬會儲盤庫', mobileLabel: '儲盤', sub: 'HKJC Odds Vault', mobileBottom: true, icon: Archive },
+  { id: 'explorer', label: '球隊數據庫', mobileLabel: '球隊', sub: 'Team & League', mobileBottom: false, icon: Compass },
+  { id: 'data', label: '數據 & 注單', mobileLabel: '數據', sub: 'Sync & Ledger', mobileBottom: true, icon: Database },
 ];
 
 export default function App() {
@@ -275,6 +279,13 @@ export default function App() {
               syncing={syncing}
             />
           )}
+          {activeTab === 'hkjc' && (
+            <HkjcVaultView
+              meta={meta}
+              overview={overview}
+              onRefreshOverview={refreshAll}
+            />
+          )}
           {activeTab === 'explorer' && (
             <ExplorerView
               overview={overview}
@@ -297,7 +308,7 @@ export default function App() {
       {/* Mobile Bottom Tab Bar (iOS / Android Native App Feel) */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#0b1120]/95 backdrop-blur-lg border-t border-slate-800/90 safe-pb">
         <div className="grid grid-cols-5 px-1 pt-1.5">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((i) => i.mobileBottom).map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (

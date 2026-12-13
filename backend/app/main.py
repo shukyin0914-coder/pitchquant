@@ -22,6 +22,13 @@ from .auth import (
 )
 from .config import AVAILABLE_SEASONS, DEFAULT_LEAGUES, DEFAULT_SEASONS, LEAGUES, SEASON_LABELS, STATIC_DIR
 from .database import db_session, init_db
+from .hkjc_vault import (
+    delete_hkjc_fixture,
+    export_hkjc_vault_csv,
+    list_hkjc_vault,
+    record_hkjc_snapshot,
+    settle_hkjc_fixture,
+)
 from .ingestion import import_custom_csv, sync_football_data
 from .models.analytics import (
     _MODEL_CACHE,
@@ -180,6 +187,38 @@ class UpdateBetStatusRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str
     password: str
+
+
+class HkjcSnapshotRequest(BaseModel):
+    league_code: str = Field(..., examples=["E0"])
+    match_date: str = Field(..., examples=["2026-12-14"])
+    home_team: str
+    away_team: str
+    match_code: Optional[str] = None
+    kickoff_time: Optional[str] = None
+    stage: str = Field(default="SNAPSHOT")  # OPENING | MID | CLOSING | LIVE | SNAPSHOT
+    had_h: Optional[float] = None
+    had_d: Optional[float] = None
+    had_a: Optional[float] = None
+    hdc_line: Optional[float] = None
+    hdc_h: Optional[float] = None
+    hdc_a: Optional[float] = None
+    hil_line: Optional[float] = 2.5
+    hil_over: Optional[float] = None
+    hil_under: Optional[float] = None
+    btts_y: Optional[float] = None
+    btts_n: Optional[float] = None
+    note: Optional[str] = None
+
+
+class HkjcBatchSnapshotRequest(BaseModel):
+    snapshots: List[HkjcSnapshotRequest]
+
+
+class HkjcSettleRequest(BaseModel):
+    fthg: int = Field(..., ge=0, le=20)
+    ftag: int = Field(..., ge=0, le=20)
+    sync_to_matches: bool = True
 
 
 # -------------------- Auth & Health Routes --------------------
@@ -517,6 +556,63 @@ def delete_bet(bet_id: int) -> Dict[str, Any]:
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Bet not found")
     return {"deleted": bet_id}
+
+
+# -------------------- HKJC Odds Vault (Start Archiving Today) --------------------
+
+
+@app.get("/api/hkjc/vault")
+def get_hkjc_vault(status: Optional[str] = None, league_code: Optional[str] = None) -> Dict[str, Any]:
+    return list_hkjc_vault(status=status, league_code=league_code)
+
+
+@app.post("/api/hkjc/snapshots")
+def add_hkjc_snapshot(req: HkjcSnapshotRequest) -> Dict[str, Any]:
+    if req.home_team.strip() == req.away_team.strip():
+        raise HTTPException(status_code=400, detail="主隊同客隊唔可以係同一隊")
+    return record_hkjc_snapshot(**req.model_dump())
+
+
+@app.post("/api/hkjc/snapshots/batch")
+def add_hkjc_snapshots_batch(req: HkjcBatchSnapshotRequest) -> Dict[str, Any]:
+    saved = []
+    for item in req.snapshots:
+        if item.home_team.strip() == item.away_team.strip():
+            continue
+        saved.append(record_hkjc_snapshot(**item.model_dump()))
+    return {"saved_count": len(saved), "items": saved}
+
+
+@app.patch("/api/hkjc/fixtures/{fixture_id}/settle")
+def settle_hkjc(fixture_id: int, req: HkjcSettleRequest) -> Dict[str, Any]:
+    try:
+        return settle_hkjc_fixture(
+            fixture_id=fixture_id,
+            fthg=req.fthg,
+            ftag=req.ftag,
+            sync_to_matches=req.sync_to_matches,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/hkjc/fixtures/{fixture_id}")
+def remove_hkjc_fixture(fixture_id: int) -> Dict[str, Any]:
+    try:
+        delete_hkjc_fixture(fixture_id)
+        return {"deleted": fixture_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/hkjc/vault/export")
+def export_hkjc_csv() -> Response:
+    csv_text = export_hkjc_vault_csv()
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=pitchquant_hkjc_vault.csv"},
+    )
 
 
 # -------------------- Static Frontend SPA (Production / Cloud) --------------------

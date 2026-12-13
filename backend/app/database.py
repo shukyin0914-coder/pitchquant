@@ -131,6 +131,49 @@ def init_db() -> None:
                 pnl REAL DEFAULT 0.0,
                 notes TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS hkjc_fixtures (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT DEFAULT (datetime('now')),
+                match_code TEXT,
+                league_code TEXT NOT NULL,
+                season TEXT NOT NULL,
+                match_date TEXT NOT NULL,
+                kickoff_time TEXT,
+                home_team TEXT NOT NULL,
+                away_team TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'UPCOMING',
+                fthg INTEGER,
+                ftag INTEGER,
+                synced_to_matches INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(league_code, match_date, home_team, away_team)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_hkjc_fixtures_date
+                ON hkjc_fixtures(match_date DESC);
+
+            CREATE TABLE IF NOT EXISTS hkjc_odds_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fixture_id INTEGER NOT NULL,
+                captured_at TEXT DEFAULT (datetime('now')),
+                stage TEXT NOT NULL DEFAULT 'SNAPSHOT',
+                had_h REAL,
+                had_d REAL,
+                had_a REAL,
+                hdc_line REAL,
+                hdc_h REAL,
+                hdc_a REAL,
+                hil_line REAL DEFAULT 2.5,
+                hil_over REAL,
+                hil_under REAL,
+                btts_y REAL,
+                btts_n REAL,
+                note TEXT,
+                FOREIGN KEY(fixture_id) REFERENCES hkjc_fixtures(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_hkjc_snapshots_fixture
+                ON hkjc_odds_snapshots(fixture_id, captured_at ASC);
             """
         )
 

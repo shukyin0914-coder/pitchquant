@@ -1,5 +1,6 @@
 import type {
   BacktestResponse,
+  HkjcVaultResponse,
   LeagueTrendsResponse,
   MatchPredictResponse,
   MetaResponse,
@@ -178,6 +179,25 @@ export const api = {
     }),
   deleteBet: (id: number) =>
     request<{ deleted: number }>(`/bets/${id}`, {
+      method: 'DELETE',
+    }),
+  getHkjcVault: (status = 'ALL', leagueCode = 'ALL') =>
+    request<HkjcVaultResponse>(`/hkjc/vault?status=${status}&league_code=${leagueCode}`),
+  addHkjcSnapshot: (payload: Record<string, unknown>) =>
+    request<{ fixture_id: number; snapshot_id: number; stage: string }>('/hkjc/snapshots', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  settleHkjcFixture: (fixtureId: number, fthg: number, ftag: number, syncToMatches = true) =>
+    request<{ fixture_id: number; status: string; score: string; synced_to_matches: boolean }>(
+      `/hkjc/fixtures/${fixtureId}/settle`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ fthg, ftag, sync_to_matches: syncToMatches }),
+      }
+    ),
+  deleteHkjcFixture: (fixtureId: number) =>
+    request<{ deleted: number }>(`/hkjc/fixtures/${fixtureId}`, {
       method: 'DELETE',
     }),
 };

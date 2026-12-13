@@ -19,11 +19,53 @@ def _day_ord(date_str: str) -> int:
     return datetime.strptime(date_str, "%Y-%m-%d").toordinal()
 
 
+def _apply_hkjc_vig(odds_list: List[Optional[float]], target_overround: float) -> List[Optional[float]]:
+    """
+    Convert sharp/market odds to realistic HKJC odds by removing existing vig
+    and applying HKJC's typical overround (e.g. ~8.5% for HDC/OU, ~12% for HAD 1X2).
+    """
+    if any(o is None or o <= 1.01 for o in odds_list):
+        return odds_list
+    inv = [1.0 / float(o) for o in odds_list]  # type: ignore[arg-type]
+    s = sum(inv)
+    if s <= 0:
+        return odds_list
+    fair_probs = [x / s for x in inv]
+    scale = 1.0 + target_overround
+    return [round(max(1.01, 1.0 / (p * scale)), 3) for p in fair_probs]
+
+
 def _extract_odds(match: Dict[str, Any], source: str) -> Dict[str, Optional[float]]:
     """
     Extract odds for 1X2, O/U 2.5, Asian Handicap, and optional BTTS
-    preferring the chosen bookmaker (`avg`, `b365`, `pinnacle`, `max`) with fallback to `avg`.
+    preferring the chosen bookmaker (`avg`, `b365`, `pinnacle`, `max`, `hkjc_sim`).
     """
+    if source == "hkjc_sim":
+        # Start from sharpest available (Pinnacle > Avg) and apply realistic HKJC margin
+        oh = match.get("psh") or match.get("avgh")
+        od = match.get("psd") or match.get("avgd")
+        oa = match.get("psa") or match.get("avga")
+        oo = match.get("p_over25") or match.get("avg_over25")
+        ou = match.get("p_under25") or match.get("avg_under25")
+        ahh = match.get("p_ahh") or match.get("avg_ahh")
+        aha = match.get("p_aha") or match.get("avg_aha")
+
+        oh, od, oa = _apply_hkjc_vig([oh, od, oa], 0.12)
+        oo, ou = _apply_hkjc_vig([oo, ou], 0.085)
+        ahh, aha = _apply_hkjc_vig([ahh, aha], 0.085)
+        return {
+            "h": oh,
+            "d": od,
+            "a": oa,
+            "over25": oo,
+            "under25": ou,
+            "ah_line": match.get("ah_line"),
+            "ahh": ahh,
+            "aha": aha,
+            "btts_yes": match.get("btts_yes"),
+            "btts_no": match.get("btts_no"),
+        }
+
     if source == "b365":
         oh, od, oa = match.get("b365h"), match.get("b365d"), match.get("b365a")
         oo, ou = match.get("b365_over25"), match.get("b365_under25")

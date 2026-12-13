@@ -420,6 +420,7 @@ export const BacktestView: React.FC<Props> = ({ meta, overview, onSync, syncing 
               className="w-full bg-[#0b1120] border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-100"
             >
               <option value="avg">市場平均 (Avg)</option>
+              <option value="hkjc_sim">馬會模擬水位 (HKJC 抽水換算)</option>
               <option value="b365">Bet365</option>
               <option value="pinnacle">Pinnacle (尖莊)</option>
               <option value="max">市場最高 (Best Odds)</option>

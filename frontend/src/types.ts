@@ -344,3 +344,67 @@ export interface SavedBet {
   pnl: number;
   notes: string | null;
 }
+
+export interface HkjcSnapshot {
+  id: number;
+  fixture_id: number;
+  captured_at: string;
+  stage: string;
+  had_h: number | null;
+  had_d: number | null;
+  had_a: number | null;
+  hdc_line: number | null;
+  hdc_h: number | null;
+  hdc_a: number | null;
+  hil_line: number | null;
+  hil_over: number | null;
+  hil_under: number | null;
+  btts_y: number | null;
+  btts_n: number | null;
+  note: string | null;
+}
+
+export interface HkjcVaultFixture {
+  id: number;
+  match_code: string | null;
+  league_code: string;
+  league_name: string;
+  flag: string;
+  season: string;
+  match_date: string;
+  kickoff_time: string | null;
+  home_team: string;
+  away_team: string;
+  status: string;
+  fthg: number | null;
+  ftag: number | null;
+  synced_to_matches: number;
+  snapshot_count: number;
+  opening: HkjcSnapshot | null;
+  latest: HkjcSnapshot | null;
+  hdc_line_delta: number | null;
+  hdc_h_delta: number | null;
+  hdc_a_delta: number | null;
+  hdc_overround_pct: number | null;
+  had_overround_pct: number | null;
+  steam_signal: string | null;
+  model_hdc_best: {
+    side: string;
+    label: string;
+    odds: number;
+    fair_odds: number;
+    ev_pct: number;
+  } | null;
+  snapshots: HkjcSnapshot[];
+}
+
+export interface HkjcVaultResponse {
+  summary: {
+    total_fixtures: number;
+    total_snapshots: number;
+    upcoming: number;
+    finished: number;
+    synced_to_backtest_db: number;
+  };
+  fixtures: HkjcVaultFixture[];
+}
