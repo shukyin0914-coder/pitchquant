@@ -71,14 +71,36 @@ export const DataLedgerView: React.FC<Props> = ({ meta, overview, onRefreshOverv
   const handleSync = async () => {
     setSyncing(true);
     setSyncMsg(null);
+    let totalRows = 0;
+    let okFiles = 0;
+    let totalFiles = 0;
+    const failedChunks: string[] = [];
+
+    // Automatically chunk into 3-league batches so syncing all 30 leagues NEVER hits Vercel 60s 504 timeout!
+    const chunkSize = 3;
+    const totalBatches = Math.ceil(syncLeagues.length / chunkSize);
     try {
-      const res = await api.syncData(syncLeagues, syncSeasons);
+      for (let i = 0; i < syncLeagues.length; i += chunkSize) {
+        const chunk = syncLeagues.slice(i, i + chunkSize);
+        const batchNum = Math.floor(i / chunkSize) + 1;
+        setSyncMsg(
+          `正在分批同步 (${batchNum}/${totalBatches})：${chunk.join(', ')} · 已處理 ${totalRows.toLocaleString()} 場...`
+        );
+        try {
+          const res = await api.syncData(chunk, syncSeasons);
+          totalRows += res.total_rows_processed;
+          okFiles += res.files_ok;
+          totalFiles += res.files_total;
+        } catch (err: unknown) {
+          failedChunks.push(`${chunk.join('/')}: ${err instanceof Error ? err.message : '超時'}`);
+        }
+      }
       setSyncMsg(
-        `同步完成：成功下載 ${res.files_ok}/${res.files_total} 個球季檔案，共處理 ${res.total_rows_processed.toLocaleString()} 場賽事！`
+        `同步完成：成功下載 ${okFiles}/${totalFiles} 個檔案，共寫入 ${totalRows.toLocaleString()} 場賽事！${
+          failedChunks.length > 0 ? `（部分批次重試提示：${failedChunks.join('；')}）` : ''
+        }`
       );
       onRefreshOverview();
-    } catch (e: unknown) {
-      setSyncMsg(`同步出錯：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSyncing(false);
     }

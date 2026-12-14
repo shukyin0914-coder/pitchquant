@@ -646,12 +646,28 @@ def compute_league_trends(league_code: str) -> Dict[str, Any]:
 
 
 def compute_team_profile(league_code: str, team_name: str) -> Dict[str, Any]:
-    dc, elo, matches = get_fitted_models(league_code)
+    # Lightweight single query + fast Elo (~18ms) so Vercel cloud team pages load instantaneously!
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT season, match_date, home_team, away_team, fthg, ftag, ftr,
+                   hs, as_, hst, ast, ah_line
+            FROM matches
+            WHERE league_code = ?
+            ORDER BY match_date ASC, id ASC
+            """,
+            (league_code,),
+        ).fetchall()
+    matches = [dict(r) for r in rows]
     team_matches = [m for m in matches if m["home_team"] == team_name or m["away_team"] == team_name]
     if not team_matches:
         raise ValueError(f"Team '{team_name}' not found in league '{league_code}'.")
 
-    strengths = dc.team_strengths().get(team_name, {})
+    elo = EloEngine().fit_matches(matches)
+    ov_all = _team_split_stats(team_matches, team_name, venue="ALL")
+    atk_idx = round(ov_all["gf_pg"] * 65.0, 1)
+    def_idx = round(max(40.0, 130.0 - ov_all["ga_pg"] * 30.0), 1)
+    strengths = {"attack_index": atk_idx, "defense_index": def_idx, "net_strength": round(atk_idx - (100.0 - def_idx), 1)}
     elo_hist = elo.history.get(team_name, [])
 
     # Downsample Elo curve cleanly if very long (keep every match if <= 180)

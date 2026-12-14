@@ -52,6 +52,7 @@ export default function App() {
   const [meta, setMeta] = useState<MetaResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [syncProgressText, setSyncProgressText] = useState<string>('');
   const [backendError, setBackendError] = useState<string | null>(null);
 
   const refreshAll = useCallback(async () => {
@@ -97,13 +98,24 @@ export default function App() {
 
   const handleQuickSync = async () => {
     setSyncing(true);
+    setBackendError(null);
     try {
-      await api.syncData();
+      // Sync current & latest seasons in fast 5-league chunks so Vercel never hits 60s 504 timeout
+      const codes = (meta?.leagues || []).map((l) => l.code);
+      const targetCodes = codes.length > 0 ? codes : ['E0', 'SP1', 'I1', 'D1', 'F1'];
+      const chunkSize = 5;
+      const totalChunks = Math.ceil(targetCodes.length / chunkSize);
+      for (let i = 0; i < targetCodes.length; i += chunkSize) {
+        const batchIdx = Math.floor(i / chunkSize) + 1;
+        setSyncProgressText(`同步中 (${batchIdx}/${totalChunks})...`);
+        await api.syncData(targetCodes.slice(i, i + chunkSize), ['2526', '2627']);
+      }
       await refreshAll();
     } catch (e: unknown) {
       setBackendError(e instanceof Error ? e.message : '同步失敗');
     } finally {
       setSyncing(false);
+      setSyncProgressText('');
     }
   };
 
@@ -190,7 +202,7 @@ export default function App() {
             className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-200 border border-slate-700 transition cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            {syncing ? '正在同步...' : '更新全球聯賽數據'}
+            {syncing ? syncProgressText || '正在同步...' : '更新最新球季數據'}
           </button>
           {authEnabled && (
             <button
@@ -246,8 +258,15 @@ export default function App() {
 
         <div className="p-3 sm:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto flex-1">
           {backendError && (
-            <div className="mb-4 p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs">
-              連線提示：{backendError}
+            <div className="mb-4 p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-center justify-between gap-2">
+              <span>連線提示：{backendError}</span>
+              <button
+                type="button"
+                onClick={() => setBackendError(null)}
+                className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-bold cursor-pointer"
+              >
+                關閉
+              </button>
             </div>
           )}
 
