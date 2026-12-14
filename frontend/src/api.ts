@@ -1,4 +1,5 @@
 import type {
+  AbDeepBreakdownResponse,
   BacktestResponse,
   HistoricalValidationResponse,
   HkjcVaultResponse,
@@ -229,6 +230,7 @@ export const api = {
     if (params.min_count && params.min_count > 1) qs.set('min_count', String(params.min_count));
     return request<PatternMatrixResponse>(`/patterns/matrix?${qs.toString()}`);
   },
+  getAbBreakdown: () => request<AbDeepBreakdownResponse>('/patterns/ab-breakdown'),
   lookupPattern: (
     line: string,
     odds: number,

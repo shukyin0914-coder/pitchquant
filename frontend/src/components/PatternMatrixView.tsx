@@ -25,6 +25,7 @@ import type {
   UpcomingAnalysisResponse,
 } from '../types';
 import { KpiCard } from './FormBadges';
+import { AbBreakdownPanel } from './AbBreakdownPanel';
 
 const ALL_LINES_OPTIONS = [
   '0', '0/-0.5', '0/+0.5', '-0.5', '+0.5', '-0.5/-1', '+0.5/+1',
@@ -55,7 +56,7 @@ export const PatternMatrixView: React.FC = () => {
   const [loading, setLoading] = useState(false);
 
   // Filters for Matrix
-  const [matrixViewMode, setMatrixViewMode] = useState<'by_league' | 'by_line'>('by_league');
+  const [matrixViewMode, setMatrixViewMode] = useState<'by_league' | 'ab_deep' | 'by_line'>('by_league');
   const [leagueSearch, setLeagueSearch] = useState('');
   const [onlyPassedOdds, setOnlyPassedOdds] = useState(true);
   const [expandedLeagues, setExpandedLeagues] = useState<Record<string, boolean>>({});
@@ -1297,31 +1298,43 @@ export const PatternMatrixView: React.FC = () => {
 
           {/* Filters + Exact-Odds Grouped Breakdown */}
           <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-3.5">
-            <div className="grid grid-cols-2 gap-1.5 bg-[#0a0e17] p-1 rounded-xl border border-slate-800">
+            <div className="grid grid-cols-3 gap-1.5 bg-[#0a0e17] p-1 rounded-xl border border-slate-800">
               <button
                 type="button"
                 onClick={() => setMatrixViewMode('by_league')}
-                className={`py-2 px-2.5 rounded-lg text-xs font-bold transition cursor-pointer touch-manipulation ${
+                className={`py-2 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer touch-manipulation ${
                   matrixViewMode === 'by_league'
                     ? 'bg-[#00d084]/20 text-emerald-300 border border-emerald-500/50'
                     : 'text-slate-400 border border-transparent hover:text-slate-200'
                 }`}
               >
-                按聯賽分類（主客 × 盤口 × 倍率）
+                按聯賽分類
+              </button>
+              <button
+                type="button"
+                onClick={() => setMatrixViewMode('ab_deep')}
+                className={`py-2 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer touch-manipulation ${
+                  matrixViewMode === 'ab_deep'
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200'
+                }`}
+              >
+                A/B 深度細分
               </button>
               <button
                 type="button"
                 onClick={() => setMatrixViewMode('by_line')}
-                className={`py-2 px-2.5 rounded-lg text-xs font-bold transition cursor-pointer touch-manipulation ${
+                className={`py-2 px-2 rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer touch-manipulation ${
                   matrixViewMode === 'by_line'
                     ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50'
                     : 'text-slate-400 border border-transparent hover:text-slate-200'
                 }`}
               >
-                按讓球盤口總表
+                按盤口總表
               </button>
             </div>
 
+            {matrixViewMode !== 'ab_deep' && (
             <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 border-b border-slate-800 pb-3">
               <button
                 type="button"
@@ -1405,8 +1418,11 @@ export const PatternMatrixView: React.FC = () => {
                 <Download className="w-3.5 h-3.5" /> 匯出 CSV
               </a>
             </div>
+            )}
 
-            {loading || !data ? (
+            {matrixViewMode === 'ab_deep' ? (
+              <AbBreakdownPanel />
+            ) : loading || !data ? (
               <div className="py-12 text-center text-slate-400 text-xs">載入盤路大表中...</div>
             ) : matrixViewMode === 'by_league' ? (
               <div className="space-y-3">

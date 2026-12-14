@@ -773,6 +773,80 @@ export interface SimulatorOverviewResponse {
   batches: SimBatch[];
 }
 
+export interface AbLeagueRow {
+  name: string;
+  category: string;
+  total: number;
+  a_count: number;
+  b_count: number;
+  a_share_pct: number;
+  b_share_pct: number;
+  dominant_code: 'A' | 'B';
+  a_home_win: number;
+  a_away_win: number;
+  a_home_pct: number | null;
+  b_home_win: number;
+  b_away_win: number;
+  b_home_pct: number | null;
+}
+
+export interface AbOddsBandRow {
+  band: string;
+  a_win: number;
+  a_loss: number;
+  a_total: number;
+  a_win_pct: number;
+  b_win: number;
+  b_loss: number;
+  b_total: number;
+  b_win_pct: number;
+}
+
+export interface AbExactOddsRow {
+  line: string;
+  odds_str: string;
+  total: number;
+  a_win: number;
+  a_loss: number;
+  a_total: number;
+  a_win_pct: number | null;
+  b_win: number;
+  b_loss: number;
+  b_total: number;
+  b_win_pct: number | null;
+  dominant_code: 'A' | 'B';
+  ab_gap_pct: number;
+}
+
+export interface AbTeamRow {
+  team: string;
+  league: string;
+  category: string;
+  total: number;
+  a_count: number;
+  b_count: number;
+  a_share_pct: number;
+  b_share_pct: number;
+  dominant_code: 'A' | 'B';
+  dominant_share_pct: number;
+  a_win: number;
+  a_loss: number;
+  a_win_pct: number | null;
+  b_win: number;
+  b_loss: number;
+  b_win_pct: number | null;
+  recent_codes: ('A' | 'B')[];
+}
+
+export interface AbDeepBreakdownResponse {
+  total_labeled_matches: number;
+  by_category: AbLeagueRow[];
+  by_league: AbLeagueRow[];
+  by_odds_band: AbOddsBandRow[];
+  by_exact_odds: AbExactOddsRow[];
+  by_team: AbTeamRow[];
+}
+
 export interface HistoricalValidationResponse {
   error?: string;
   total_db_matches: number;

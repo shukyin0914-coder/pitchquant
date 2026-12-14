@@ -728,6 +728,20 @@ def get_patterns_matrix(
     )
 
 
+@app.get("/api/patterns/ab-breakdown")
+def get_patterns_ab_breakdown() -> Dict[str, Any]:
+    from .ab_engine import compute_ab_deep_breakdown
+
+    with db_session() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
+            ).fetchall()
+        ]
+    return compute_ab_deep_breakdown(rows)
+
+
 @app.get("/api/patterns/lookup")
 def patterns_lookup(
     line: str,
