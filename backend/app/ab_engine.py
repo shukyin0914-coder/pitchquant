@@ -655,12 +655,12 @@ def predict_fixture_with_ab_engine(
         tm_aw = at_ab[f"{code_tag}_w"] + ht_ab[f"{code_tag}_l"]
         tm_n = tm_hw + tm_aw
 
-        # Hierarchical Prior combining vig-free odds + League×Code bias + OddsBand×Code rate
-        hier_prior_h = 0.45 * prior_h + 0.35 * lg_code_h_rate + 0.20 * ob_h_rate
+        # Hierarchical Prior combining vig-free odds + League×Code bias (avoiding coarse odds-band dilution!)
+        hier_prior_h = 0.55 * prior_h + 0.45 * lg_code_h_rate
 
-        # Evidence counts: Exact Pair (2.0) + Same-League Exact (1.8) + Global Exact (0.85) + Team×Code (0.8)
-        eff_h_c = p_hw * 2.0 + lg_hw * 1.8 + ex_hw * 0.85 + tm_hw * 0.8
-        eff_a_c = p_aw * 2.0 + lg_aw * 1.8 + ex_aw * 0.85 + tm_aw * 0.8
+        # Polarity-optimized evidence counts: Exact Pair (2.2) + Same-League Exact (1.8) + Global Exact Polarity (0.95) + Team×Code (0.8)
+        eff_h_c = p_hw * 2.2 + lg_hw * 1.8 + ex_hw * 0.95 + tm_hw * 0.8
+        eff_a_c = p_aw * 2.2 + lg_aw * 1.8 + ex_aw * 0.95 + tm_aw * 0.8
         eff_tot_c = eff_h_c + eff_a_c
 
         p_h_c = (eff_h_c + 7.0 * hier_prior_h) / (eff_tot_c + 7.0)
@@ -818,6 +818,54 @@ def predict_fixture_with_ab_engine(
     if not reasons:
         reasons.append(f"根據 {league_cat} 與賠率區間（{h_band} / {a_band}）歷史關聯推估")
 
+    # Build explicit exact-odds A/B Polarity readout (e.g. "0/-0.5@1.90 過關屬 B 盤 (63.6%) · 0/+0.5@1.86 過關屬 A 盤 (75.0%)")
+    def _build_side_polarity(side_zh: str, ln_s: str, od_s: str, ex_rec: Dict[str, Any]) -> Dict[str, Any]:
+        an = ex_rec["a_pass"] + ex_rec["a_fail"]
+        bn = ex_rec["b_pass"] + ex_rec["b_fail"]
+        ap = round(ex_rec["a_pass"] / an * 100.0, 1) if an > 0 else None
+        bp = round(ex_rec["b_pass"] / bn * 100.0, 1) if bn > 0 else None
+        dom_code: Optional[str] = None
+        dom_pct: Optional[float] = None
+        gap = 0.0
+        if ap is not None and bp is not None:
+            gap = round(abs(ap - bp), 1)
+            if gap >= 12.0:
+                dom_code = "A" if ap > bp else "B"
+                dom_pct = ap if dom_code == "A" else bp
+        elif ap is not None and an >= 2 and ap >= 60.0:
+            dom_code, dom_pct = "A", ap
+        elif bp is not None and bn >= 2 and bp >= 60.0:
+            dom_code, dom_pct = "B", bp
+        text = None
+        if dom_code and dom_pct is not None:
+            text = f"{side_zh} [{ln_s}]@{od_s} 過關屬 {dom_code} 盤 ({dom_pct}%)"
+        return {
+            "line": ln_s,
+            "odds_str": od_s,
+            "a_win": ex_rec["a_pass"],
+            "a_total": an,
+            "a_win_pct": ap,
+            "b_win": ex_rec["b_pass"],
+            "b_total": bn,
+            "b_win_pct": bp,
+            "dominant_code": dom_code,
+            "dominant_win_pct": dom_pct,
+            "gap_pct": gap,
+            "label": text,
+        }
+
+    h_pol = _build_side_polarity("主", home_line, ho_s, h_ex_all)
+    a_pol = _build_side_polarity("客", away_line, ao_s, a_ex_all)
+    max_pol_gap = max(h_pol["gap_pct"], a_pol["gap_pct"])
+    pol_parts = [p for p in (h_pol["label"], a_pol["label"]) if p]
+    odds_polarity = {
+        "home": h_pol,
+        "away": a_pol,
+        "max_gap_pct": max_pol_gap,
+        "is_strong": bool(max_pol_gap >= 30.0),
+        "summary": " · ".join(pol_parts) if pol_parts else None,
+    }
+
     return {
         "match_date": match_date,
         "kickoff_time": fx.get("kickoff_time"),
@@ -836,6 +884,7 @@ def predict_fixture_with_ab_engine(
         "rec_label": rec_label,
         "confidence_tier": conf_tier,
         "sample_strength": "高" if (exact_uncond_tot >= 10 or lg_ab_n >= 15) else ("中" if exact_uncond_tot >= 4 or model_ref else "低（待積累樣本）"),
+        "odds_polarity": odds_polarity,
         "ab_prediction": {
             "predicted_code": pred_code,
             "prob_a_pct": prob_a_pct,

@@ -94,6 +94,7 @@ export const PatternMatrixView: React.FC = () => {
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
   const [askResult, setAskResult] = useState<UpcomingAnalysisResponse | null>(null);
+  const [askCodeLocks, setAskCodeLocks] = useState<Record<number, 'AUTO' | 'A' | 'B'>>({});
   const [saveAsPending, setSaveAsPending] = useState(true);
 
   // Mode 2: Pending Settle A/B selection
@@ -206,6 +207,7 @@ export const PatternMatrixView: React.FC = () => {
         res = await api.analyzeUpcomingScreenshot(file, apiKey, saveAsPending);
       }
       setAskResult(res);
+      setAskCodeLocks({});
       loadMatrix();
     } catch (err: unknown) {
       setAskError(err instanceof Error ? err.message : '分析截圖失敗');
@@ -405,6 +407,69 @@ export const PatternMatrixView: React.FC = () => {
     }
   };
 
+  const handleFlipMatchCode = async (m: PatternMatchRef) => {
+    if (!m.id || !m.result) return;
+    const nextCode: 'A' | 'B' = m.zheng_fan === 'A' ? 'B' : 'A';
+    // Optimistically update lookup results if visible
+    setLookupRes((prev) => {
+      if (!prev || !prev.exact) return prev;
+      const patchList = (list: PatternMatchRef[]) =>
+        list.map((x) => (x.id === m.id ? { ...x, zheng_fan: nextCode } : x));
+      return {
+        ...prev,
+        exact: {
+          ...prev.exact,
+          pass_matches: patchList(prev.exact.pass_matches),
+          fail_matches: patchList(prev.exact.fail_matches),
+        },
+      };
+    });
+    try {
+      await api.settlePatternRecord(m.id, m.result, nextCode);
+      loadMatrix();
+      // Re-run active lookup silently so exact A/B win rates update immediately
+      if (lookupRes) {
+        const o = parseFloat(lookupOdds);
+        if (Number.isFinite(o) && o > 1.0) {
+          const opp = lookupOppOdds.trim() ? parseFloat(lookupOppOdds) : null;
+          const refreshed = await api.lookupPattern(lookupLine, o, {
+            league: lookupLeague,
+            side: lookupSide,
+            code: lookupCode,
+            oppOdds: opp && Number.isFinite(opp) ? opp : null,
+          });
+          setLookupRes(refreshed);
+        }
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const renderEditableAbPill = (m: PatternMatchRef) => {
+    if (!m.id || !m.result) return <AbCodeBadge code={m.zheng_fan} />;
+    const isA = m.zheng_fan === 'A';
+    const isB = m.zheng_fan === 'B';
+    const cls = isA
+      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 hover:bg-amber-500/35'
+      : isB
+      ? 'bg-violet-500/20 text-violet-300 border-violet-500/50 hover:bg-violet-500/35'
+      : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-amber-300 hover:border-amber-500/40';
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          handleFlipMatchCode(m);
+        }}
+        title="一鍵修正此場代碼 A ↔ B"
+        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border font-black num text-[10px] cursor-pointer touch-manipulation active:scale-90 transition ${cls}`}
+      >
+        {isA || isB ? `${m.zheng_fan} ⇄` : '+標A'}
+      </button>
+    );
+  };
+
   const renderDetailCell = (
     cellKey: string,
     leagues: { league: string; count: number }[],
@@ -438,7 +503,7 @@ export const PatternMatrixView: React.FC = () => {
               <span className={`font-semibold ${teamCls}`}>{m.team}</span>
               <span className="text-slate-500">vs {m.opponent}</span>
               <span className="text-[10px] text-slate-500">({m.league})</span>
-              <AbCodeBadge code={m.zheng_fan} />
+              {renderEditableAbPill(m)}
             </div>
           ))}
           {matches.length > 4 && (
@@ -644,7 +709,7 @@ export const PatternMatrixView: React.FC = () => {
                           <span className="font-semibold">{m.team}</span>
                           <span className="text-slate-500">vs {m.opponent}</span>
                           <span className="num text-[10px] text-slate-500">{m.date}</span>
-                          <AbCodeBadge code={m.zheng_fan} />
+                          {renderEditableAbPill(m)}
                         </div>
                       ))}
                       {selectedEntry.fail_matches.map((m, idx) => (
@@ -655,7 +720,7 @@ export const PatternMatrixView: React.FC = () => {
                           <span>{m.team}</span>
                           <span className="text-slate-500">vs {m.opponent}</span>
                           <span className="num text-[10px] text-slate-500">{m.date}</span>
-                          <AbCodeBadge code={m.zheng_fan} />
+                          {renderEditableAbPill(m)}
                         </div>
                       ))}
                     </div>
@@ -802,69 +867,96 @@ export const PatternMatrixView: React.FC = () => {
                 </div>
 
                 <div className="space-y-1.5">
-                  {askResult.results.map((m, idx) => (
-                    <div
-                      key={`rank_${idx}`}
-                      className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                        idx === 0
-                          ? 'bg-emerald-500/15 border-emerald-500/45'
-                          : 'bg-[#0a0e17] border-slate-800'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`w-6 h-6 rounded-lg inline-flex items-center justify-center num font-black text-xs shrink-0 ${
-                            idx === 0
-                              ? 'bg-amber-400 text-slate-950'
-                              : idx === 1
-                              ? 'bg-slate-700 text-slate-100'
-                              : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          {idx + 1}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="font-bold text-slate-100 truncate">
-                            {m.home_team} <span className="text-slate-500 font-normal">vs</span> {m.away_team}
-                          </div>
-                          <div className="text-[10px] text-slate-400 truncate">
-                            {m.league} · 主[{m.home_line}]@{m.home_odds.toFixed(2)} / 客[{m.away_line}]@{m.away_odds.toFixed(2)}
+                  {askResult.results.map((m, idx) => {
+                    const lockMode = askCodeLocks[idx] || 'AUTO';
+                    const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
+                    const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
+                    const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
+                    const effWin = Math.max(effHome, effAway);
+                    const effRec = lockedCond ? lockedCond.recommendation : m.recommendation;
+                    const effCode = lockMode !== 'AUTO' ? lockMode : m.ab_prediction.predicted_code;
+                    return (
+                      <div
+                        key={`rank_${idx}`}
+                        className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                          idx === 0
+                            ? 'bg-emerald-500/15 border-emerald-500/45'
+                            : 'bg-[#0a0e17] border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-6 h-6 rounded-lg inline-flex items-center justify-center num font-black text-xs shrink-0 ${
+                              idx === 0
+                                ? 'bg-amber-400 text-slate-950'
+                                : idx === 1
+                                ? 'bg-slate-700 text-slate-100'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-100 truncate">
+                              {m.home_team} <span className="text-slate-500 font-normal">vs</span> {m.away_team}
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">
+                              {m.league} · 主[{m.home_line}]@{m.home_odds.toFixed(2)} / 客[{m.away_line}]@{m.away_odds.toFixed(2)}
+                            </div>
                           </div>
                         </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-black num text-[11px] border ${
+                              effCode === 'A'
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                                : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
+                            }`}
+                          >
+                            {lockMode !== 'AUTO'
+                              ? `鎖定 ${lockMode}`
+                              : `${m.ab_prediction.predicted_code} (${m.ab_prediction.confidence_pct}%)`}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-black num text-[11px] ${
+                              effRec === 'HOME'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : effRec === 'AWAY'
+                                ? 'bg-sky-500/20 text-sky-300'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {effRec === 'HOME'
+                              ? `主勝 ${effHome}%`
+                              : effRec === 'AWAY'
+                              ? `客勝 ${effAway}%`
+                              : `五五波 ${effWin}%`}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span
-                          className={`px-2 py-0.5 rounded-md font-black num text-[11px] border ${
-                            m.ab_prediction.predicted_code === 'A'
-                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
-                              : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
-                          }`}
-                        >
-                          {m.ab_prediction.predicted_code} ({m.ab_prediction.confidence_pct}%)
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-md font-black num text-[11px] ${
-                            m.recommendation === 'HOME'
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : m.recommendation === 'AWAY'
-                              ? 'bg-sky-500/20 text-sky-300'
-                              : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          {m.recommendation === 'HOME'
-                            ? `主勝 ${m.home_prob_pct}%`
-                            : m.recommendation === 'AWAY'
-                            ? `客勝 ${m.away_prob_pct}%`
-                            : `五五波 ${m.win_prob_pct}%`}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
-              {/* Detailed AiScore Match Cards */}
-              {askResult.results.map((m, idx) => (
+              {/* Detailed AiScore Match Cards (with Polarity Readout + Manual A/B Lock!) */}
+              {askResult.results.map((m, idx) => {
+                const lockMode = askCodeLocks[idx] || 'AUTO';
+                const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
+                const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
+                const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
+                const effWin = Math.max(effHome, effAway);
+                const effRec = lockedCond ? lockedCond.recommendation : m.recommendation;
+                const effRecLabel = lockedCond
+                  ? effRec === 'HOME'
+                    ? `買主：${m.home_team} [${m.home_line}]`
+                    : effRec === 'AWAY'
+                    ? `買客：${m.away_team} [${m.away_line}]`
+                    : lockedCond.rec_label
+                  : m.rec_label;
+                const effCode = lockMode !== 'AUTO' ? lockMode : m.ab_prediction.predicted_code;
+
+                return (
                 <div
                   key={idx}
                   className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-3.5"
@@ -889,24 +981,100 @@ export const PatternMatrixView: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span
                         className={`px-2.5 py-1 rounded-xl text-xs font-black num border ${
-                          m.ab_prediction.predicted_code === 'A'
+                          effCode === 'A'
                             ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
                             : 'bg-violet-500/20 text-violet-300 border-violet-500/50'
                         }`}
                       >
-                        判定代碼：{m.ab_prediction.predicted_code}（{m.ab_prediction.confidence_pct}% · {m.ab_prediction.confidence_tier}）
+                        {lockMode !== 'AUTO'
+                          ? `🔒 手動鎖定：${lockMode} 盤 (100%)`
+                          : `AI 判定：${m.ab_prediction.predicted_code}（${m.ab_prediction.confidence_pct}% · ${m.ab_prediction.confidence_tier}）`}
                       </span>
                       <span
                         className={`px-2.5 py-1 rounded-xl text-xs font-black border ${
-                          m.recommendation === 'HOME'
+                          effRec === 'HOME'
                             ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
-                            : m.recommendation === 'AWAY'
+                            : effRec === 'AWAY'
                             ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
                             : 'bg-slate-800 text-slate-300 border-slate-700'
                         }`}
                       >
-                        {m.rec_label} ({m.win_prob_pct}%)
+                        {effRecLabel} ({effWin}%)
                       </span>
+                    </div>
+                  </div>
+
+                  {/* Exact-Odds Polarity Readout + Manual A/B Lock Controls */}
+                  <div className="bg-[#0a0e17] border border-amber-500/30 rounded-xl p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-black text-amber-300">⚡ 盤口極性：</span>
+                        {m.odds_polarity?.summary ? (
+                          <span className="text-slate-200 font-semibold num">
+                            {m.odds_polarity.summary}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">
+                            此精確賠率尚待積累 A/B 兩邊樣本
+                          </span>
+                        )}
+                        {m.odds_polarity?.is_strong && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-300 font-black num text-[10px]">
+                            強分化差 {m.odds_polarity.max_gap_pct}%
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
+                      <span className="text-[10px] text-slate-400">
+                        你自己睇得出今場係 A 定 B？一撳即按對應極性重算勝率：
+                      </span>
+                      <div className="inline-flex items-center gap-1 bg-[#121826] p-0.5 rounded-lg border border-slate-800 text-[11px] font-black">
+                        <button
+                          type="button"
+                          onClick={() => setAskCodeLocks((prev) => ({ ...prev, [idx]: 'AUTO' }))}
+                          className={`px-2 py-1 rounded-md cursor-pointer touch-manipulation transition ${
+                            lockMode === 'AUTO'
+                              ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/50'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          跟隨 AI
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAskCodeLocks((prev) => ({
+                              ...prev,
+                              [idx]: prev[idx] === 'A' ? 'AUTO' : 'A',
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-md cursor-pointer touch-manipulation transition ${
+                            lockMode === 'A'
+                              ? 'bg-amber-500/30 text-amber-200 border border-amber-400/70'
+                              : 'text-amber-300/75 hover:text-amber-200'
+                          }`}
+                        >
+                          🔒 鎖定 A
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAskCodeLocks((prev) => ({
+                              ...prev,
+                              [idx]: prev[idx] === 'B' ? 'AUTO' : 'B',
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-md cursor-pointer touch-manipulation transition ${
+                            lockMode === 'B'
+                              ? 'bg-violet-500/30 text-violet-200 border border-violet-400/70'
+                              : 'text-violet-300/75 hover:text-violet-200'
+                          }`}
+                        >
+                          🔒 鎖定 B
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -914,7 +1082,7 @@ export const PatternMatrixView: React.FC = () => {
                   <div className="grid grid-cols-2 gap-2.5">
                     <div
                       className={`p-3 rounded-xl border ${
-                        m.recommendation === 'HOME'
+                        effRec === 'HOME'
                           ? 'bg-emerald-500/12 border-emerald-500/50'
                           : 'bg-[#0a0e17] border-slate-800'
                       }`}
@@ -924,12 +1092,12 @@ export const PatternMatrixView: React.FC = () => {
                         [{m.home_line}] @{m.home_odds.toFixed(2)}
                       </div>
                       <div className="num text-sm font-black text-emerald-400 mt-1">
-                        勝出機率 {m.home_prob_pct}%
+                        勝出機率 {effHome}%
                       </div>
                     </div>
                     <div
                       className={`p-3 rounded-xl border ${
-                        m.recommendation === 'AWAY'
+                        effRec === 'AWAY'
                           ? 'bg-sky-500/12 border-sky-500/50'
                           : 'bg-[#0a0e17] border-slate-800'
                       }`}
@@ -939,7 +1107,7 @@ export const PatternMatrixView: React.FC = () => {
                         [{m.away_line}] @{m.away_odds.toFixed(2)}
                       </div>
                       <div className="num text-sm font-black text-sky-400 mt-1">
-                        勝出機率 {m.away_prob_pct}%
+                        勝出機率 {effAway}%
                       </div>
                     </div>
                   </div>
@@ -947,12 +1115,12 @@ export const PatternMatrixView: React.FC = () => {
                   {/* AiScore Probability Split Bar */}
                   <div className="h-2 rounded-full bg-slate-800 overflow-hidden flex">
                     <div
-                      className="h-full bg-[#00d084]"
-                      style={{ width: `${m.home_prob_pct}%` }}
+                      className="h-full bg-[#00d084] transition-all"
+                      style={{ width: `${effHome}%` }}
                     />
                     <div
-                      className="h-full bg-sky-400"
-                      style={{ width: `${m.away_prob_pct}%` }}
+                      className="h-full bg-sky-400 transition-all"
+                      style={{ width: `${effAway}%` }}
                     />
                   </div>
 
@@ -962,32 +1130,44 @@ export const PatternMatrixView: React.FC = () => {
                     {renderPrevMatchBox(`客隊「${m.away_team}」上輪原始盤`, m.away_prev_match)}
                   </div>
 
-                  {/* A vs B Conditional Breakdown Cards */}
+                  {/* A vs B Conditional Breakdown Cards (Click to Lock A or B!) */}
                   <div className="grid grid-cols-2 gap-2">
                     {(['A', 'B'] as const).map((codeTag) => {
                       const z = m.ab_conditional[codeTag];
                       if (!z) return null;
-                      const isPred = m.ab_prediction.predicted_code === codeTag;
+                      const isLocked = lockMode === codeTag;
+                      const isPred = lockMode === 'AUTO' && m.ab_prediction.predicted_code === codeTag;
                       const isHome = z.recommendation === 'HOME';
                       const isAway = z.recommendation === 'AWAY';
                       const probCode =
                         codeTag === 'A' ? m.ab_prediction.prob_a_pct : m.ab_prediction.prob_b_pct;
                       return (
-                        <div
+                        <button
                           key={codeTag}
-                          className={`p-2.5 rounded-xl border ${
-                            isPred
+                          type="button"
+                          onClick={() =>
+                            setAskCodeLocks((prev) => ({
+                              ...prev,
+                              [idx]: prev[idx] === codeTag ? 'AUTO' : codeTag,
+                            }))
+                          }
+                          className={`text-left p-2.5 rounded-xl border cursor-pointer touch-manipulation transition ${
+                            isLocked
+                              ? codeTag === 'A'
+                                ? 'bg-amber-500/22 border-amber-400 ring-2 ring-amber-400/60'
+                                : 'bg-violet-500/22 border-violet-400 ring-2 ring-violet-400/60'
+                              : isPred
                               ? codeTag === 'A'
                                 ? 'bg-amber-500/12 border-amber-400/70 ring-1 ring-amber-400/40'
                                 : 'bg-violet-500/12 border-violet-400/70 ring-1 ring-violet-400/40'
-                              : 'bg-[#0a0e17] border-slate-800/80 opacity-85'
+                              : 'bg-[#0a0e17] border-slate-800/80 opacity-85 hover:opacity-100'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-1">
                             <span className="text-[11px] font-black text-slate-100 inline-flex items-center gap-1">
-                              代碼 {codeTag}
+                              {isLocked ? '🔒 ' : ''}代碼 {codeTag}
                               <span className="num text-[10px] font-semibold text-slate-400">
-                                ({probCode}%)
+                                ({isLocked ? '已鎖定' : `${probCode}%`})
                               </span>
                             </span>
                             <span
@@ -1009,7 +1189,7 @@ export const PatternMatrixView: React.FC = () => {
                             精確配對 主{z.exact_pair_home}:客{z.exact_pair_away} · 同水位 主
                             {z.exact_home_wins}:客{z.exact_away_wins}
                           </div>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -1031,7 +1211,8 @@ export const PatternMatrixView: React.FC = () => {
                     ))}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

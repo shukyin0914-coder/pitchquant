@@ -444,11 +444,14 @@ export interface HkjcVaultResponse {
 }
 
 export interface PatternMatchRef {
+  id?: number;
+  result?: 'HOME_WIN' | 'AWAY_WIN';
   date: string;
   league: string;
   side: string;
   team: string;
   opponent: string;
+  opp_odds?: string;
   zheng_fan: string | null;
 }
 
@@ -612,6 +615,39 @@ export interface UpcomingAnalysisMatch {
   confidence_tier: string;
   sample_strength: string;
   reasons: string[];
+  odds_polarity?: {
+    home: {
+      line: string;
+      odds_str: string;
+      a_win: number;
+      a_total: number;
+      a_win_pct: number | null;
+      b_win: number;
+      b_total: number;
+      b_win_pct: number | null;
+      dominant_code: 'A' | 'B' | null;
+      dominant_win_pct: number | null;
+      gap_pct: number;
+      label: string | null;
+    };
+    away: {
+      line: string;
+      odds_str: string;
+      a_win: number;
+      a_total: number;
+      a_win_pct: number | null;
+      b_win: number;
+      b_total: number;
+      b_win_pct: number | null;
+      dominant_code: 'A' | 'B' | null;
+      dominant_win_pct: number | null;
+      gap_pct: number;
+      label: string | null;
+    };
+    max_gap_pct: number;
+    is_strong: boolean;
+    summary: string | null;
+  };
   ab_prediction: {
     predicted_code: 'A' | 'B';
     prob_a_pct: number;

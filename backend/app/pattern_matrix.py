@@ -316,6 +316,8 @@ def compute_pattern_matrix(
                 }
             cell = by_line[line_str][odds_key]
             match_item = {
+                "id": int(r["id"]),
+                "result": res,
                 "date": r["match_date"],
                 "league": lg,
                 "side": side_zh,
@@ -617,6 +619,8 @@ def lookup_line_odds(
             if opp_odds_str is not None and other_od_s != opp_odds_str:
                 continue
             item = {
+                "id": int(r["id"]),
+                "result": res,
                 "date": r["match_date"],
                 "league": r["league"],
                 "side": s_zh,
