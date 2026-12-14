@@ -551,6 +551,7 @@ export interface PatternMatrixResponse {
     unique_line_odds: number;
   };
   available_leagues: string[];
+  available_league_counts?: Record<string, number>;
   available_lines: string[];
   zheng_fan_summary: { label: string; matches: number; home_win: number; away_win: number; push: number }[];
   league_summary: { league: string; matches: number; zheng: number; fan: number; home_win: number; away_win: number; push: number }[];

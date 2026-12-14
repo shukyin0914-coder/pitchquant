@@ -113,6 +113,47 @@ export const PatternMatrixView: React.FC = () => {
     lastMsg: string;
   } | null>(null);
 
+  const renderLeagueOptions = () => {
+    const leagues = data?.available_leagues || [];
+    const counts = data?.available_league_counts || {};
+    const popular = leagues
+      .filter((lg) => (counts[lg] ?? 0) >= 5)
+      .sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0) || a.localeCompare(b, 'zh-Hant'));
+    const others = leagues
+      .filter((lg) => (counts[lg] ?? 0) < 5)
+      .sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+
+    if (popular.length === 0) {
+      return leagues.map((lg) => (
+        <option key={lg} value={lg}>
+          {lg}
+          {counts[lg] ? ` (${counts[lg]}場)` : ''}
+        </option>
+      ));
+    }
+    return (
+      <>
+        <optgroup label={`熱門聯賽 · ≥5場 (${popular.length})`}>
+          {popular.map((lg) => (
+            <option key={lg} value={lg}>
+              {lg} ({counts[lg]}場)
+            </option>
+          ))}
+        </optgroup>
+        {others.length > 0 && (
+          <optgroup label={`其他聯賽 / 盃賽 (${others.length})`}>
+            {others.map((lg) => (
+              <option key={lg} value={lg}>
+                {lg}
+                {counts[lg] ? ` (${counts[lg]}場)` : ''}
+              </option>
+            ))}
+          </optgroup>
+        )}
+      </>
+    );
+  };
+
   const loadMatrix = useCallback(() => {
     setLoading(true);
     api
@@ -1146,12 +1187,8 @@ export const PatternMatrixView: React.FC = () => {
                 onChange={(e) => setLookupLeague(e.target.value)}
                 className="bg-[#0a0e17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-100"
               >
-                <option value="ALL">全部聯賽</option>
-                {(data?.available_leagues || []).map((lg) => (
-                  <option key={lg} value={lg}>
-                    {lg}
-                  </option>
-                ))}
+                <option value="ALL">全部聯賽 ({data?.summary?.leagues_count ?? 0}個)</option>
+                {renderLeagueOptions()}
               </select>
               <select
                 value={lookupSide}
@@ -1361,12 +1398,8 @@ export const PatternMatrixView: React.FC = () => {
                   onChange={(e) => setLeagueFilter(e.target.value)}
                   className="col-span-2 md:col-span-1 bg-[#0a0e17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
                 >
-                  <option value="ALL">全部聯賽</option>
-                  {(data?.available_leagues || []).map((lg) => (
-                    <option key={lg} value={lg}>
-                      {lg}
-                    </option>
-                  ))}
+                  <option value="ALL">全部聯賽 ({data?.summary?.leagues_count ?? 0}個)</option>
+                  {renderLeagueOptions()}
                 </select>
                 <select
                   value={lineFilter}

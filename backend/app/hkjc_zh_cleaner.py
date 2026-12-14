@@ -187,6 +187,21 @@ _CHAR_FIXES: List[Tuple[str, str]] = [
     ("巴四甲", "巴西甲"),
     ("俄維斯", "俄羅斯"),
     ("阿聯酉", "阿聯酋"),
+    ("阿聯西", "阿聯酋"),
+    ("蘇格間", "蘇格蘭"),
+    ("葡蔔牙", "葡萄牙"),
+    ("意大刊", "意大利"),
+    ("荷間", "荷蘭"),
+    ("聯實", "聯賽"),
+    ("聯賣", "聯賽"),
+    ("聯責", "聯賽"),
+    ("超殺聯賽", "超級聯賽"),
+    ("超經聯賽", "超級聯賽"),
+    ("超緻聯賽", "超級聯賽"),
+    ("申組聯賽", "甲組聯賽"),
+    ("由組聯賽", "甲組聯賽"),
+    ("己組聯賽", "乙組聯賽"),
+    ("冠里盃", "冠軍盃"),
     ("亞連男足", "亞運男足"),
     ("出運男足", "亞運男足"),
     ("出運女足", "亞運女足"),
@@ -266,15 +281,19 @@ def clean_hkjc_league(raw: str) -> str:
     s = (raw or "").strip()
     if not s:
         return ""
+    if s in CANONICAL_LEAGUE_SET:
+        return s
+    # Strip leading stray OCR icons / punctuation / bullets
+    s = re.sub(r"^[•·‧・©®™@＠#＃\$＄\[\]【】〔〕［］()（）「」『』<>《》,，.。;；:：\s]+", "", s)
     # Early cut on spam/watermark suffixes glued onto a valid league (e.g. "德國串組聯費：00※...")
     s = re.sub(r"[：:].*$", "", s)
-    # Strip icon/bracket noise after space or opening bracket
+    # Strip icon/bracket noise after space or opening bracket (ASCII + full-width!)
     s = re.sub(r"\s+.*$", "", s)
-    s = re.sub(r"[（(【\[〔「『<].*$", "", s)
-    # Strip trailing icon misread chars
-    s = re.sub(r"[區区團圓口★☆→←>+\-\]」』｜|$し）)@＠©®⑤，,。！!咥叵›》]+$", "", s)
+    s = re.sub(r"[（(【\[［〔「『<｛《].*$", "", s)
+    # Strip trailing icon misread chars (ASCII + full-width!)
+    s = re.sub(r"[區区團圓口★☆→←>+\-\]］」』｝｜|\$＄し）)@＠©®™⑤①②③④，,。！!？?咥叵›》]+$", "", s)
     s = re.sub(
-        r"(聯賽|冠軍盃|總統盃|荷蘭盃|東盟盃|外圍賽|國際賽|女足|男足|歐國外|聯賽盃|天皇盃|精英盃|歐霸盃|歐協聯|自由盃|球會盃|國王盃|王子盃|星盃|超級盃|錦標)[a-zA-Z0-9區区團圓子多★☆→し）)\[\]>›》｜$L一回数]+$",
+        r"(亞冠盃2|聯賽|冠軍盃|總統盃|荷蘭盃|東盟盃|外圍賽|國際賽|歐國外|聯賽盃|天皇盃|精英盃|歐霸盃|歐協聯|自由盃|球會盃|國王盃|王子盃|星盃|超級盃|錦標|足總盃|西班牙盃|意大利盃|德國盃|法國盃|巴西盃|阿根廷盃|智利盃|烏拉圭盃|俄羅斯盃|丹麥盃|比利時盃|葡萄牙盃|澳洲盃|盃賽)[a-zA-Z0-9\$＄¥￥少區区團圓子多★☆→し）)\[\]［］>›》｜L一回数]+$",
         r"\1",
         s,
     )
@@ -318,6 +337,46 @@ def clean_hkjc_team(raw: str) -> str:
     return s
 
 
+_COMPETITION_KEYWORD_RE = re.compile(
+    r"(聯賽|盃|賽|盾|錦標|歐國外|亞冠|歐協|歐霸|世盃|奧運女足|奧運男足|亞運女足|亞運男足)"
+)
+
+
+def is_dirty_hkjc_league(raw: str) -> bool:
+    """Fast O(1) check whether a league string in DB needs cleaning, merging, or removal."""
+    s = (raw or "").strip()
+    if not s:
+        return True
+    if is_corrupted_text(s):
+        return True
+    cleaned = clean_hkjc_league(s)
+    if cleaned != s:
+        return True
+    if cleaned not in CANONICAL_LEAGUE_SET and not _COMPETITION_KEYWORD_RE.search(cleaned):
+        return True
+    return False
+
+
+def rows_need_hkjc_cleaning(rows: List[Dict[str, Any]]) -> bool:
+    """In-memory (<1ms) scan to detect if any fetched pattern row has dirty OCR Chinese or legacy 正/反."""
+    for r in rows:
+        zf = r.get("zheng_fan")
+        if zf in ("正", "反"):
+            return True
+        lg = str(r.get("league") or "")
+        ht = str(r.get("home_team") or "")
+        at = str(r.get("away_team") or "")
+        if is_dirty_hkjc_league(lg):
+            return True
+        if is_corrupted_text(ht) or is_corrupted_text(at):
+            return True
+        if clean_hkjc_team(ht) != ht or clean_hkjc_team(at) != at:
+            return True
+        if ht == at:
+            return True
+    return False
+
+
 def validate_and_clean_hkjc_fields(
     league: str,
     home_team: str,
@@ -349,9 +408,7 @@ def validate_and_clean_hkjc_fields(
     if lg not in CANONICAL_LEAGUE_SET and lg in set(EN_TO_ZH.values()):
         return None
     # Every valid HKJC competition name contains a standard competition keyword
-    if lg not in CANONICAL_LEAGUE_SET and not re.search(
-        r"(聯賽|盃|賽|盾|錦標|歐國外|女足|男足|亞冠|歐協|歐霸|世盃)", lg
-    ):
+    if lg not in CANONICAL_LEAGUE_SET and not _COMPETITION_KEYWORD_RE.search(lg):
         return None
     return lg, ht, at
 
@@ -367,7 +424,11 @@ def clean_hkjc_pattern_database(conn: Any) -> Dict[str, int]:
     rows = [
         dict(r)
         for r in conn.execute(
-            "SELECT id, match_date, league, home_team, away_team, home_line, result, zheng_fan FROM hkjc_pattern_records"
+            """
+            SELECT id, match_date, league, home_team, away_team, home_line, result, zheng_fan
+            FROM hkjc_pattern_records
+            ORDER BY CASE WHEN zheng_fan IN ('A', 'B', '正', '反') THEN 0 ELSE 1 END, id ASC
+            """
         ).fetchall()
     ]
 
@@ -436,10 +497,7 @@ def clean_hkjc_pattern_database(conn: Any) -> Dict[str, int]:
             is_corrupted_text(new_lg)
             or (new_lg not in CANONICAL_LEAGUE_SET and new_lg in team_to_league)
             or (new_lg not in CANONICAL_LEAGUE_SET and new_lg in set(EN_TO_ZH.values()))
-            or (
-                new_lg not in CANONICAL_LEAGUE_SET
-                and not re.search(r"(聯賽|盃|賽|盾|錦標|歐國外|女足|男足|亞冠|歐協|歐霸|世盃)", new_lg)
-            )
+            or (new_lg not in CANONICAL_LEAGUE_SET and not _COMPETITION_KEYWORD_RE.search(new_lg))
         )
         if lg_looks_bad:
             inferred = None

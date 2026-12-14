@@ -731,6 +731,7 @@ def get_patterns_matrix(
 @app.get("/api/patterns/ab-breakdown")
 def get_patterns_ab_breakdown() -> Dict[str, Any]:
     from .ab_engine import compute_ab_deep_breakdown
+    from .hkjc_zh_cleaner import clean_hkjc_pattern_database, rows_need_hkjc_cleaning
 
     with db_session() as conn:
         rows = [
@@ -739,6 +740,14 @@ def get_patterns_ab_breakdown() -> Dict[str, Any]:
                 "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
             ).fetchall()
         ]
+        if rows_need_hkjc_cleaning(rows):
+            clean_hkjc_pattern_database(conn)
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
+                ).fetchall()
+            ]
     return compute_ab_deep_breakdown(rows)
 
 

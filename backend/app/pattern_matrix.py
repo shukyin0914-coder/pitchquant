@@ -18,7 +18,13 @@ from .ab_engine import (
     predict_fixture_with_ab_engine,
 )
 from .database import db_session, query_matches
-from .hkjc_zh_cleaner import validate_and_clean_hkjc_fields
+from .hkjc_zh_cleaner import (
+    clean_hkjc_league,
+    clean_hkjc_pattern_database,
+    is_dirty_hkjc_league,
+    rows_need_hkjc_cleaning,
+    validate_and_clean_hkjc_fields,
+)
 from .models.analytics import get_fitted_models
 from .models.dixon_coles import DixonColesModel, asian_handicap_outcome
 from .team_zh import LEAGUE_ZH_TO_CODE, to_en_team, to_zh_team
@@ -206,7 +212,7 @@ def compute_pattern_matrix(
     params: List[Any] = []
     if league_filter and league_filter != "ALL":
         sql += " AND league = ?"
-        params.append(league_filter)
+        params.append(clean_hkjc_league(league_filter))
     norm_zf_filter = normalize_ab_code(zheng_fan_filter) if (zheng_fan_filter and zheng_fan_filter != "ALL") else None
     if norm_zf_filter == "A":
         sql += " AND zheng_fan IN ('A', '正')"
@@ -216,21 +222,26 @@ def compute_pattern_matrix(
 
     with db_session() as conn:
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        all_league_rows = conn.execute(
+            "SELECT league, COUNT(*) AS cnt FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') GROUP BY league ORDER BY league ASC"
+        ).fetchall()
+        # Self-healing one-time auto-cleanup: 0 extra queries once DB is clean (<1ms in-memory check)
+        if rows_need_hkjc_cleaning(rows) or any(is_dirty_hkjc_league(r["league"]) for r in all_league_rows):
+            clean_hkjc_pattern_database(conn)
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+            all_league_rows = conn.execute(
+                "SELECT league, COUNT(*) AS cnt FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') GROUP BY league ORDER BY league ASC"
+            ).fetchall()
+
         pending_rows = [
             dict(r)
             for r in conn.execute(
                 "SELECT * FROM hkjc_pattern_records WHERE result = 'PENDING' ORDER BY match_date DESC, id DESC LIMIT 100"
             ).fetchall()
         ]
-        all_leagues = [
-            r["league"]
-            for r in conn.execute(
-                "SELECT DISTINCT league FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY league ASC"
-            ).fetchall()
-        ]
-        total_raw_matches = conn.execute(
-            "SELECT COUNT(*) FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN')"
-        ).fetchone()[0]
+        all_leagues = [str(r["league"]) for r in all_league_rows]
+        available_league_counts = {str(r["league"]): int(r["cnt"]) for r in all_league_rows}
+        total_raw_matches = sum(available_league_counts.values())
         total_images = conn.execute(
             "SELECT COUNT(DISTINCT source_image) FROM hkjc_pattern_records WHERE source_image IS NOT NULL AND result IN ('HOME_WIN', 'AWAY_WIN')"
         ).fetchone()[0]
@@ -539,6 +550,7 @@ def compute_pattern_matrix(
             "unique_line_odds": flat_combinations,
         },
         "available_leagues": all_leagues,
+        "available_league_counts": available_league_counts,
         "available_lines": sorted_lines,
         "zheng_fan_summary": zf_out,
         "league_summary": leagues_out,
@@ -571,7 +583,7 @@ def lookup_line_odds(
     params: List[Any] = []
     if league and league != "ALL":
         sql += " AND league = ?"
-        params.append(league)
+        params.append(clean_hkjc_league(league))
     if norm_code == "A":
         sql += " AND zheng_fan IN ('A', '正')"
     elif norm_code == "B":
@@ -666,7 +678,7 @@ def lookup_line_odds(
             "odds": round(float(odds), 2),
             "odds_str": target_odds_str,
             "opp_odds_str": opp_odds_str,
-            "league": league or "ALL",
+            "league": clean_hkjc_league(league) if (league and league != "ALL") else "ALL",
             "side": side,
             "code": norm_code or "ALL",
             "tolerance": 0.0,
