@@ -100,6 +100,8 @@ export const PatternMatrixView: React.FC = () => {
 
   // Mode 4: Batch Upload Annotated Screenshots
   const [uploading, setUploading] = useState(false);
+  const [cleaningZh, setCleaningZh] = useState(false);
+  const [cleanZhMsg, setCleanZhMsg] = useState<string | null>(null);
   const [progress, setProgress] = useState<{
     done: number;
     total: number;
@@ -292,6 +294,22 @@ export const PatternMatrixView: React.FC = () => {
       // ignore duplicate tap
     } finally {
       loadMatrix();
+    }
+  };
+
+  const handleCleanChinese = async () => {
+    setCleaningZh(true);
+    setCleanZhMsg(null);
+    try {
+      const res = await api.cleanChinesePatterns();
+      setCleanZhMsg(
+        `中文校對完成：修正 ${res.fixed} 筆錯字、移除 ${res.deleted} 筆亂碼、合併 ${res.merged} 筆重複！`
+      );
+      loadMatrix();
+    } catch (err: unknown) {
+      setCleanZhMsg(`校對失敗：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCleaningZh(false);
     }
   };
 
@@ -1642,18 +1660,33 @@ export const PatternMatrixView: React.FC = () => {
 
           {/* Raw Settled Records + Export */}
           <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-black text-slate-100">
                 已入庫場次明細 ({data?.raw_records.length ?? 0})
               </h3>
-              <a
-                href="/api/patterns/export"
-                download="pitchquant_pattern_matrix.csv"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-emerald-300 border border-slate-700 text-xs font-semibold"
-              >
-                <Download className="w-3.5 h-3.5" /> 匯出 CSV
-              </a>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCleanChinese}
+                  disabled={cleaningZh}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 text-xs font-bold cursor-pointer touch-manipulation"
+                >
+                  {cleaningZh ? '校對中...' : '🧹 一鍵校對中文錯字'}
+                </button>
+                <a
+                  href="/api/patterns/export"
+                  download="pitchquant_pattern_matrix.csv"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-emerald-300 border border-slate-700 text-xs font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" /> 匯出 CSV
+                </a>
+              </div>
             </div>
+            {cleanZhMsg && (
+              <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs font-semibold">
+                {cleanZhMsg}
+              </div>
+            )}
 
             <div className="space-y-2 max-h-[420px] overflow-y-auto">
               {(data?.raw_records || []).map((r) => (

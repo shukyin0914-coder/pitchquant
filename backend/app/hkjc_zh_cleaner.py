@@ -399,17 +399,20 @@ def clean_hkjc_pattern_database(conn: Any) -> Dict[str, int]:
     except Exception:
         pass
 
+    # Compute all updates & deletes in memory (O(N), ZERO per-row DB roundtrips!)
+    to_delete_ids: List[Tuple[int]] = []
+    to_update_rows: List[Tuple[str, str, str, int]] = []
+    seen_keys: Dict[Tuple[str, str, str, str], int] = {}
     fixed = 0
     deleted = 0
     merged = 0
 
     for r in rows:
-        rid = r["id"]
+        rid = int(r["id"])
         orig_lg, orig_ht, orig_at = r["league"], r["home_team"], r["away_team"]
 
-        # First check teams
         if is_corrupted_text(orig_ht) or is_corrupted_text(orig_at):
-            conn.execute("DELETE FROM hkjc_pattern_records WHERE id = ?", (rid,))
+            to_delete_ids.append((rid,))
             deleted += 1
             continue
 
@@ -421,12 +424,11 @@ def clean_hkjc_pattern_database(conn: Any) -> Dict[str, int]:
             or new_ht == new_at
             or any(tok in new_ht or tok in new_at for tok in ("超級聯賽", "甲組聯賽", "乙組聯賽", "職業聯賽", "聯賽冠軍盃"))
         ):
-            conn.execute("DELETE FROM hkjc_pattern_records WHERE id = ?", (rid,))
+            to_delete_ids.append((rid,))
             deleted += 1
             continue
 
         new_lg = clean_hkjc_league(orig_lg)
-        # If league was corrupted (e.g. date "29/10/2026" or shifted team name "曼城"), try inferring from teams!
         lg_looks_bad = (
             is_corrupted_text(new_lg)
             or (new_lg not in CANONICAL_LEAGUE_SET and new_lg in team_to_league)
@@ -449,27 +451,31 @@ def clean_hkjc_pattern_database(conn: Any) -> Dict[str, int]:
             if inferred:
                 new_lg = inferred
             else:
-                conn.execute("DELETE FROM hkjc_pattern_records WHERE id = ?", (rid,))
+                to_delete_ids.append((rid,))
                 deleted += 1
                 continue
 
+        uniq_key = (str(r["match_date"]), new_ht, new_at, str(r["home_line"]))
+        if uniq_key in seen_keys:
+            to_delete_ids.append((rid,))
+            merged += 1
+            continue
+        seen_keys[uniq_key] = rid
+
         if new_lg != orig_lg or new_ht != orig_ht or new_at != orig_at:
-            # Check if cleaned key already exists (avoid UNIQUE violation)
-            dup = conn.execute(
-                """
-                SELECT id FROM hkjc_pattern_records
-                WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ? AND id != ?
-                """,
-                (r["match_date"], new_ht, new_at, r["home_line"], rid),
-            ).fetchone()
-            if dup:
-                conn.execute("DELETE FROM hkjc_pattern_records WHERE id = ?", (rid,))
-                merged += 1
-            else:
-                conn.execute(
-                    "UPDATE hkjc_pattern_records SET league = ?, home_team = ?, away_team = ? WHERE id = ?",
-                    (new_lg, new_ht, new_at, rid),
-                )
-                fixed += 1
+            to_update_rows.append((new_lg, new_ht, new_at, rid))
+            fixed += 1
+
+    # Execute in at most 2 batched roundtrips (fast on both SQLite & Cloud PostgreSQL!)
+    if to_delete_ids:
+        conn.executemany("DELETE FROM hkjc_pattern_records WHERE id = ?", to_delete_ids)
+    if to_update_rows:
+        conn.executemany(
+            "UPDATE hkjc_pattern_records SET league = ?, home_team = ?, away_team = ? WHERE id = ?",
+            to_update_rows,
+        )
+    # Also ensure legacy 正/反 codes are normalized to A/B
+    conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
+    conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
 
     return {"fixed": fixed, "deleted": deleted, "merged": merged}

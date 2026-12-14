@@ -270,6 +270,10 @@ export const api = {
     request<{ inserted: number; updated: number; skipped: number }>('/patterns/seed-sample', {
       method: 'POST',
     }),
+  cleanChinesePatterns: () =>
+    request<{ fixed: number; deleted: number; merged: number }>('/patterns/clean-chinese', {
+      method: 'POST',
+    }),
   deletePatternRecord: (recordId: number) =>
     request<{ deleted: number }>(`/patterns/records/${recordId}`, {
       method: 'DELETE',

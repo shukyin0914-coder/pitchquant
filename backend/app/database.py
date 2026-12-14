@@ -359,18 +359,17 @@ def _postgres_schema() -> str:
 def init_db() -> None:
     with db_session() as conn:
         if is_postgres():
+            # Fast-path for serverless cold starts: 1 single roundtrip if schema v2 is already installed!
+            row = conn.execute("SELECT to_regclass('public.simulation_batches')").fetchone()
+            if row and row[0]:
+                return
             conn.executescript(_postgres_schema())
+            conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
+            conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
         else:
             conn.executescript(_SQLITE_SCHEMA)
-        # Idempotent migration: convert legacy 正/反 labels to A/B codes & auto-clean OCR Chinese typos
-        conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
-        conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
-        try:
-            from .hkjc_zh_cleaner import clean_hkjc_pattern_database
-
-            clean_hkjc_pattern_database(conn)
-        except Exception:
-            pass
+            conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
+            conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
 
 
 def query_matches(
