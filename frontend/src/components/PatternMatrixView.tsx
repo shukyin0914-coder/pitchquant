@@ -95,6 +95,7 @@ export const PatternMatrixView: React.FC = () => {
   const [askError, setAskError] = useState<string | null>(null);
   const [askResult, setAskResult] = useState<UpcomingAnalysisResponse | null>(null);
   const [askCodeLocks, setAskCodeLocks] = useState<Record<number, 'AUTO' | 'A' | 'B'>>({});
+  const [openAbDrawer, setOpenAbDrawer] = useState<Record<number, boolean>>({});
   const [saveAsPending, setSaveAsPending] = useState(true);
 
   // Mode 2: Pending Settle A/B selection
@@ -208,6 +209,7 @@ export const PatternMatrixView: React.FC = () => {
       }
       setAskResult(res);
       setAskCodeLocks({});
+      setOpenAbDrawer({});
       loadMatrix();
     } catch (err: unknown) {
       setAskError(err instanceof Error ? err.message : '分析截圖失敗');
@@ -849,11 +851,10 @@ export const PatternMatrixView: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-black text-amber-300 inline-flex items-center gap-1.5">
-                      <Trophy className="w-4 h-4" /> 今批 {askResult.fixtures_analyzed} 場原始盤關聯勝率排行
+                      <Trophy className="w-4 h-4" /> 今批 {askResult.fixtures_analyzed} 場原始盤直球勝率排行
                     </h3>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      對比 {askResult.db_settled_matches.toLocaleString()} 場決出勝負歷史截圖
-                      {askResult.markov_stay_rate_pct ? ` · 球隊代碼延續率 ${askResult.markov_stay_rate_pct}%` : ''}
+                      純按 {askResult.db_settled_matches.toLocaleString()} 場歷史 0.00 精確盤口勝率計算（A/B 獨立收於下方參考，唔會溝亂主%）
                     </div>
                   </div>
                   {askResult.saved_pending > 0 && (
@@ -874,13 +875,15 @@ export const PatternMatrixView: React.FC = () => {
                     const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
                     const effWin = Math.max(effHome, effAway);
                     const effRec = lockedCond ? lockedCond.recommendation : m.recommendation;
-                    const effCode = lockMode !== 'AUTO' ? lockMode : m.ab_prediction.predicted_code;
+                    const dos = m.direct_odds_summary;
                     return (
                       <div
                         key={`rank_${idx}`}
                         className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                          idx === 0
-                            ? 'bg-emerald-500/15 border-emerald-500/45'
+                          dos?.is_golden_pair
+                            ? 'bg-emerald-500/15 border-emerald-500/50'
+                            : idx === 0
+                            ? 'bg-sky-500/10 border-sky-500/35'
                             : 'bg-[#0a0e17] border-slate-800'
                         }`}
                       >
@@ -906,17 +909,27 @@ export const PatternMatrixView: React.FC = () => {
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span
-                            className={`px-2 py-0.5 rounded-md font-black num text-[11px] border ${
-                              effCode === 'A'
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
-                                : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
-                            }`}
-                          >
-                            {lockMode !== 'AUTO'
-                              ? `鎖定 ${lockMode}`
-                              : `${m.ab_prediction.predicted_code} (${m.ab_prediction.confidence_pct}%)`}
-                          </span>
+                          {dos?.is_golden_pair && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/45 font-black text-[10px]">
+                              ★ 黃金配對
+                            </span>
+                          )}
+                          {dos?.model_disagree && lockMode === 'AUTO' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/40 font-bold text-[10px]">
+                              ⚠️ 實力相反
+                            </span>
+                          )}
+                          {lockMode !== 'AUTO' && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md font-black num text-[10px] border ${
+                                lockMode === 'A'
+                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                                  : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
+                              }`}
+                            >
+                              🔒 試算 {lockMode}
+                            </span>
+                          )}
                           <span
                             className={`px-2 py-0.5 rounded-md font-black num text-[11px] ${
                               effRec === 'HOME'
@@ -927,9 +940,9 @@ export const PatternMatrixView: React.FC = () => {
                             }`}
                           >
                             {effRec === 'HOME'
-                              ? `主勝 ${effHome}%`
+                              ? `買主 ${effHome}%`
                               : effRec === 'AWAY'
-                              ? `客勝 ${effAway}%`
+                              ? `買客 ${effAway}%`
                               : `五五波 ${effWin}%`}
                           </span>
                         </div>
@@ -939,7 +952,7 @@ export const PatternMatrixView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Detailed AiScore Match Cards (with Polarity Readout + Manual A/B Lock!) */}
+              {/* Clean Match Cards: Direct Exact-Odds Score on Top + Independent Collapsible A/B Reference Below */}
               {askResult.results.map((m, idx) => {
                 const lockMode = askCodeLocks[idx] || 'AUTO';
                 const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
@@ -954,14 +967,15 @@ export const PatternMatrixView: React.FC = () => {
                     ? `買客：${m.away_team} [${m.away_line}]`
                     : lockedCond.rec_label
                   : m.rec_label;
-                const effCode = lockMode !== 'AUTO' ? lockMode : m.ab_prediction.predicted_code;
+                const dos = m.direct_odds_summary;
+                const abOpen = !!openAbDrawer[idx] || lockMode !== 'AUTO';
 
                 return (
                 <div
                   key={idx}
                   className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-3.5"
                 >
-                  {/* Top AiScore Match Header */}
+                  {/* 1. Clean Header — Single Direct Recommendation */}
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
@@ -979,17 +993,29 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`px-2.5 py-1 rounded-xl text-xs font-black num border ${
-                          effCode === 'A'
-                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
-                            : 'bg-violet-500/20 text-violet-300 border-violet-500/50'
-                        }`}
-                      >
-                        {lockMode !== 'AUTO'
-                          ? `🔒 手動鎖定：${lockMode} 盤 (100%)`
-                          : `AI 判定：${m.ab_prediction.predicted_code}（${m.ab_prediction.confidence_pct}% · ${m.ab_prediction.confidence_tier}）`}
-                      </span>
+                      {dos?.is_golden_pair && (
+                        <span className="px-2 py-1 rounded-xl text-xs font-black bg-amber-500/20 text-amber-300 border border-amber-500/50">
+                          ★ 黃金 0.00 配對
+                        </span>
+                      )}
+                      {dos?.model_disagree && lockMode === 'AUTO' && (
+                        <span className="px-2 py-1 rounded-xl text-xs font-bold bg-rose-500/15 text-rose-300 border border-rose-500/45">
+                          ⚠️ 與實力模型相反
+                        </span>
+                      )}
+                      {lockMode !== 'AUTO' && (
+                        <button
+                          type="button"
+                          onClick={() => setAskCodeLocks((prev) => ({ ...prev, [idx]: 'AUTO' }))}
+                          className={`px-2.5 py-1 rounded-xl text-xs font-black border cursor-pointer touch-manipulation ${
+                            lockMode === 'A'
+                              ? 'bg-amber-500/25 text-amber-200 border-amber-400/70'
+                              : 'bg-violet-500/25 text-violet-200 border-violet-400/70'
+                          }`}
+                        >
+                          🔒 試算 {lockMode} 盤 ×
+                        </button>
+                      )}
                       <span
                         className={`px-2.5 py-1 rounded-xl text-xs font-black border ${
                           effRec === 'HOME'
@@ -1004,81 +1030,7 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Exact-Odds Polarity Readout + Manual A/B Lock Controls */}
-                  <div className="bg-[#0a0e17] border border-amber-500/30 rounded-xl p-2.5 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-black text-amber-300">⚡ 盤口極性：</span>
-                        {m.odds_polarity?.summary ? (
-                          <span className="text-slate-200 font-semibold num">
-                            {m.odds_polarity.summary}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">
-                            此精確賠率尚待積累 A/B 兩邊樣本
-                          </span>
-                        )}
-                        {m.odds_polarity?.is_strong && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-300 font-black num text-[10px]">
-                            強分化差 {m.odds_polarity.max_gap_pct}%
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
-                      <span className="text-[10px] text-slate-400">
-                        你自己睇得出今場係 A 定 B？一撳即按對應極性重算勝率：
-                      </span>
-                      <div className="inline-flex items-center gap-1 bg-[#121826] p-0.5 rounded-lg border border-slate-800 text-[11px] font-black">
-                        <button
-                          type="button"
-                          onClick={() => setAskCodeLocks((prev) => ({ ...prev, [idx]: 'AUTO' }))}
-                          className={`px-2 py-1 rounded-md cursor-pointer touch-manipulation transition ${
-                            lockMode === 'AUTO'
-                              ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/50'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          跟隨 AI
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setAskCodeLocks((prev) => ({
-                              ...prev,
-                              [idx]: prev[idx] === 'A' ? 'AUTO' : 'A',
-                            }))
-                          }
-                          className={`px-2.5 py-1 rounded-md cursor-pointer touch-manipulation transition ${
-                            lockMode === 'A'
-                              ? 'bg-amber-500/30 text-amber-200 border border-amber-400/70'
-                              : 'text-amber-300/75 hover:text-amber-200'
-                          }`}
-                        >
-                          🔒 鎖定 A
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setAskCodeLocks((prev) => ({
-                              ...prev,
-                              [idx]: prev[idx] === 'B' ? 'AUTO' : 'B',
-                            }))
-                          }
-                          className={`px-2.5 py-1 rounded-md cursor-pointer touch-manipulation transition ${
-                            lockMode === 'B'
-                              ? 'bg-violet-500/30 text-violet-200 border border-violet-400/70'
-                              : 'text-violet-300/75 hover:text-violet-200'
-                          }`}
-                        >
-                          🔒 鎖定 B
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Home vs Away Odds & Win-Prob Boxes */}
+                  {/* 2. Single Clean Win Probability Boxes */}
                   <div className="grid grid-cols-2 gap-2.5">
                     <div
                       className={`p-3 rounded-xl border ${
@@ -1092,7 +1044,8 @@ export const PatternMatrixView: React.FC = () => {
                         [{m.home_line}] @{m.home_odds.toFixed(2)}
                       </div>
                       <div className="num text-sm font-black text-emerald-400 mt-1">
-                        勝出機率 {effHome}%
+                        {lockMode !== 'AUTO' ? `${lockMode}盤試算 ` : '盤口勝率 '}
+                        {effHome}%
                       </div>
                     </div>
                     <div
@@ -1107,12 +1060,13 @@ export const PatternMatrixView: React.FC = () => {
                         [{m.away_line}] @{m.away_odds.toFixed(2)}
                       </div>
                       <div className="num text-sm font-black text-sky-400 mt-1">
-                        勝出機率 {effAway}%
+                        {lockMode !== 'AUTO' ? `${lockMode}盤試算 ` : '盤口勝率 '}
+                        {effAway}%
                       </div>
                     </div>
                   </div>
 
-                  {/* AiScore Probability Split Bar */}
+                  {/* Probability Split Bar */}
                   <div className="h-2 rounded-full bg-slate-800 overflow-hidden flex">
                     <div
                       className="h-full bg-[#00d084] transition-all"
@@ -1124,91 +1078,185 @@ export const PatternMatrixView: React.FC = () => {
                     />
                   </div>
 
-                  {/* Previous Match Opening Odds Comparison (Home & Away) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {renderPrevMatchBox(`主隊「${m.home_team}」上輪原始盤`, m.home_prev_match)}
-                    {renderPrevMatchBox(`客隊「${m.away_team}」上輪原始盤`, m.away_prev_match)}
-                  </div>
-
-                  {/* A vs B Conditional Breakdown Cards (Click to Lock A or B!) */}
-                  <div className="grid grid-cols-2 gap-2">
-                    {(['A', 'B'] as const).map((codeTag) => {
-                      const z = m.ab_conditional[codeTag];
-                      if (!z) return null;
-                      const isLocked = lockMode === codeTag;
-                      const isPred = lockMode === 'AUTO' && m.ab_prediction.predicted_code === codeTag;
-                      const isHome = z.recommendation === 'HOME';
-                      const isAway = z.recommendation === 'AWAY';
-                      const probCode =
-                        codeTag === 'A' ? m.ab_prediction.prob_a_pct : m.ab_prediction.prob_b_pct;
-                      return (
-                        <button
-                          key={codeTag}
-                          type="button"
-                          onClick={() =>
-                            setAskCodeLocks((prev) => ({
-                              ...prev,
-                              [idx]: prev[idx] === codeTag ? 'AUTO' : codeTag,
-                            }))
-                          }
-                          className={`text-left p-2.5 rounded-xl border cursor-pointer touch-manipulation transition ${
-                            isLocked
-                              ? codeTag === 'A'
-                                ? 'bg-amber-500/22 border-amber-400 ring-2 ring-amber-400/60'
-                                : 'bg-violet-500/22 border-violet-400 ring-2 ring-violet-400/60'
-                              : isPred
-                              ? codeTag === 'A'
-                                ? 'bg-amber-500/12 border-amber-400/70 ring-1 ring-amber-400/40'
-                                : 'bg-violet-500/12 border-violet-400/70 ring-1 ring-violet-400/40'
-                              : 'bg-[#0a0e17] border-slate-800/80 opacity-85 hover:opacity-100'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[11px] font-black text-slate-100 inline-flex items-center gap-1">
-                              {isLocked ? '🔒 ' : ''}代碼 {codeTag}
-                              <span className="num text-[10px] font-semibold text-slate-400">
-                                ({isLocked ? '已鎖定' : `${probCode}%`})
-                              </span>
-                            </span>
-                            <span
-                              className={`text-[11px] font-bold ${
-                                isHome
-                                  ? 'text-emerald-300'
-                                  : isAway
-                                  ? 'text-sky-300'
-                                  : 'text-slate-400'
-                              }`}
-                            >
-                              {z.rec_label}
-                            </span>
-                          </div>
-                          <div className="num text-[11px] text-slate-200 font-semibold mt-1">
-                            主 {z.home_prob_pct}% vs 客 {z.away_prob_pct}%
-                          </div>
-                          <div className="num text-[10px] text-slate-500 mt-0.5">
-                            精確配對 主{z.exact_pair_home}:客{z.exact_pair_away} · 同水位 主
-                            {z.exact_home_wins}:客{z.exact_away_wins}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* A/B Signals & Database Evidence */}
-                  <div className="bg-[#0a0e17] border border-slate-800/80 rounded-xl p-3 space-y-1.5 text-xs">
-                    <div className="text-[11px] text-amber-300 font-bold">
-                      A/B 判定訊號 & 原始盤比對依據（參考強度：{m.sample_strength}）
+                  {/* 3. Clean Direct Exact-Odds Evidence (ZERO A/B Mixing!) */}
+                  <div className="bg-[#0a0e17] border border-slate-800/80 rounded-xl p-3 space-y-1 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] mb-1">
+                      <span className="text-emerald-300 font-bold">
+                        0.00 誤差原始盤直球依據（樣本強度：{m.sample_strength}）
+                      </span>
+                      {dos && dos.exact_pair_total > 0 && (
+                        <span className="num text-[11px] font-bold text-slate-300">
+                          精確雙邊配對：主 {dos.exact_pair_home} 勝 vs 客 {dos.exact_pair_away} 勝
+                        </span>
+                      )}
                     </div>
-                    {m.ab_prediction.signals.map((sg, i) => (
-                      <div key={`ab_${i}`} className="text-amber-100/90 leading-relaxed">
-                        ◆ {sg}
-                      </div>
-                    ))}
                     {m.reasons.map((rs, i) => (
                       <div key={`rs_${i}`} className="text-slate-300 leading-relaxed">
                         • {rs}
                       </div>
                     ))}
+                  </div>
+
+                  {/* 4. Independent Collapsible A/B Reference Drawer (NEVER interferes with Main %!) */}
+                  <div className="bg-[#0a0e17] border border-slate-800/90 rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenAbDrawer((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                      }
+                      className="w-full px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left text-[11px] hover:bg-slate-800/35 cursor-pointer touch-manipulation transition"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="font-black text-amber-300">A / B 分化參考（獨立）</span>
+                        <span className="text-slate-400 num truncate">
+                          若 A 主{m.ab_conditional.A?.home_prob_pct ?? '—'}% · 若 B 主
+                          {m.ab_conditional.B?.home_prob_pct ?? '—'}%
+                        </span>
+                        {m.odds_polarity?.is_strong && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 font-bold num text-[10px]">
+                            ⚡ 分化差 {m.odds_polarity.max_gap_pct}%
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] font-bold text-sky-400 shrink-0">
+                        {abOpen ? '收起 ▲' : '展開 / 試算 A·B ▾'}
+                      </span>
+                    </button>
+
+                    {abOpen && (
+                      <div className="p-3 pt-2 border-t border-slate-800/80 space-y-3">
+                        {/* Mode Switcher */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="text-slate-400">
+                            預設只睇上方「直球盤口勝率」；想套用 A/B 試算可手動切換：
+                          </span>
+                          <div className="inline-flex items-center gap-1 bg-[#121826] p-0.5 rounded-lg border border-slate-800 text-[11px] font-black">
+                            <button
+                              type="button"
+                              onClick={() => setAskCodeLocks((prev) => ({ ...prev, [idx]: 'AUTO' }))}
+                              className={`px-2 py-1 rounded-md cursor-pointer touch-manipulation transition ${
+                                lockMode === 'AUTO'
+                                  ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/50'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              直球盤口
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAskCodeLocks((prev) => ({
+                                  ...prev,
+                                  [idx]: prev[idx] === 'A' ? 'AUTO' : 'A',
+                                }))
+                              }
+                              className={`px-2.5 py-1 rounded-md cursor-pointer touch-manipulation transition ${
+                                lockMode === 'A'
+                                  ? 'bg-amber-500/30 text-amber-200 border border-amber-400/70'
+                                  : 'text-amber-300/75 hover:text-amber-200'
+                              }`}
+                            >
+                              🔒 試算 A 盤
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAskCodeLocks((prev) => ({
+                                  ...prev,
+                                  [idx]: prev[idx] === 'B' ? 'AUTO' : 'B',
+                                }))
+                              }
+                              className={`px-2.5 py-1 rounded-md cursor-pointer touch-manipulation transition ${
+                                lockMode === 'B'
+                                  ? 'bg-violet-500/30 text-violet-200 border border-violet-400/70'
+                                  : 'text-violet-300/75 hover:text-violet-200'
+                              }`}
+                            >
+                              🔒 試算 B 盤
+                            </button>
+                          </div>
+                        </div>
+
+                        {m.odds_polarity?.summary && (
+                          <div className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5 num">
+                            ⚡ 盤口極性：{m.odds_polarity.summary}
+                          </div>
+                        )}
+
+                        {/* A vs B Conditional Cards */}
+                        <div className="grid grid-cols-2 gap-2">
+                          {(['A', 'B'] as const).map((codeTag) => {
+                            const z = m.ab_conditional[codeTag];
+                            if (!z) return null;
+                            const isLocked = lockMode === codeTag;
+                            const isHome = z.recommendation === 'HOME';
+                            const isAway = z.recommendation === 'AWAY';
+                            return (
+                              <button
+                                key={codeTag}
+                                type="button"
+                                onClick={() =>
+                                  setAskCodeLocks((prev) => ({
+                                    ...prev,
+                                    [idx]: prev[idx] === codeTag ? 'AUTO' : codeTag,
+                                  }))
+                                }
+                                className={`text-left p-2.5 rounded-xl border cursor-pointer touch-manipulation transition ${
+                                  isLocked
+                                    ? codeTag === 'A'
+                                      ? 'bg-amber-500/22 border-amber-400 ring-2 ring-amber-400/60'
+                                      : 'bg-violet-500/22 border-violet-400 ring-2 ring-violet-400/60'
+                                    : 'bg-[#121826] border-slate-800 hover:border-slate-700'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-[11px] font-black text-slate-100">
+                                    {isLocked ? '🔒 ' : ''}若屬 {codeTag} 盤
+                                  </span>
+                                  <span
+                                    className={`text-[11px] font-bold ${
+                                      isHome
+                                        ? 'text-emerald-300'
+                                        : isAway
+                                        ? 'text-sky-300'
+                                        : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {z.rec_label}
+                                  </span>
+                                </div>
+                                <div className="num text-[11px] text-slate-200 font-semibold mt-1">
+                                  主 {z.home_prob_pct}% vs 客 {z.away_prob_pct}%
+                                </div>
+                                <div className="num text-[10px] text-slate-500 mt-0.5">
+                                  精確配對 主{z.exact_pair_home}:客{z.exact_pair_away} · 同水位 主
+                                  {z.exact_home_wins}:客{z.exact_away_wins}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Previous Match Opening Odds Comparison */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {renderPrevMatchBox(`主隊「${m.home_team}」上輪原始盤`, m.home_prev_match)}
+                          {renderPrevMatchBox(`客隊「${m.away_team}」上輪原始盤`, m.away_prev_match)}
+                        </div>
+
+                        {/* Independent A/B Signals */}
+                        <div className="space-y-1 text-[11px] text-slate-400 pt-1 border-t border-slate-800/70">
+                          <div className="font-bold text-amber-300/90">
+                            近期潮汐參考（僅供參考：{m.ab_prediction.predicted_code} 盤傾向{' '}
+                            {m.ab_prediction.confidence_pct}% · {m.ab_prediction.confidence_tier}）
+                          </div>
+                          {m.ab_prediction.signals.map((sg, i) => (
+                            <div key={`ab_${i}`} className="text-slate-300/90 leading-relaxed">
+                              ◆ {sg}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
                 );

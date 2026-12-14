@@ -772,23 +772,21 @@ def predict_fixture_with_ab_engine(
             "rec_label": lbl_c,
         }
 
-    # Unconditional exact-odds evidence (includes unlabeled matches)
+    # Direct 0.00-error exact opening odds evidence (100% independent of A/B guessing — clean & transparent!)
     ex_all_h = h_ex_all["pass"] + a_ex_all["fail"]
     ex_all_a = a_ex_all["pass"] + h_ex_all["fail"]
     ex_lg_h = h_ex_lg["pass"] + a_ex_lg["fail"]
     ex_lg_a = a_ex_lg["pass"] + h_ex_lg["fail"]
-    exact_uncond_tot = pair_h_wins + pair_a_wins + ex_all_h + ex_all_a
+    exact_pair_tot = pair_h_wins + pair_a_wins
+    exact_uncond_tot = exact_pair_tot + ex_all_h + ex_all_a
 
-    eff_u_h = pair_h_wins * 2.0 + ex_lg_h * 1.8 + ex_all_h * 0.85
-    eff_u_a = pair_a_wins * 2.0 + ex_lg_a * 1.8 + ex_all_a * 0.85
+    eff_u_h = pair_h_wins * 2.6 + ex_lg_h * 1.8 + ex_all_h * 0.90
+    eff_u_a = pair_a_wins * 2.6 + ex_lg_a * 1.8 + ex_all_a * 0.90
     eff_u_n = eff_u_h + eff_u_a
-    uncond_prob_h = (eff_u_h + 8.0 * prior_h) / (eff_u_n + 8.0)
+    direct_prob_h = (eff_u_h + 7.5 * prior_h) / (eff_u_n + 7.5)
 
-    # Law of Total Probability: P(H) = P(A)*P(H|A) + P(B)*P(H|B)
-    marginal_ab_h = prob_a * cond_prob_h["A"] + (1.0 - prob_a) * cond_prob_h["B"]
-
-    # Fuse A/B Hierarchical Marginal (70%) + Unconditional Exact Odds (30%)
-    pattern_h = 0.70 * marginal_ab_h + 0.30 * uncond_prob_h
+    # Primary score uses pure direct exact-odds probability (NEVER muddled or flipped by A/B guesses!)
+    pattern_h = direct_prob_h
 
     # Optional multi-league Dixon-Coles + Elo tiebreaker
     model_ref = None
@@ -838,8 +836,11 @@ def predict_fixture_with_ab_engine(
             except Exception:
                 pass
 
+    model_disagree = False
     if model_ref is not None:
         model_h = model_ref["home_prob_pct"] / 100.0
+        if (direct_prob_h >= 0.54 and model_h <= 0.46) or (direct_prob_h <= 0.46 and model_h >= 0.54):
+            model_disagree = True
         w_pat = min(0.80, (eff_u_n + 3.0) / (eff_u_n + 8.0))
         final_h = w_pat * pattern_h + (1.0 - w_pat) * model_h
     else:
@@ -849,10 +850,14 @@ def predict_fixture_with_ab_engine(
     away_pct = round(100.0 - home_pct, 1)
     win_prob_pct = max(home_pct, away_pct)
 
-    if home_pct >= 53.5:
+    is_golden_pair = bool(
+        exact_pair_tot >= 3 and (max(pair_h_wins, pair_a_wins) / exact_pair_tot) >= 0.75
+    )
+
+    if home_pct >= 54.0:
         recommendation = "HOME"
         rec_label = f"買主：{home_team} [{home_line}]"
-    elif away_pct >= 53.5:
+    elif away_pct >= 54.0:
         recommendation = "AWAY"
         rec_label = f"買客：{away_team} [{away_line}]"
     else:
@@ -860,13 +865,9 @@ def predict_fixture_with_ab_engine(
         rec_label = "五五波（訊號接近）"
 
     conf_tier = (
-        "低"
-        if local_recent_ev < 0.8
-        else (
-            "高"
-            if (win_prob_pct >= 60.0 and (exact_uncond_tot >= 4 or lg_ab_n >= 8))
-            else ("中" if win_prob_pct >= 55.0 else "低")
-        )
+        "高"
+        if (is_golden_pair or (win_prob_pct >= 60.0 and exact_uncond_tot >= 8 and not model_disagree))
+        else ("中" if (win_prob_pct >= 55.5 and exact_uncond_tot >= 4) else "低")
     )
 
     ab_flip_alert = (
@@ -875,35 +876,45 @@ def predict_fixture_with_ab_engine(
         and ab_conditional["A"]["recommendation"] != ab_conditional["B"]["recommendation"]
     )
 
+    direct_odds_summary = {
+        "exact_pair_home": pair_h_wins,
+        "exact_pair_away": pair_a_wins,
+        "exact_pair_total": exact_pair_tot,
+        "exact_pair_home_pct": round(pair_h_wins / exact_pair_tot * 100.0, 1) if exact_pair_tot > 0 else None,
+        "home_exact_pass": h_ex_all["pass"],
+        "home_exact_fail": h_ex_all["fail"],
+        "away_exact_pass": a_ex_all["pass"],
+        "away_exact_fail": a_ex_all["fail"],
+        "is_golden_pair": is_golden_pair,
+        "model_disagree": model_disagree,
+    }
+
     reasons: List[str] = []
-    if ab_flip_alert:
+    if is_golden_pair:
+        dom_side_lbl = f"主邊 ({pair_h_wins}/{exact_pair_tot})" if pair_h_wins >= pair_a_wins else f"客邊 ({pair_a_wins}/{exact_pair_tot})"
+        reasons.append(f"★ 黃金 0.00 精確雙邊配對：歷史共 {exact_pair_tot} 場，{dom_side_lbl} 一面倒過關")
+    elif exact_pair_tot > 0:
         reasons.append(
-            f"⚡ A/B 強分化：代碼 A 傾向{ab_conditional['A']['rec_label']} ({max(ab_conditional['A']['home_prob_pct'], ab_conditional['A']['away_prob_pct'])}%)；代碼 B 傾向{ab_conditional['B']['rec_label']} ({max(ab_conditional['B']['home_prob_pct'], ab_conditional['B']['away_prob_pct'])}%) → 本場判為 {pred_code} ({code_conf}%)"
-        )
-    pred_lg_h = lg_ab[f"{pred_code}_h"]
-    pred_lg_a = lg_ab[f"{pred_code}_a"]
-    if pred_lg_h + pred_lg_a >= 3:
-        reasons.append(
-            f"同聯賽（{league}）{pred_code} 盤走勢：主勝 {pred_lg_h} 場 vs 客勝 {pred_lg_a} 場（主 {round(pred_lg_h/(pred_lg_h+pred_lg_a)*100)}% / 客 {round(pred_lg_a/(pred_lg_h+pred_lg_a)*100)}%）"
-        )
-    if pair_h_wins + pair_a_wins > 0:
-        reasons.append(
-            f"精確雙邊原始盤配對（0.00 誤差）：共 {pair_h_wins + pair_a_wins} 場，主邊勝出 {pair_h_wins} 次 vs 客邊勝出 {pair_a_wins} 次"
+            f"精確雙邊原始盤配對（0.00 誤差）：共 {exact_pair_tot} 場，主邊勝出 {pair_h_wins} 次 vs 客邊勝出 {pair_a_wins} 次"
         )
     if h_ex_all["pass"] + h_ex_all["fail"] > 0:
+        hp_r = round(h_ex_all["pass"] / (h_ex_all["pass"] + h_ex_all["fail"]) * 100.0)
         reasons.append(
-            f"主盤 {home_line}@{home_odds:.2f}（{h_band}）精確紀錄：剔勝出 {h_ex_all['pass']} 次 / 未過 {h_ex_all['fail']} 次"
+            f"主盤 {home_line}@{home_odds:.2f} 精確紀錄：剔勝出 {h_ex_all['pass']} 次 / 未過 {h_ex_all['fail']} 次（過關率 {hp_r}%）"
         )
     if a_ex_all["pass"] + a_ex_all["fail"] > 0:
+        ap_r = round(a_ex_all["pass"] / (a_ex_all["pass"] + a_ex_all["fail"]) * 100.0)
         reasons.append(
-            f"客盤 {away_line}@{away_odds:.2f}（{a_band}）精確紀錄：剔勝出 {a_ex_all['pass']} 次 / 未過 {a_ex_all['fail']} 次"
+            f"客盤 {away_line}@{away_odds:.2f} 精確紀錄：剔勝出 {a_ex_all['pass']} 次 / 未過 {a_ex_all['fail']} 次（過關率 {ap_r}%）"
         )
     if model_ref:
         reasons.append(
             f"聯賽實力模型 ({home_team} vs {away_team})：主盤 {model_ref['home_prob_pct']}% vs 客盤 {model_ref['away_prob_pct']}%（預期入球 {model_ref['expected_goals']['home']}-{model_ref['expected_goals']['away']}）"
         )
+    if model_disagree:
+        reasons.append("⚠️ 留意：截圖盤口紀錄與聯賽實力模型方向相反，建議保守或跳過")
     if not reasons:
-        reasons.append(f"根據 {league_cat} 與賠率區間（{h_band} / {a_band}）歷史關聯推估")
+        reasons.append("此精確盤口賠率喺資料庫暫未有足夠歷史樣本（建議先觀望）")
 
     # Build explicit exact-odds A/B Polarity readout (e.g. "0/-0.5@1.90 過關屬 B 盤 (63.6%) · 0/+0.5@1.86 過關屬 A 盤 (75.0%)")
     def _build_side_polarity(side_zh: str, ln_s: str, od_s: str, ex_rec: Dict[str, Any]) -> Dict[str, Any]:
@@ -970,7 +981,8 @@ def predict_fixture_with_ab_engine(
         "recommendation": recommendation,
         "rec_label": rec_label,
         "confidence_tier": conf_tier,
-        "sample_strength": "高" if (exact_uncond_tot >= 10 or lg_ab_n >= 15) else ("中" if exact_uncond_tot >= 4 or model_ref else "低（待積累樣本）"),
+        "sample_strength": "高" if (exact_pair_tot >= 3 or exact_uncond_tot >= 12) else ("中" if exact_uncond_tot >= 5 or model_ref else "低（待積累樣本）"),
+        "direct_odds_summary": direct_odds_summary,
         "odds_polarity": odds_polarity,
         "ab_prediction": {
             "predicted_code": pred_code,

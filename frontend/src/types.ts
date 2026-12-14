@@ -615,6 +615,18 @@ export interface UpcomingAnalysisMatch {
   confidence_tier: string;
   sample_strength: string;
   reasons: string[];
+  direct_odds_summary?: {
+    exact_pair_home: number;
+    exact_pair_away: number;
+    exact_pair_total: number;
+    exact_pair_home_pct: number | null;
+    home_exact_pass: number;
+    home_exact_fail: number;
+    away_exact_pass: number;
+    away_exact_fail: number;
+    is_golden_pair: boolean;
+    model_disagree: boolean;
+  };
   odds_polarity?: {
     home: {
       line: string;
