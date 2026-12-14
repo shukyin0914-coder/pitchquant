@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
-  BarChart3,
   Compass,
   Database,
+  FlaskConical,
   Grid3X3,
   LayoutDashboard,
   LogOut,
@@ -14,14 +14,14 @@ import { api } from './api';
 import { setTeamZhMap } from './teamZh';
 import type { MetaResponse, OverviewResponse } from './types';
 import { OverviewView } from './components/OverviewView';
-import { BacktestView } from './components/BacktestView';
+import { SimulatorView } from './components/SimulatorView';
 import { PatternMatrixView } from './components/PatternMatrixView';
 import { HkjcVaultView } from './components/HkjcVaultView';
 import { ExplorerView } from './components/ExplorerView';
 import { DataLedgerView } from './components/DataLedgerView';
 import { LoginView } from './components/LoginView';
 
-type TabId = 'patterns' | 'overview' | 'backtest' | 'explorer' | 'hkjc' | 'data';
+type TabId = 'patterns' | 'simulator' | 'overview' | 'explorer' | 'hkjc' | 'data';
 
 const NAV_ITEMS: {
   id: TabId;
@@ -31,12 +31,12 @@ const NAV_ITEMS: {
   mobileBottom?: boolean;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'patterns', label: '盤路問圖', mobileLabel: '盤路問圖', sub: '截圖分析 & 資料庫', mobileBottom: true, icon: Grid3X3 },
-  { id: 'overview', label: '數據總覽', mobileLabel: '總覽', sub: '聯賽走勢 & Elo', mobileBottom: true, icon: LayoutDashboard },
-  { id: 'backtest', label: '多年回測', mobileLabel: '回測', sub: '過關率驗證', mobileBottom: true, icon: BarChart3 },
-  { id: 'explorer', label: '球隊數據庫', mobileLabel: '球隊', sub: '主客分拆 & 走勢', mobileBottom: true, icon: Compass },
+  { id: 'patterns', label: '盤路問圖', mobileLabel: '盤路問圖', sub: 'A/B 判定 & 零誤差查盤', mobileBottom: true, icon: Grid3X3 },
+  { id: 'simulator', label: '模擬驗證', mobileLabel: '模擬驗證', sub: '未來一日關聯實證', mobileBottom: true, icon: FlaskConical },
+  { id: 'overview', label: '賽事總覽', mobileLabel: '總覽', sub: '30聯賽積分 & 走勢', mobileBottom: true, icon: LayoutDashboard },
+  { id: 'explorer', label: '球隊數據庫', mobileLabel: '球隊', sub: '上輪原始盤 & 戰力', mobileBottom: true, icon: Compass },
   { id: 'hkjc', label: '水位快照庫', mobileLabel: '快照', sub: '初盤 → 臨場記錄', mobileBottom: false, icon: Archive },
-  { id: 'data', label: '數據中心', mobileLabel: '數據', sub: '同步 & CSV 匯入', mobileBottom: true, icon: Database },
+  { id: 'data', label: '數據中心', mobileLabel: '數據', sub: '30聯賽同步 & 匯入', mobileBottom: true, icon: Database },
 ];
 
 export default function App() {
@@ -179,7 +179,7 @@ export default function App() {
 
         <div className="p-4 border-t border-slate-800/80 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-400">五大聯賽場數</span>
+            <span className="text-slate-400">全球聯賽場數</span>
             <span className="num font-bold text-emerald-400">
               {overview ? overview.total_matches.toLocaleString() : '—'}
             </span>
@@ -190,7 +190,7 @@ export default function App() {
             className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-200 border border-slate-700 transition cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            {syncing ? '正在同步...' : '更新五大聯賽數據'}
+            {syncing ? '正在同步...' : '更新全球聯賽數據'}
           </button>
           {authEnabled && (
             <button
@@ -252,20 +252,13 @@ export default function App() {
           )}
 
           {activeTab === 'patterns' && <PatternMatrixView />}
+          {activeTab === 'simulator' && <SimulatorView />}
           {activeTab === 'overview' && (
             <OverviewView
               overview={overview}
               onSync={handleQuickSync}
               syncing={syncing}
               onNavigate={handleNavigate}
-            />
-          )}
-          {activeTab === 'backtest' && (
-            <BacktestView
-              meta={meta}
-              overview={overview}
-              onSync={handleQuickSync}
-              syncing={syncing}
             />
           )}
           {activeTab === 'explorer' && (

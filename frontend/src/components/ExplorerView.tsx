@@ -143,6 +143,86 @@ export const ExplorerView: React.FC<Props> = ({
             />
           </div>
 
+          {/* HKJC Opening Odds & A/B History Card (AiScore Style) */}
+          {profile.hkjc_history && profile.hkjc_history.length > 0 && (
+            <div className="bg-[#121826] border border-amber-500/30 rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-amber-300">
+                    {zhTeam(profile.team)} 馬會歷史原始盤 & A/B 代碼紀錄 ({profile.hkjc_history.length} 場)
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    檢視呢隊波過去每一次開出嘅原始讓球盤、賠率、A/B 代碼及最終有冇勝出（剔 ✓）
+                  </p>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="text-[11px] text-slate-400 mr-1">近期 A/B：</span>
+                  {profile.hkjc_history
+                    .filter((h) => h.code)
+                    .slice(0, 6)
+                    .map((h, i) => (
+                      <span
+                        key={i}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-black border ${
+                          h.code === 'A'
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                            : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
+                        }`}
+                      >
+                        {h.code}
+                      </span>
+                    ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {profile.hkjc_history.slice(0, 10).map((h, idx) => (
+                  <div
+                    key={idx}
+                    className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                      h.won
+                        ? 'bg-emerald-500/10 border-emerald-500/35'
+                        : 'bg-[#0a0e17] border-slate-800'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-slate-400 num">
+                        {h.date} · {h.league} · {h.side}
+                      </div>
+                      <div className="font-bold text-slate-100 mt-0.5 truncate">
+                        [{h.line}]@{h.odds.toFixed(2)}{' '}
+                        <span className="text-slate-500 font-normal">
+                          vs {h.opponent} ([{h.opp_line}]@{h.opp_odds.toFixed(2)})
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {h.code && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-black text-[11px] border ${
+                            h.code === 'A'
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                              : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
+                          }`}
+                        >
+                          {h.code}
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded font-black text-[11px] ${
+                          h.won
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {h.won ? '✓勝出' : '✗未過'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Multi-year Elo Curve */}
           <div className="bg-[#0f172a] border border-slate-800 rounded-2xl p-5">
             <h3 className="text-sm font-bold text-slate-100 inline-flex items-center gap-2 mb-3">

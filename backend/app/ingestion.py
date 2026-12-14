@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
-from .config import DEFAULT_LEAGUES, DEFAULT_SEASONS, FOOTBALL_DATA_URL
+from .config import DEFAULT_LEAGUES, DEFAULT_SEASONS, FOOTBALL_DATA_URL, FOOTBALL_DATA_WORLD_URL, LEAGUES
 from .database import db_session
 
 
@@ -106,19 +106,37 @@ def parse_football_data_csv(
         if ftr not in {"H", "D", "A"}:
             ftr = "H" if fthg > ftag else ("A" if ftag > fthg else "D")
 
-        # 1X2 odds (support both modern AvgH and legacy BbAvH)
-        b365h = _parse_float(_pick(row, "B365H", "b365h"))
-        b365d = _parse_float(_pick(row, "B365D", "b365d"))
-        b365a = _parse_float(_pick(row, "B365A", "b365a"))
-        psh = _parse_float(_pick(row, "PSH", "PH", "psh"))
-        psd = _parse_float(_pick(row, "PSD", "PD", "psd"))
-        psa = _parse_float(_pick(row, "PSA", "PA", "psa"))
-        avgh = _parse_float(_pick(row, "AvgH", "BbAvH", "avgh", "odds_h"))
-        avgd = _parse_float(_pick(row, "AvgD", "BbAvD", "avgd", "odds_d"))
-        avga = _parse_float(_pick(row, "AvgA", "BbAvA", "avga", "odds_a"))
-        maxh = _parse_float(_pick(row, "MaxH", "BbMxH", "maxh"))
-        maxd = _parse_float(_pick(row, "MaxD", "BbMxD", "maxd"))
-        maxa = _parse_float(_pick(row, "MaxA", "BbMxA", "maxa"))
+        # Derive season code automatically for multi-season world CSVs (e.g. "2025" -> "2526", "2024/2025" -> "2425")
+        row_season = season
+        if season == "ALL":
+            raw_sn = _pick(row, "Season", "season") or ""
+            if "/" in raw_sn:
+                parts = raw_sn.split("/")
+                if len(parts) == 2 and len(parts[0]) >= 4 and len(parts[1]) >= 2:
+                    row_season = parts[0][-2:] + parts[1][-2:]
+            elif len(raw_sn) == 4 and raw_sn.isdigit():
+                yr = int(raw_sn)
+                row_season = f"{yr % 100:02d}{(yr + 1) % 100:02d}"
+            else:
+                yr = int(date_str[:4])
+                row_season = f"{yr % 100:02d}{(yr + 1) % 100:02d}"
+            # Keep recent multi-year history (>= 2021-01-01) so database stays fast & relevant
+            if date_str < "2021-01-01":
+                continue
+
+        # 1X2 odds (support both modern AvgH, closing AvgCH for world CSVs, and legacy BbAvH)
+        b365h = _parse_float(_pick(row, "B365H", "B365CH", "b365h"))
+        b365d = _parse_float(_pick(row, "B365D", "B365CD", "b365d"))
+        b365a = _parse_float(_pick(row, "B365A", "B365CA", "b365a"))
+        psh = _parse_float(_pick(row, "PSH", "PSCH", "PH", "psh"))
+        psd = _parse_float(_pick(row, "PSD", "PSCD", "PD", "psd"))
+        psa = _parse_float(_pick(row, "PSA", "PSCA", "PA", "psa"))
+        avgh = _parse_float(_pick(row, "AvgH", "AvgCH", "BbAvH", "avgh", "odds_h"))
+        avgd = _parse_float(_pick(row, "AvgD", "AvgCD", "BbAvD", "avgd", "odds_d"))
+        avga = _parse_float(_pick(row, "AvgA", "AvgCA", "BbAvA", "avga", "odds_a"))
+        maxh = _parse_float(_pick(row, "MaxH", "MaxCH", "BbMxH", "maxh"))
+        maxd = _parse_float(_pick(row, "MaxD", "MaxCD", "BbMxD", "maxd"))
+        maxa = _parse_float(_pick(row, "MaxA", "MaxCA", "BbMxA", "maxa"))
 
         # Fallback avg from b365/pinnacle if missing
         if avgh is None:
@@ -173,7 +191,7 @@ def parse_football_data_csv(
         records.append(
             (
                 league_code,
-                season,
+                row_season,
                 date_str,
                 home_team,
                 away_team,
@@ -306,7 +324,12 @@ async def _fetch_one(
     league: str,
     season: str,
 ) -> Dict[str, Any]:
-    url = FOOTBALL_DATA_URL.format(season=season, league=league)
+    is_world = LEAGUES.get(league, {}).get("source_type") == "world" or season == "ALL"
+    url = (
+        FOOTBALL_DATA_WORLD_URL.format(league=league)
+        if is_world
+        else FOOTBALL_DATA_URL.format(season=season, league=league)
+    )
     async with sem:
         try:
             resp = await client.get(url, timeout=25.0)
@@ -361,16 +384,18 @@ async def sync_football_data(
     target_leagues = leagues or DEFAULT_LEAGUES
     target_seasons = seasons or DEFAULT_SEASONS
 
-    sem = asyncio.Semaphore(6)
+    sem = asyncio.Semaphore(8)
     headers = {
-        "User-Agent": "PitchQuant/1.0 (+football quantitative research tool)"
+        "User-Agent": "PitchQuant/2.0 (+football quantitative research tool)"
     }
     async with httpx.AsyncClient(headers=headers, follow_redirects=True) as client:
-        tasks = [
-            _fetch_one(client, sem, lg, sn)
-            for lg in target_leagues
-            for sn in target_seasons
-        ]
+        tasks = []
+        for lg in target_leagues:
+            if LEAGUES.get(lg, {}).get("source_type") == "world":
+                tasks.append(_fetch_one(client, sem, lg, "ALL"))
+            else:
+                for sn in target_seasons:
+                    tasks.append(_fetch_one(client, sem, lg, sn))
         results = await asyncio.gather(*tasks)
 
     total_rows = sum(r["rows"] for r in results)

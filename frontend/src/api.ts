@@ -1,5 +1,6 @@
 import type {
   BacktestResponse,
+  HistoricalValidationResponse,
   HkjcVaultResponse,
   LeagueTrendsResponse,
   MatchPredictResponse,
@@ -8,6 +9,7 @@ import type {
   PatternLookupResponse,
   PatternMatrixResponse,
   SavedBet,
+  SimulatorOverviewResponse,
   TeamProfileResponse,
   UpcomingAnalysisResponse,
 } from './types';
@@ -227,9 +229,16 @@ export const api = {
     if (params.min_count && params.min_count > 1) qs.set('min_count', String(params.min_count));
     return request<PatternMatrixResponse>(`/patterns/matrix?${qs.toString()}`);
   },
-  lookupPattern: (line: string, odds: number, league = 'ALL') => {
+  lookupPattern: (
+    line: string,
+    odds: number,
+    opts?: { league?: string; side?: string; code?: string; oppOdds?: number | null }
+  ) => {
     const qs = new URLSearchParams({ line, odds: String(odds) });
-    if (league && league !== 'ALL') qs.set('league', league);
+    if (opts?.league && opts.league !== 'ALL') qs.set('league', opts.league);
+    if (opts?.side && opts.side !== 'ALL') qs.set('side', opts.side);
+    if (opts?.code && opts.code !== 'ALL') qs.set('code', opts.code);
+    if (opts?.oppOdds && opts.oppOdds > 1.0) qs.set('opp_odds', String(opts.oppOdds));
     return request<PatternLookupResponse>(`/patterns/lookup?${qs.toString()}`);
   },
   uploadPatternScreenshot: async (file: File, geminiApiKey?: string) => {
@@ -306,4 +315,60 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  // Future-Day Correlation Simulator
+  getSimulatorOverview: () => request<SimulatorOverviewResponse>('/simulator/overview'),
+  createSimFromOcr: (payload: Record<string, unknown>) =>
+    request<{ batch_id: number; title: string; target_date: string; picks_created: number }>(
+      '/simulator/create-from-ocr',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  createSimFromScreenshot: async (
+    file: File,
+    title?: string,
+    targetDate?: string,
+    geminiApiKey?: string
+  ) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (title) fd.append('title', title);
+    if (targetDate) fd.append('target_date', targetDate);
+    if (geminiApiKey && geminiApiKey.trim()) fd.append('gemini_api_key', geminiApiKey.trim());
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/simulator/create-from-screenshot`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: fd,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return res.json() as Promise<{ batch_id: number; title: string; target_date: string; picks_created: number }>;
+  },
+  createSimManual: (payload: Record<string, unknown>) =>
+    request<{ batch_id: number; title: string; target_date: string; picks_created: number }>(
+      '/simulator/create-manual',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  verifySimPick: (
+    pickId: number,
+    actualResult: 'HOME_WIN' | 'AWAY_WIN' | 'PENDING',
+    actualCode?: 'A' | 'B' | null,
+    syncToPatterns = true
+  ) =>
+    request<Record<string, unknown>>(`/simulator/picks/${pickId}/verify`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        actual_result: actualResult,
+        actual_code: actualCode || null,
+        sync_to_patterns: syncToPatterns,
+      }),
+    }),
+  deleteSimBatch: (batchId: number) =>
+    request<{ deleted: number }>(`/simulator/batches/${batchId}`, { method: 'DELETE' }),
+  deleteSimPick: (pickId: number) =>
+    request<{ deleted: number }>(`/simulator/picks/${pickId}`, { method: 'DELETE' }),
+  runHistoricalValidation: () =>
+    request<HistoricalValidationResponse>('/simulator/historical-validation', { method: 'POST' }),
 };

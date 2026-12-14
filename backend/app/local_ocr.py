@@ -97,7 +97,8 @@ def _classify_zheng_fan(red_grid: List[List[int]], odds_y: float) -> Optional[st
     margin = abs(votes["正"] - votes["反"]) / total_v
     if margin < 0.14:
         return None
-    return "正" if votes["正"] > votes["反"] else "反"
+    # Map legacy handwritten strokes: 正 -> A, 反 -> B
+    return "A" if votes["正"] > votes["反"] else "B"
 
 
 def _clean_league_name(raw: str) -> str:
@@ -299,15 +300,16 @@ def _detect_row_markings(
         elif green_away >= 10 and red_away < 5:
             result = "AWAY_WIN"
 
-    # Detect 正 / 反 written in the middle column (x in [0.24, 0.54])
+    # Detect A / B (legacy handwritten 正 / 反) written in the middle column (x in [0.24, 0.54])
     zf: Optional[str] = None
     for t in row_texts:
         if 0.22 <= t["x"] <= 0.55:
-            if "正" in t["text"]:
-                zf = "正"
+            tx = t["text"].strip().upper()
+            if "正" in tx or tx == "A":
+                zf = "A"
                 break
-            if "反" in t["text"]:
-                zf = "反"
+            if "反" in tx or tx == "B":
+                zf = "B"
                 break
     if zf is None and result != "UNMARKED":
         zf = _classify_zheng_fan(red_grid, odds_y)
@@ -619,7 +621,7 @@ def parse_hkjc_from_ocr_payload(
         # reject garbled pure-Latin OCR artifacts (e.g. "sb", "FELBELE")
         if not (_has_cjk(league) and _has_cjk(home_team) and _has_cjk(away_team)):
             continue
-        if home_team in {"正", "反"} or away_team in {"正", "反"} or league in {"正", "反"}:
+        if home_team in {"正", "反", "A", "B"} or away_team in {"正", "反", "A", "B"} or league in {"正", "反", "A", "B"}:
             continue
 
         # HKJC Asian Handicap mathematical checksum (overround must be realistic 2%..16%)
@@ -631,8 +633,8 @@ def parse_hkjc_from_ocr_payload(
         zf: Optional[str] = None
         if expect_annotations:
             result, zf = _detect_row_markings(red_grid, green_grid, odds_y, row_texts)
-            # Do NOT count unrecognized / unmarked rows into database!
-            if result == "UNMARKED":
+            # Do NOT count unrecognized / unmarked OR draw/push (-) rows into database!
+            if result not in {"HOME_WIN", "AWAY_WIN"}:
                 continue
 
         records.append(

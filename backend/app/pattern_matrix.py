@@ -12,6 +12,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from scipy.stats import binomtest
 
+from .ab_engine import (
+    fit_ab_intelligence_context,
+    normalize_ab_code,
+    predict_fixture_with_ab_engine,
+)
 from .database import db_session, query_matches
 from .models.analytics import get_fitted_models
 from .models.dixon_coles import DixonColesModel, asian_handicap_outcome
@@ -114,13 +119,9 @@ def upsert_pattern_records(records: List[Dict[str, Any]]) -> Dict[str, int]:
                 home_odds = float(r["home_odds"])
                 away_odds = float(r["away_odds"])
                 result = str(r.get("result", "UNMARKED")).strip().upper()
-                if result not in {"HOME_WIN", "AWAY_WIN", "PUSH", "PENDING", "UNMARKED"}:
+                if result not in {"HOME_WIN", "AWAY_WIN", "PENDING", "UNMARKED"}:
                     result = "UNMARKED"
-                zf = r.get("zheng_fan")
-                if zf is not None:
-                    zf = str(zf).strip()
-                    if zf not in {"正", "反"}:
-                        zf = None
+                zf = normalize_ab_code(r.get("zheng_fan"))
                 kickoff = str(r.get("kickoff_time") or "").strip() or None
                 src_img = str(r.get("source_image") or "").strip() or None
 
@@ -130,7 +131,7 @@ def upsert_pattern_records(records: List[Dict[str, Any]]) -> Dict[str, int]:
                 if not match_date or len(league) < 2 or len(home_team) < 2 or len(away_team) < 2 or not home_line or not away_line:
                     skipped += 1
                     continue
-                if home_team in {"正", "反"} or away_team in {"正", "反"}:
+                if home_team in {"正", "反", "A", "B"} or away_team in {"正", "反", "A", "B"}:
                     skipped += 1
                     continue
                 inv_sum = (1.0 / home_odds) + (1.0 / away_odds)
@@ -197,14 +198,17 @@ def compute_pattern_matrix(
     side_filter: str = "ALL",  # ALL | HOME | AWAY
     min_count: int = 1,
 ) -> Dict[str, Any]:
-    sql = "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH')"
+    # Strictly decided matches only (exclude draw/push '-')
+    sql = "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN')"
     params: List[Any] = []
     if league_filter and league_filter != "ALL":
         sql += " AND league = ?"
         params.append(league_filter)
-    if zheng_fan_filter and zheng_fan_filter != "ALL":
-        sql += " AND zheng_fan = ?"
-        params.append(zheng_fan_filter)
+    norm_zf_filter = normalize_ab_code(zheng_fan_filter) if (zheng_fan_filter and zheng_fan_filter != "ALL") else None
+    if norm_zf_filter == "A":
+        sql += " AND zheng_fan IN ('A', '正')"
+    elif norm_zf_filter == "B":
+        sql += " AND zheng_fan IN ('B', '反')"
     sql += " ORDER BY match_date DESC, id DESC"
 
     with db_session() as conn:
@@ -218,20 +222,22 @@ def compute_pattern_matrix(
         all_leagues = [
             r["league"]
             for r in conn.execute(
-                "SELECT DISTINCT league FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH') ORDER BY league ASC"
+                "SELECT DISTINCT league FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY league ASC"
             ).fetchall()
         ]
         total_raw_matches = conn.execute(
-            "SELECT COUNT(*) FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH')"
+            "SELECT COUNT(*) FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN')"
         ).fetchone()[0]
         total_images = conn.execute(
-            "SELECT COUNT(DISTINCT source_image) FROM hkjc_pattern_records WHERE source_image IS NOT NULL AND result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH')"
+            "SELECT COUNT(DISTINCT source_image) FROM hkjc_pattern_records WHERE source_image IS NOT NULL AND result IN ('HOME_WIN', 'AWAY_WIN')"
         ).fetchone()[0]
 
-    # Expand every match into Home side + Away side entries
-    # Structure: by_line[line][odds_str] -> stats
+    for r in rows:
+        r["zheng_fan"] = normalize_ab_code(r.get("zheng_fan"))
+    for pr in pending_rows:
+        pr["zheng_fan"] = normalize_ab_code(pr.get("zheng_fan"))
+
     by_line: Dict[str, Dict[str, Dict[str, Any]]] = defaultdict(dict)
-    # Structure: by_league_side[league][side_key('HOME'|'AWAY')][line][odds_str] -> stats
     by_league_side: Dict[str, Dict[str, Dict[str, Dict[str, Dict[str, Any]]]]] = defaultdict(
         lambda: {"HOME": defaultdict(dict), "AWAY": defaultdict(dict)}
     )
@@ -251,9 +257,9 @@ def compute_pattern_matrix(
         zf = r.get("zheng_fan") or "未標"
 
         league_summary[lg]["matches"] += 1
-        if zf == "正":
+        if zf == "A":
             league_summary[lg]["zheng"] += 1
-        elif zf == "反":
+        elif zf == "B":
             league_summary[lg]["fan"] += 1
         if res == "HOME_WIN":
             league_summary[lg]["home_win"] += 1
@@ -261,17 +267,14 @@ def compute_pattern_matrix(
         elif res == "AWAY_WIN":
             league_summary[lg]["away_win"] += 1
             zf_summary[zf]["away_win"] += 1
-        elif res == "PUSH":
-            league_summary[lg]["push"] += 1
-            zf_summary[zf]["push"] += 1
         zf_summary[zf]["matches"] += 1
 
         sides_to_process: List[Tuple[str, str, float, str, str, str]] = []
         if side_filter in ("ALL", "HOME"):
-            h_out = "PASS" if res == "HOME_WIN" else ("PUSH" if res == "PUSH" else "FAIL")
+            h_out = "PASS" if res == "HOME_WIN" else "FAIL"
             sides_to_process.append(("主", r["home_line"], float(r["home_odds"]), h_out, r["home_team"], r["away_team"]))
         if side_filter in ("ALL", "AWAY"):
-            a_out = "PASS" if res == "AWAY_WIN" else ("PUSH" if res == "PUSH" else "FAIL")
+            a_out = "PASS" if res == "AWAY_WIN" else "FAIL"
             sides_to_process.append(("客", r["away_line"], float(r["away_odds"]), a_out, r["away_team"], r["home_team"]))
 
         for side_zh, line_str, odds_val, outcome, team_name, opp_name in sides_to_process:
@@ -311,31 +314,25 @@ def compute_pattern_matrix(
                 cell["pass_leagues"][lg] += 1
                 cell["pass_matches"].append(match_item)
                 line_totals[line_str]["pass"] += 1
-                if zf == "正":
+                if zf == "A":
                     cell["zheng_pass"] += 1
-                elif zf == "反":
+                elif zf == "B":
                     cell["fan_pass"] += 1
-            elif outcome == "FAIL":
+            else:
                 cell["fail_count"] += 1
                 cell["fail_leagues"][lg] += 1
                 cell["fail_matches"].append(match_item)
                 line_totals[line_str]["fail"] += 1
-                if zf == "正":
+                if zf == "A":
                     cell["zheng_fail"] += 1
-                elif zf == "反":
+                elif zf == "B":
                     cell["fan_fail"] += 1
-            else:
-                cell["push_count"] += 1
-                cell["push_leagues"][lg] += 1
-                cell["push_matches"].append(match_item)
-                line_totals[line_str]["push"] += 1
 
-            if zf == "正":
+            if zf == "A":
                 line_totals[line_str]["zheng"] += 1
-            elif zf == "反":
+            elif zf == "B":
                 line_totals[line_str]["fan"] += 1
 
-            # Also accumulate per-league -> home/away -> line -> exact odds breakdown
             side_key = "HOME" if side_zh == "主" else "AWAY"
             lg_bucket = by_league_side[lg][side_key][line_str]
             if odds_key not in lg_bucket:
@@ -357,20 +354,17 @@ def compute_pattern_matrix(
             if outcome == "PASS":
                 lcell["pass_count"] += 1
                 lcell["pass_matches"].append(match_item)
-                if zf == "正":
+                if zf == "A":
                     lcell["zheng_pass"] += 1
-                elif zf == "反":
+                elif zf == "B":
                     lcell["fan_pass"] += 1
-            elif outcome == "FAIL":
+            else:
                 lcell["fail_count"] += 1
                 lcell["fail_matches"].append(match_item)
-                if zf == "正":
+                if zf == "A":
                     lcell["zheng_fail"] += 1
-                elif zf == "反":
+                elif zf == "B":
                     lcell["fan_fail"] += 1
-            else:
-                lcell["push_count"] += 1
-                lcell["push_matches"].append(match_item)
 
     # Format grouped output sorted canonically by line, then by odds ascending
     sorted_lines = sorted(
@@ -553,44 +547,124 @@ def lookup_line_odds(
     line: str,
     odds: float,
     league: Optional[str] = None,
-    tolerance: float = 0.03,
+    side: str = "ALL",
+    code: Optional[str] = None,
+    opp_odds: Optional[float] = None,
 ) -> Dict[str, Any]:
+    """
+    Zero-tolerance (0.00 error) exact historical verification for opening handicap line @ exact odds.
+    Strictly excludes draw/push (-) and forbids fuzzy ±0.03 matching.
+    """
     norm_line = normalize_hkjc_line(line)
-    matrix = compute_pattern_matrix(
-        league_filter=league if league and league != "ALL" else None,
-        line_filter=norm_line,
-        min_count=1,
-    )
-    exact = None
-    nearby: List[Dict[str, Any]] = []
-    near_pass = near_fail = near_push = 0
-    near_net = 0.0
+    target_odds_str = f"{round(float(odds), 2):.2f}"
+    opp_odds_str = f"{round(float(opp_odds), 2):.2f}" if (opp_odds is not None and opp_odds > 1.0) else None
+    norm_code = normalize_ab_code(code) if (code and code != "ALL") else None
 
-    for grp in matrix["line_groups"]:
-        for e in grp["entries"]:
-            if abs(e["odds"] - odds) < 0.005:
-                exact = e
-            if abs(e["odds"] - odds) <= tolerance + 1e-6:
-                nearby.append(e)
-                near_pass += e["pass_count"]
-                near_fail += e["fail_count"]
-                near_push += e["push_count"]
-                near_net += e["pass_count"] * (e["odds"] - 1.0) - e["fail_count"]
+    sql = "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN')"
+    params: List[Any] = []
+    if league and league != "ALL":
+        sql += " AND league = ?"
+        params.append(league)
+    if norm_code == "A":
+        sql += " AND zheng_fan IN ('A', '正')"
+    elif norm_code == "B":
+        sql += " AND zheng_fan IN ('B', '反')"
+    sql += " ORDER BY match_date DESC, id DESC"
 
-    near_total = near_pass + near_fail + near_push
-    near_decided = near_pass + near_fail
+    with db_session() as conn:
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    pass_matches: List[Dict[str, Any]] = []
+    fail_matches: List[Dict[str, Any]] = []
+    pass_leagues: Dict[str, int] = defaultdict(int)
+    fail_leagues: Dict[str, int] = defaultdict(int)
+    a_pass = a_fail = b_pass = b_fail = 0
+
+    for r in rows:
+        res = r["result"]
+        ab = normalize_ab_code(r.get("zheng_fan"))
+        hl, ho_s = str(r["home_line"]), f"{round(float(r['home_odds']), 2):.2f}"
+        al, ao_s = str(r["away_line"]), f"{round(float(r['away_odds']), 2):.2f}"
+
+        candidates = []
+        if side in ("ALL", "HOME"):
+            candidates.append(("主", hl, ho_s, ao_s, res == "HOME_WIN", r["home_team"], r["away_team"]))
+        if side in ("ALL", "AWAY"):
+            candidates.append(("客", al, ao_s, ho_s, res == "AWAY_WIN", r["away_team"], r["home_team"]))
+
+        for s_zh, ln_s, od_s, other_od_s, won, tm, opp in candidates:
+            if ln_s != norm_line or od_s != target_odds_str:
+                continue
+            if opp_odds_str is not None and other_od_s != opp_odds_str:
+                continue
+            item = {
+                "date": r["match_date"],
+                "league": r["league"],
+                "side": s_zh,
+                "team": tm,
+                "opponent": opp,
+                "opp_odds": other_od_s,
+                "zheng_fan": ab,
+            }
+            if won:
+                pass_matches.append(item)
+                pass_leagues[r["league"]] += 1
+                if ab == "A":
+                    a_pass += 1
+                elif ab == "B":
+                    b_pass += 1
+            else:
+                fail_matches.append(item)
+                fail_leagues[r["league"]] += 1
+                if ab == "A":
+                    a_fail += 1
+                elif ab == "B":
+                    b_fail += 1
+
+    total = len(pass_matches) + len(fail_matches)
+    exact_obj = None
+    if total > 0:
+        exact_obj = {
+            "line": norm_line,
+            "odds": round(float(odds), 2),
+            "odds_str": target_odds_str,
+            "opp_odds_str": opp_odds_str,
+            "pass_count": len(pass_matches),
+            "fail_count": len(fail_matches),
+            "total_count": total,
+            "pass_rate_pct": round(len(pass_matches) / total * 100.0, 1),
+            "zheng_pass": a_pass,
+            "zheng_fail": a_fail,
+            "fan_pass": b_pass,
+            "fan_fail": b_fail,
+            "code_a_rate_pct": round(a_pass / (a_pass + a_fail) * 100.0, 1) if (a_pass + a_fail) > 0 else None,
+            "code_b_rate_pct": round(b_pass / (b_pass + b_fail) * 100.0, 1) if (b_pass + b_fail) > 0 else None,
+            "pass_leagues": sorted(
+                [{"league": k, "count": v} for k, v in pass_leagues.items()],
+                key=lambda x: x["count"],
+                reverse=True,
+            ),
+            "fail_leagues": sorted(
+                [{"league": k, "count": v} for k, v in fail_leagues.items()],
+                key=lambda x: x["count"],
+                reverse=True,
+            ),
+            "pass_matches": pass_matches,
+            "fail_matches": fail_matches,
+        }
+
     return {
-        "query": {"line": norm_line, "odds": round(odds, 2), "league": league or "ALL", "tolerance": tolerance},
-        "exact": exact,
-        "nearby_summary": {
-            "pass_count": near_pass,
-            "fail_count": near_fail,
-            "push_count": near_push,
-            "total_count": near_total,
-            "pass_rate_pct": round(near_pass / near_decided * 100.0, 1) if near_decided else 0.0,
-            "roi_pct": round(near_net / near_total * 100.0, 2) if near_total else 0.0,
+        "query": {
+            "line": norm_line,
+            "odds": round(float(odds), 2),
+            "odds_str": target_odds_str,
+            "opp_odds_str": opp_odds_str,
+            "league": league or "ALL",
+            "side": side,
+            "code": norm_code or "ALL",
+            "tolerance": 0.0,
         },
-        "nearby_entries": nearby,
+        "exact": exact_obj,
     }
 
 
@@ -602,18 +676,14 @@ def export_pattern_matrix_csv() -> str:
         [
             "讓球盤口",
             "精確賠率",
-            "剔(能過關)次數",
+            "剔(勝出)次數",
             "剔-聯賽及球隊明細",
-            "冇剔/劃走(不能過關)次數",
+            "冇剔(未過)次數",
             "冇剔-聯賽及球隊明細",
-            "紅橫線(走盤)次數",
-            "走盤-聯賽及球隊明細",
             "總出現次數",
-            "過關率%",
-            "實戰ROI%",
-            "p-value",
-            "正(過/輸)",
-            "反(過/輸)",
+            "勝率%",
+            "代碼A(勝/負)",
+            "代碼B(勝/負)",
         ]
     )
     for grp in data["line_groups"]:
@@ -624,9 +694,6 @@ def export_pattern_matrix_csv() -> str:
             f_lg = "；".join(
                 f"{m['league']} {m['side']}{m['team']}(vs{m['opponent']})" for m in e["fail_matches"]
             )
-            u_lg = "；".join(
-                f"{m['league']} {m['side']}{m['team']}(vs{m['opponent']})" for m in e["push_matches"]
-            )
             writer.writerow(
                 [
                     e["line"],
@@ -635,12 +702,8 @@ def export_pattern_matrix_csv() -> str:
                     p_lg,
                     e["fail_count"],
                     f_lg,
-                    e["push_count"],
-                    u_lg,
-                    e["total_count"],
+                    e["pass_count"] + e["fail_count"],
                     f"{e['pass_rate_pct']}%",
-                    f"{e['roi_pct']}%",
-                    e["p_value"] if e["p_value"] is not None else "",
                     f"{e['zheng_pass']}/{e['zheng_fail']}",
                     f"{e['fan_pass']}/{e['fan_fail']}",
                 ]
@@ -814,12 +877,10 @@ def settle_pattern_record(
     zheng_fan: Optional[str] = None,
 ) -> Dict[str, Any]:
     res = result.strip().upper()
-    if res not in {"HOME_WIN", "AWAY_WIN", "PUSH", "PENDING"}:
-        raise ValueError("Invalid result status")
-    clear_zf = zheng_fan is not None and zheng_fan.strip() in {"", "CLEAR", "NONE"}
-    zf = zheng_fan.strip() if zheng_fan else None
-    if zf not in {"正", "反"}:
-        zf = None
+    if res not in {"HOME_WIN", "AWAY_WIN", "PENDING"}:
+        raise ValueError("Invalid result status (only HOME_WIN / AWAY_WIN / PENDING)")
+    clear_zf = zheng_fan is not None and zheng_fan.strip().upper() in {"", "CLEAR", "NONE"}
+    zf = normalize_ab_code(zheng_fan) if not clear_zf else None
     with db_session() as conn:
         if clear_zf:
             cur = conn.execute(
@@ -834,7 +895,9 @@ def settle_pattern_record(
         if cur.rowcount == 0:
             raise ValueError("Record not found")
         row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
-    return dict(row)
+    d = dict(row)
+    d["zheng_fan"] = normalize_ab_code(d.get("zheng_fan"))
+    return d
 
 
 def hkjc_line_to_float(line_str: str) -> Optional[float]:
@@ -1162,15 +1225,22 @@ def analyze_upcoming_fixtures(
         settled_rows = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN', 'PUSH') ORDER BY match_date DESC"
+                "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
             ).fetchall()
         ]
+
+    ctx = fit_ab_intelligence_context(settled_rows)
 
     analyzed = []
     saved_pending = 0
     for fx in fixtures:
         try:
-            item = _analyze_one_fixture(fx, settled_rows)
+            fx_norm = {
+                **fx,
+                "home_line": normalize_hkjc_line(str(fx.get("home_line", ""))),
+                "away_line": normalize_hkjc_line(str(fx.get("away_line", ""))),
+            }
+            item = predict_fixture_with_ab_engine(fx_norm, ctx, include_league_model=True)
         except Exception:
             continue
 
@@ -1214,8 +1284,13 @@ def analyze_upcoming_fixtures(
         item["record_id"] = pending_id
         analyzed.append(item)
 
+    analyzed.sort(key=lambda x: x["win_prob_pct"], reverse=True)
+    for idx, it in enumerate(analyzed, start=1):
+        it["rank_in_batch"] = idx
+
     return {
         "db_settled_matches": len(settled_rows),
+        "markov_stay_rate_pct": ctx["markov_stay_rate_pct"],
         "fixtures_analyzed": len(analyzed),
         "saved_pending": saved_pending,
         "results": analyzed,

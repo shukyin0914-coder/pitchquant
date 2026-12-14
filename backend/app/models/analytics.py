@@ -577,11 +577,44 @@ def compute_league_trends(league_code: str) -> Dict[str, Any]:
         r["defense_index"] = st.get("defense_index", 100.0)
         r["recent_form"] = _team_split_stats(matches, r["team"], venue="ALL", last_n=6)["form"]
 
+    # AiScore-style latest-season league standings table (with Home/Away win% & AH cover%)
+    latest_ms = by_season[latest_season]
+    standings_raw = []
+    for tm in latest_teams:
+        ov = _team_split_stats(latest_ms, tm, venue="ALL")
+        hm = _team_split_stats(latest_ms, tm, venue="HOME")
+        aw = _team_split_stats(latest_ms, tm, venue="AWAY")
+        st_s = strengths.get(tm, {})
+        standings_raw.append(
+            {
+                "team": tm,
+                "played": ov["played"],
+                "wins": ov["wins"],
+                "losses": ov["losses"],
+                "gf": ov["gf"],
+                "ga": ov["ga"],
+                "gd": ov["gf"] - ov["ga"],
+                "pts": ov["wins"] * 3 + ov["draws"],
+                "home_win_pct": round(hm["wins"] / max(1, hm["played"]) * 100.0, 1) if hm["played"] else 0.0,
+                "away_win_pct": round(aw["wins"] / max(1, aw["played"]) * 100.0, 1) if aw["played"] else 0.0,
+                "ah_cover_pct": ov["ah_cover_pct"],
+                "attack_index": st_s.get("attack_index", 100.0),
+                "defense_index": st_s.get("defense_index", 100.0),
+                "elo": round(elo.get_rating(tm), 0),
+                "recent_form": ov["form"][-5:],
+            }
+        )
+    standings_raw.sort(key=lambda x: (x["pts"], x["gd"], x["gf"]), reverse=True)
+    for idx_s, row_s in enumerate(standings_raw, start=1):
+        row_s["pos"] = idx_s
+
     return {
         "league": LEAGUES.get(league_code, {"code": league_code}),
+        "latest_season_label": SEASON_LABELS.get(latest_season, latest_season),
         "total_matches": len(matches),
         "date_range": {"start": matches[0]["match_date"], "end": matches[-1]["match_date"]},
         "seasons": season_rows,
+        "standings": standings_raw,
         "elo_rankings": rankings,
     }
 
@@ -639,6 +672,43 @@ def compute_team_profile(league_code: str, team_name: str) -> Dict[str, Any]:
             }
         )
 
+    # Attach HKJC Screenshot Opening-Odds & A/B History for this team!
+    from ..team_zh import to_zh_team
+
+    zh_name = to_zh_team(team_name)
+    hkjc_history: List[Dict[str, Any]] = []
+    with db_session() as conn:
+        h_rows = conn.execute(
+            """
+            SELECT match_date, league, home_team, away_team, home_line, home_odds,
+                   away_line, away_odds, result, zheng_fan
+            FROM hkjc_pattern_records
+            WHERE result IN ('HOME_WIN', 'AWAY_WIN')
+              AND (home_team = ? OR away_team = ? OR home_team = ? OR away_team = ?)
+            ORDER BY match_date DESC, id DESC
+            LIMIT 25
+            """,
+            (zh_name, zh_name, team_name, team_name),
+        ).fetchall()
+    for hr in h_rows:
+        is_h = hr["home_team"] in (zh_name, team_name)
+        raw_c = str(hr["zheng_fan"] or "").strip().upper()
+        ab_c = "A" if raw_c in ("A", "正") else ("B" if raw_c in ("B", "反") else None)
+        hkjc_history.append(
+            {
+                "date": hr["match_date"],
+                "league": hr["league"],
+                "side": "主" if is_h else "客",
+                "opponent": hr["away_team"] if is_h else hr["home_team"],
+                "line": hr["home_line"] if is_h else hr["away_line"],
+                "odds": round(float(hr["home_odds"] if is_h else hr["away_odds"]), 2),
+                "opp_line": hr["away_line"] if is_h else hr["home_line"],
+                "opp_odds": round(float(hr["away_odds"] if is_h else hr["home_odds"]), 2),
+                "won": (hr["result"] == "HOME_WIN") if is_h else (hr["result"] == "AWAY_WIN"),
+                "code": ab_c,
+            }
+        )
+
     return {
         "league": LEAGUES.get(league_code, {"code": league_code}),
         "team": team_name,
@@ -651,6 +721,7 @@ def compute_team_profile(league_code: str, team_name: str) -> Dict[str, Any]:
         "season_breakdown": season_breakdown,
         "elo_history": elo_curve,
         "recent_matches": recent_log,
+        "hkjc_history": hkjc_history,
     }
 
 

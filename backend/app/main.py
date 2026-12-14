@@ -46,6 +46,14 @@ from .pattern_matrix import (
     settle_pattern_record,
     upsert_pattern_records,
 )
+from .simulator import (
+    create_simulation_batch,
+    delete_simulation_batch,
+    delete_simulation_pick,
+    get_simulator_overview,
+    run_db_correlation_validation,
+    verify_simulation_pick,
+)
 from .team_zh import EN_TO_ZH
 from .models.analytics import (
     _MODEL_CACHE,
@@ -279,6 +287,21 @@ class OcrPayloadRequest(BaseModel):
     red_grid: List[List[int]] = Field(default_factory=list)
     green_grid: List[List[int]] = Field(default_factory=list)
     save_as_pending: bool = True
+    title: Optional[str] = None
+    target_date: Optional[str] = None
+
+
+class SimCreateManualRequest(BaseModel):
+    title: Optional[str] = None
+    target_date: Optional[str] = None
+    notes: Optional[str] = None
+    fixtures: List[UpcomingFixtureItem]
+
+
+class SimVerifyPickRequest(BaseModel):
+    actual_result: str  # HOME_WIN | AWAY_WIN | PENDING
+    actual_code: Optional[str] = None  # A | B | None
+    sync_to_patterns: bool = True
 
 
 # -------------------- Auth & Health Routes --------------------
@@ -708,9 +731,18 @@ def patterns_lookup(
     line: str,
     odds: float,
     league: Optional[str] = None,
-    tolerance: float = 0.03,
+    side: str = "ALL",
+    code: Optional[str] = None,
+    opp_odds: Optional[float] = None,
 ) -> Dict[str, Any]:
-    return lookup_line_odds(line=line, odds=odds, league=league, tolerance=tolerance)
+    return lookup_line_odds(
+        line=line,
+        odds=odds,
+        league=league,
+        side=side,
+        code=code,
+        opp_odds=opp_odds,
+    )
 
 
 def _archive_screenshot(img_bytes: bytes, orig_filename: str) -> str:
@@ -917,6 +949,131 @@ def export_patterns_csv() -> Response:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=pitchquant_pattern_matrix.csv"},
     )
+
+
+# -------------------- Future-Day Odds Correlation Simulator --------------------
+
+
+@app.get("/api/simulator/overview")
+def simulator_overview() -> Dict[str, Any]:
+    return get_simulator_overview()
+
+
+@app.post("/api/simulator/create-manual")
+def simulator_create_manual(req: SimCreateManualRequest) -> Dict[str, Any]:
+    try:
+        return create_simulation_batch(
+            fixtures=[f.model_dump() for f in req.fixtures],
+            title=req.title,
+            target_date=req.target_date,
+            notes=req.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/simulator/create-from-ocr")
+def simulator_create_from_ocr(req: OcrPayloadRequest) -> Dict[str, Any]:
+    raw = {
+        "width": req.width,
+        "height": req.height,
+        "texts": [t.model_dump() for t in req.texts],
+        "red_grid": req.red_grid,
+        "green_grid": req.green_grid,
+    }
+    parsed = parse_hkjc_from_ocr_payload(
+        raw=raw,
+        filename=req.filename or "sim_upcoming.jpg",
+        expect_annotations=False,
+    )
+    if not parsed:
+        raise HTTPException(status_code=400, detail="未能喺截圖中識別到完整賽事（請確認截圖包含球隊及讓球賠率）")
+    try:
+        return create_simulation_batch(
+            fixtures=parsed,
+            title=req.title,
+            target_date=req.target_date,
+            source_image=req.filename,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/simulator/create-from-screenshot")
+async def simulator_create_from_screenshot(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(None),
+    target_date: Optional[str] = Form(None),
+    gemini_api_key: Optional[str] = Form(None),
+) -> Dict[str, Any]:
+    img_bytes = await file.read()
+    if not img_bytes:
+        raise HTTPException(status_code=400, detail="圖片檔案為空")
+    key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+    try:
+        if key:
+            parsed = await parse_upcoming_screenshot_with_gemini(
+                image_bytes=img_bytes,
+                mime_type=file.content_type or "image/jpeg",
+                filename=file.filename or "sim_upcoming.jpg",
+                api_key=key,
+            )
+        elif is_local_ocr_available():
+            parsed = parse_hkjc_screenshot_locally(
+                image_bytes=img_bytes,
+                filename=file.filename or "sim_upcoming.jpg",
+                expect_annotations=False,
+            )
+        else:
+            raise ValueError("請使用瀏覽器讀圖端點或提供 API Key")
+        if not parsed:
+            raise ValueError("未能喺截圖中識別到完整賽事")
+        return create_simulation_batch(
+            fixtures=parsed,
+            title=title,
+            target_date=target_date,
+            source_image=file.filename,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.patch("/api/simulator/picks/{pick_id}/verify")
+def simulator_verify_pick(pick_id: int, req: SimVerifyPickRequest) -> Dict[str, Any]:
+    try:
+        return verify_simulation_pick(
+            pick_id=pick_id,
+            actual_result=req.actual_result,
+            actual_code=req.actual_code,
+            sync_to_patterns=req.sync_to_patterns,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/simulator/batches/{batch_id}")
+def simulator_delete_batch(batch_id: int) -> Dict[str, int]:
+    try:
+        delete_simulation_batch(batch_id)
+        return {"deleted": batch_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/simulator/picks/{pick_id}")
+def simulator_delete_pick(pick_id: int) -> Dict[str, int]:
+    try:
+        delete_simulation_pick(pick_id)
+        return {"deleted": pick_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/simulator/historical-validation")
+def simulator_historical_validation() -> Dict[str, Any]:
+    return run_db_correlation_validation()
 
 
 # -------------------- Static Frontend SPA (Production / Cloud) --------------------

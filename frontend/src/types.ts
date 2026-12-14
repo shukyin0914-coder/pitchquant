@@ -265,8 +265,28 @@ export interface BacktestResponse {
   total_ledger_count: number;
 }
 
+export interface LeagueStandingRow {
+  pos: number;
+  team: string;
+  played: number;
+  wins: number;
+  losses: number;
+  gf: number;
+  ga: number;
+  gd: number;
+  pts: number;
+  home_win_pct: number;
+  away_win_pct: number;
+  ah_cover_pct: number | null;
+  attack_index: number;
+  defense_index: number;
+  elo: number;
+  recent_form: string;
+}
+
 export interface LeagueTrendsResponse {
   league: LeagueInfo;
+  latest_season_label?: string;
   total_matches: number;
   date_range?: { start: string; end: string };
   seasons: {
@@ -282,6 +302,7 @@ export interface LeagueTrendsResponse {
     fav_win_pct: number | null;
     avg_overround_pct: number | null;
   }[];
+  standings?: LeagueStandingRow[];
   elo_rankings: {
     rank: number;
     team: string;
@@ -324,6 +345,18 @@ export interface TeamProfileResponse {
     btts: boolean;
     ah_line: number | null;
     ah_result: string | null;
+  }[];
+  hkjc_history?: {
+    date: string;
+    league: string;
+    side: string;
+    opponent: string;
+    line: string;
+    odds: number;
+    opp_line: string;
+    opp_odds: number;
+    won: boolean;
+    code: string | null;
   }[];
 }
 
@@ -526,8 +559,39 @@ export interface PatternMatrixResponse {
   raw_records: PatternRawRecord[];
 }
 
+export interface TeamPrevOpeningMatch {
+  team: string;
+  prev_date: string;
+  prev_league: string;
+  prev_side: string;
+  prev_opponent: string;
+  prev_line: string;
+  prev_odds: number;
+  prev_opp_line: string;
+  prev_opp_odds: number;
+  prev_won: boolean;
+  prev_code: 'A' | 'B' | null;
+  line_shift: string;
+  odds_diff: number;
+  odds_diff_label: string;
+  recent_codes: ('A' | 'B')[];
+  total_prev_matches: number;
+  prev_win_rate_pct: number;
+  recent_history: {
+    date: string;
+    league: string;
+    side: string;
+    opponent: string;
+    team_line: string;
+    team_odds: number;
+    won: boolean;
+    code: 'A' | 'B' | null;
+  }[];
+}
+
 export interface UpcomingAnalysisMatch {
   record_id: number | null;
+  rank_in_batch?: number;
   match_date: string;
   kickoff_time: string | null;
   league: string;
@@ -539,24 +603,39 @@ export interface UpcomingAnalysisMatch {
   away_odds: number;
   home_prob_pct: number;
   away_prob_pct: number;
+  win_prob_pct: number;
   recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
   rec_label: string;
+  confidence_tier: string;
   sample_strength: string;
   reasons: string[];
-  zf_flip_alert?: boolean;
-  zf_analysis?: Record<
-    '正' | '反',
+  ab_prediction: {
+    predicted_code: 'A' | 'B';
+    prob_a_pct: number;
+    prob_b_pct: number;
+    confidence_pct: number;
+    confidence_tier: string;
+    signals: string[];
+    markov_stay_rate_pct: number;
+  };
+  ab_conditional: Record<
+    'A' | 'B',
     {
+      exact_pair_home: number;
+      exact_pair_away: number;
       exact_home_wins: number;
       exact_away_wins: number;
-      near_home_wins: number;
-      near_away_wins: number;
+      same_league_home: number;
+      same_league_away: number;
       home_prob_pct: number;
       away_prob_pct: number;
       recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
       rec_label: string;
     }
   >;
+  ab_flip_alert?: boolean;
+  home_prev_match?: TeamPrevOpeningMatch | null;
+  away_prev_match?: TeamPrevOpeningMatch | null;
   pair_matches: {
     date: string;
     league: string;
@@ -568,12 +647,11 @@ export interface UpcomingAnalysisMatch {
     away_odds: number;
     match_type: string;
     mapped_side_won: string;
-    zheng_fan: string | null;
+    code?: string | null;
   }[];
   model_ref: {
     home_prob_pct: number;
     away_prob_pct: number;
-    push_prob_pct: number;
     expected_goals: { home: number; away: number };
     home_elo: number;
     away_elo: number;
@@ -584,7 +662,6 @@ export interface UpcomingAnalysisMatch {
     total_matches: number;
     home_cover: number;
     away_cover: number;
-    push: number;
     home_cover_pct: number;
     away_cover_pct: number;
   } | null;
@@ -592,21 +669,133 @@ export interface UpcomingAnalysisMatch {
 
 export interface UpcomingAnalysisResponse {
   db_settled_matches: number;
+  markov_stay_rate_pct?: number;
   fixtures_analyzed: number;
   saved_pending: number;
   results: UpcomingAnalysisMatch[];
 }
 
 export interface PatternLookupResponse {
-  query: { line: string; odds: number; league: string; tolerance: number };
-  exact: PatternOddsEntry | null;
-  nearby_summary: {
+  query: {
+    line: string;
+    odds: number;
+    odds_str: string;
+    opp_odds_str: string | null;
+    league: string;
+    side: string;
+    code: string;
+    tolerance: number;
+  };
+  exact: {
+    line: string;
+    odds: number;
+    odds_str: string;
+    opp_odds_str: string | null;
     pass_count: number;
     fail_count: number;
-    push_count: number;
     total_count: number;
     pass_rate_pct: number;
-    roi_pct: number;
+    zheng_pass: number;
+    zheng_fail: number;
+    fan_pass: number;
+    fan_fail: number;
+    code_a_rate_pct: number | null;
+    code_b_rate_pct: number | null;
+    pass_leagues: { league: string; count: number }[];
+    fail_leagues: { league: string; count: number }[];
+    pass_matches: (PatternMatchRef & { opp_odds?: string })[];
+    fail_matches: (PatternMatchRef & { opp_odds?: string })[];
+  } | null;
+}
+
+export interface SimPick {
+  id: number;
+  batch_id: number;
+  match_date: string;
+  kickoff_time: string | null;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: number;
+  away_line: string;
+  away_odds: number;
+  predicted_code: 'A' | 'B';
+  prob_a_pct: number;
+  prob_b_pct: number;
+  predicted_side: 'HOME' | 'AWAY' | 'NEUTRAL';
+  predicted_win_prob: number;
+  confidence_tier: string;
+  prev_home_summary: string | null;
+  prev_away_summary: string | null;
+  evidence_summary: string | null;
+  actual_result: 'PENDING' | 'HOME_WIN' | 'AWAY_WIN';
+  actual_code: 'A' | 'B' | null;
+  is_winner_hit: number | null;
+  is_code_hit: number | null;
+  synced_to_patterns: number;
+}
+
+export interface SimBatch {
+  id: number;
+  created_at: string;
+  title: string;
+  target_date: string;
+  source_image: string | null;
+  notes: string | null;
+  total_picks: number;
+  pending_count: number;
+  verified_count: number;
+  win_hits: number;
+  win_hit_rate_pct: number | null;
+  code_verified: number;
+  code_hits: number;
+  code_hit_rate_pct: number | null;
+  picks: SimPick[];
+}
+
+export interface SimulatorOverviewResponse {
+  summary: {
+    total_batches: number;
+    total_picks: number;
+    pending_picks: number;
+    verified_picks: number;
+    win_hits: number;
+    win_hit_rate_pct: number | null;
+    code_verified: number;
+    code_hits: number;
+    code_accuracy_pct: number | null;
   };
-  nearby_entries: PatternOddsEntry[];
+  confidence_tiers: { tier: string; verified: number; hits: number; hit_rate_pct: number }[];
+  ab_performance: Record<'A' | 'B', { verified: number; hits: number; hit_rate_pct: number }>;
+  batches: SimBatch[];
+}
+
+export interface HistoricalValidationResponse {
+  error?: string;
+  total_db_matches: number;
+  warmup_matches: number;
+  total_evaluated: number;
+  overall_win_hit_rate_pct: number;
+  overall_win_hits: number;
+  high_conf_matches: number;
+  high_conf_hits: number;
+  high_conf_hit_rate_pct: number;
+  exact_pair_matches: number;
+  exact_pair_hits: number;
+  exact_pair_hit_rate_pct: number;
+  ab_evaluated: number;
+  ab_hits: number;
+  ab_accuracy_pct: number;
+  ab_high_conf_matches: number;
+  ab_high_conf_hits: number;
+  ab_high_conf_accuracy_pct: number;
+  pred_a_matches: number;
+  pred_a_hit_rate_pct: number;
+  pred_b_matches: number;
+  pred_b_hit_rate_pct: number;
+  markov_stay_rate_pct: number;
+  markov_aa_pct: number;
+  markov_bb_pct: number;
+  markov_samples: number;
 }

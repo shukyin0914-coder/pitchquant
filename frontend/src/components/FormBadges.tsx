@@ -16,7 +16,7 @@ export const FormStrip: React.FC<{ form: string; max?: number }> = ({ form, max 
         return (
           <span
             key={idx}
-            className={`w-5 h-5 inline-flex items-center justify-center rounded text-[11px] font-bold border ${cls}`}
+            className={`w-4 h-4 sm:w-5 sm:h-5 inline-flex items-center justify-center rounded-full text-[10px] font-black border ${cls}`}
           >
             {c}
           </span>
@@ -98,10 +98,10 @@ export const KpiCard: React.FC<{
       : 'text-slate-100';
 
   return (
-    <div className="bg-[#0f172a] border border-slate-800/90 rounded-xl p-4 flex flex-col justify-between">
-      <div className="text-xs text-slate-400 font-medium">{label}</div>
-      <div className={`text-2xl font-bold mt-1.5 num tracking-tight ${toneCls}`}>{value}</div>
-      {sub && <div className="text-[11px] text-slate-500 mt-1 truncate">{sub}</div>}
+    <div className="bg-[#121826] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between shadow-sm">
+      <div className="text-[11px] text-slate-400 font-semibold">{label}</div>
+      <div className={`text-xl sm:text-2xl font-black mt-1 num tracking-tight ${toneCls}`}>{value}</div>
+      {sub && <div className="text-[10px] sm:text-[11px] text-slate-500 mt-1 truncate">{sub}</div>}
     </div>
   );
 };

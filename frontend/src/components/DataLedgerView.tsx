@@ -19,10 +19,12 @@ interface Props {
 }
 
 export const DataLedgerView: React.FC<Props> = ({ meta, overview, onRefreshOverview }) => {
-  const [syncLeagues, setSyncLeagues] = useState<string[]>(['E0', 'SP1', 'I1', 'D1', 'F1']);
+  const [syncLeagues, setSyncLeagues] = useState<string[]>([
+    'E0', 'SP1', 'I1', 'D1', 'F1',
+    'E1', 'N1', 'P1', 'B1', 'SC0', 'T1',
+    'JPN', 'USA', 'BRA', 'ARG', 'MEX',
+  ]);
   const [syncSeasons, setSyncSeasons] = useState<string[]>([
-    '1920',
-    '2021',
     '2122',
     '2223',
     '2324',
@@ -134,8 +136,39 @@ export const DataLedgerView: React.FC<Props> = ({ meta, overview, onRefreshOverv
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="bg-[#0b1120] border border-slate-800 rounded-xl p-3.5">
-            <div className="text-xs font-semibold text-slate-300 mb-2">選擇聯賽</div>
+          <div className="bg-[#0b1120] border border-slate-800 rounded-xl p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-300">
+                選擇聯賽（共 {meta?.leagues.length ?? 30} 個全球聯賽 · 已選 {syncLeagues.length}）
+              </span>
+              <div className="flex flex-wrap gap-1 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setSyncLeagues((meta?.leagues || []).map((l) => l.code))}
+                  className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 cursor-pointer"
+                >
+                  全選 30 聯賽
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyncLeagues(['E0', 'SP1', 'I1', 'D1', 'F1'])}
+                  className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 cursor-pointer"
+                >
+                  五大聯賽
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSyncLeagues(
+                      (meta?.leagues || []).filter((l) => l.tier === 'world').map((l) => l.code)
+                    )
+                  }
+                  className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 cursor-pointer"
+                >
+                  日美南美全球
+                </button>
+              </div>
+            </div>
             <div className="flex flex-wrap gap-1.5">
               {(meta?.leagues || []).map((lg) => (
                 <button

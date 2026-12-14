@@ -304,6 +304,47 @@ CREATE TABLE IF NOT EXISTS hkjc_pattern_records (
 
 CREATE INDEX IF NOT EXISTS idx_pattern_league ON hkjc_pattern_records(league);
 CREATE INDEX IF NOT EXISTS idx_pattern_lines ON hkjc_pattern_records(home_line, away_line);
+
+CREATE TABLE IF NOT EXISTS simulation_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT DEFAULT (datetime('now')),
+    title TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    source_image TEXT,
+    notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS simulation_picks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id INTEGER NOT NULL,
+    created_at TEXT DEFAULT (datetime('now')),
+    match_date TEXT NOT NULL,
+    kickoff_time TEXT,
+    league TEXT NOT NULL,
+    home_team TEXT NOT NULL,
+    away_team TEXT NOT NULL,
+    home_line TEXT NOT NULL,
+    home_odds REAL NOT NULL,
+    away_line TEXT NOT NULL,
+    away_odds REAL NOT NULL,
+    predicted_code TEXT NOT NULL,
+    prob_a_pct REAL NOT NULL,
+    prob_b_pct REAL NOT NULL,
+    predicted_side TEXT NOT NULL,
+    predicted_win_prob REAL NOT NULL,
+    confidence_tier TEXT NOT NULL,
+    prev_home_summary TEXT,
+    prev_away_summary TEXT,
+    evidence_summary TEXT,
+    actual_result TEXT NOT NULL DEFAULT 'PENDING',
+    actual_code TEXT,
+    is_winner_hit INTEGER,
+    is_code_hit INTEGER,
+    synced_to_patterns INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY(batch_id) REFERENCES simulation_batches(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sim_picks_batch ON simulation_picks(batch_id);
 """
 
 
@@ -321,6 +362,9 @@ def init_db() -> None:
             conn.executescript(_postgres_schema())
         else:
             conn.executescript(_SQLITE_SCHEMA)
+        # Idempotent migration: convert legacy 正/反 labels to A/B codes
+        conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
+        conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
 
 
 def query_matches(
