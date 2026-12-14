@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -78,6 +79,16 @@ ODDS_BAND_ORDER = [
     "中高水 (1.91-1.99)",
     "高水 (2.00+)",
 ]
+
+
+def _parse_date_ord(date_str: str) -> Optional[int]:
+    s = str(date_str or "").strip()[:10]
+    if len(s) < 10:
+        return None
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").toordinal()
+    except ValueError:
+        return None
 
 
 def _sigmoid(z: float) -> float:
@@ -180,6 +191,8 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
 
     X_rows: List[List[float]] = []
     y_rows: List[float] = []
+    labeled_timeline: List[Tuple[int, str, str, str, str, str]] = []
+    max_date_ord = 0
 
     for r in ordered:
         lg = str(r.get("league", "")).strip()
@@ -199,6 +212,11 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
         a_prev = team_history[at]
 
         if code in ("A", "B"):
+            d_ord = _parse_date_ord(str(r.get("match_date", "")))
+            if d_ord is not None:
+                if d_ord > max_date_ord:
+                    max_date_ord = d_ord
+                labeled_timeline.append((d_ord, lg, lg_cat, ht, at, code))
             prev_h_codes = [m["code"] for m in h_prev if m["code"] in ("A", "B")]
             prev_a_codes = [m["code"] for m in a_prev if m["code"] in ("A", "B")]
             prev_h_last = prev_h_codes[-1] if prev_h_codes else None
@@ -405,6 +423,8 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
         "logreg_weights": logreg_weights,
         "logreg_mean": logreg_mean,
         "logreg_std": logreg_std,
+        "labeled_timeline": labeled_timeline,
+        "max_date_ord": max_date_ord,
     }
 
 
@@ -421,7 +441,7 @@ def _get_team_prior_snapshot(
         return None
     prior = [m for m in hist if not curr_date or m["date"] < curr_date]
     if not prior:
-        prior = hist
+        return None
     latest = prior[-1]
     recent_5 = list(reversed(prior[-5:]))
     recent_codes = [m["code"] for m in recent_5 if m["code"] in ("A", "B")]
@@ -523,97 +543,156 @@ def predict_fixture_with_ab_engine(
     h_ex_lg = ctx["side_exact_league"].get((league, home_line, ho_s), zero_side)
     a_ex_lg = ctx["side_exact_league"].get((league, away_line, ao_s), zero_side)
 
-    # ==================== PART A: HIERARCHICAL A vs B PREDICTION (LEAGUE + TEAM + ODDS) ====================
+    # ==================== PART A: 30-DAY TIME-DECAYED A/B REGIME + SPARSE-SAMPLE CALIBRATION ====================
     p_a_global = ctx["p_a_global"]
-    base_logit = _logit(p_a_global)
-    log_odds_a = base_logit
     ab_signals: List[str] = []
 
-    # Dimension 1: League & League Category A/B Regime (HUGE real signal: e.g. 日職 93% B, 英超 81% A!)
     lg_ab = ctx["league_ab"].get(league, {"A": 0, "B": 0, "A_h": 0, "A_a": 0, "B_h": 0, "B_a": 0})
     lg_ab_n = lg_ab["A"] + lg_ab["B"]
     cat_ab = ctx["league_cat_ab"].get(league_cat, {"A": 0, "B": 0, "A_h": 0, "A_a": 0, "B_h": 0, "B_a": 0})
     cat_ab_n = cat_ab["A"] + cat_ab["B"]
 
-    # Empirical Bayes league prior shrunk toward its league category
-    p_cat_a = (cat_ab["A"] + 6.0 * p_a_global) / (cat_ab_n + 6.0)
-    p_lg_a = (lg_ab["A"] + 4.0 * p_cat_a) / (lg_ab_n + 4.0)
-    if lg_ab_n >= 4:
-        w_lg = min(1.55, 0.30 + 0.05 * lg_ab_n)
-        log_odds_a += w_lg * (_logit(p_lg_a) - base_logit)
-        dom_lg = "A" if lg_ab["A"] >= lg_ab["B"] else "B"
-        dom_pct = round(max(lg_ab["A"], lg_ab["B"]) / lg_ab_n * 100.0)
-        ab_signals.append(f"聯賽傾向（{league}）：A {lg_ab['A']} 場 vs B {lg_ab['B']} 場（{dom_pct}% 偏向 {dom_lg}）")
-    elif cat_ab_n >= 8:
-        log_odds_a += 0.55 * (_logit(p_cat_a) - base_logit)
+    # Step 1a: Strictly prior-day exponential time decay (half-life ~30 days for market/league, ~55 days for teams)
+    target_ord = _parse_date_ord(match_date)
+    if target_ord is None:
+        target_ord = (ctx.get("max_date_ord") or 0) + 1
 
-    # Dimension 2: Per-Team Full Historical A/B Affinity + Last-Match Markov Persistence
+    ga = gb = ca = cb = la = lb = 0.0
+    ta_h = tb_h = ta_a = tb_a = 0.0
+    lg_recent_cnt = 0
+    for d_ord, r_lg, r_cat, r_ht, r_at, r_code in ctx.get("labeled_timeline", []):
+        if d_ord >= target_ord:
+            continue
+        age_d = max(1, target_ord - d_ord)
+        w30 = math.exp(-age_d / 30.0)
+        if r_code == "A":
+            ga += w30
+        else:
+            gb += w30
+        if r_cat == league_cat:
+            if r_code == "A":
+                ca += w30
+            else:
+                cb += w30
+        if r_lg == league:
+            if age_d <= 60:
+                lg_recent_cnt += 1
+            if r_code == "A":
+                la += w30
+            else:
+                lb += w30
+        if r_ht == home_team or r_at == home_team:
+            w_tm = math.exp(-age_d / 55.0)
+            if r_code == "A":
+                ta_h += w_tm
+            else:
+                tb_h += w_tm
+        if r_ht == away_team or r_at == away_team:
+            w_tm = math.exp(-age_d / 55.0)
+            if r_code == "A":
+                ta_a += w_tm
+            else:
+                tb_a += w_tm
+
+    # Hierarchical Empirical Bayes over 30-day decayed regime
+    p_g_rec = (ga + 2.0 * p_a_global) / (ga + gb + 2.0)
+    p_c_rec = (ca + 3.0 * p_g_rec) / (ca + cb + 3.0)
+    p_l_rec = (la + 2.5 * p_c_rec) / (la + lb + 2.5)
+    p_th_rec = (ta_h + 2.0 * p_l_rec) / (ta_h + tb_h + 2.0)
+    p_ta_rec = (ta_a + 2.0 * p_l_rec) / (ta_a + tb_a + 2.0)
+
+    # Core recency-decayed probability (market wave 25% + league recent 45% + home/away teams recent 30%)
+    prob_a_recency = 0.25 * p_g_rec + 0.45 * p_l_rec + 0.15 * p_th_rec + 0.15 * p_ta_rec
+
+    # Recency-weighted Markov nudge ONLY if previous match was within recent ~90 days (never 10 months ago!)
     p_stay_a = ctx["p_stay_a"]
     p_stay_b = ctx["p_stay_b"]
-    for label_side, tm_name, prev_obj in (("主隊", home_team, home_prev), ("客隊", away_team, away_prev)):
-        tab = ctx["team_ab_stats"].get(tm_name, {"A": 0, "B": 0, "A_w": 0, "A_l": 0, "B_w": 0, "B_l": 0})
-        t_n = tab["A"] + tab["B"]
-        if t_n >= 2:
-            # Team's full historical A/B affinity shrunk toward its league prior
-            p_tm_a = (tab["A"] + 2.5 * p_lg_a) / (t_n + 2.5)
-            w_tm = min(1.25, 0.25 * t_n)
-            log_odds_a += w_tm * (_logit(p_tm_a) - _logit(p_lg_a))
-            dom_t = "A" if tab["A"] >= tab["B"] else "B"
-            ab_signals.append(
-                f"{label_side}「{tm_name}」隊伍檔案：歷史 A {tab['A']} 場 vs B {tab['B']} 場（偏向 {dom_t}，A勝{tab['A_w']}/{tab['A']}·B勝{tab['B_w']}/{tab['B']}）"
-            )
+    markov_delta = 0.0
+    for prev_obj in (home_prev, away_prev):
         if prev_obj and prev_obj["prev_code"] in ("A", "B"):
-            pc = prev_obj["prev_code"]
-            m_logit = (_logit(p_stay_a) - base_logit) if pc == "A" else (_logit(1.0 - p_stay_b) - base_logit)
-            log_odds_a += 0.70 * m_logit
+            p_ord = _parse_date_ord(prev_obj["prev_date"])
+            age_prev = max(1, target_ord - p_ord) if p_ord is not None else 90
+            if age_prev <= 90:
+                rec_w = math.exp(-age_prev / 45.0)
+                if prev_obj["prev_code"] == "A":
+                    markov_delta += 0.055 * rec_w * (p_stay_a - 0.5) / 0.10
+                else:
+                    markov_delta -= 0.055 * rec_w * (p_stay_b - 0.5) / 0.10
+    prob_a_recency = min(0.92, max(0.08, prob_a_recency + markov_delta))
 
-    # Dimension 3: Exact 4-Tuple & Single-Side Opening Odds A/B Signature
+    # Mild static long-term anchor (15%) ONLY when league has solid history
+    p_cat_static = (cat_ab["A"] + 6.0 * p_a_global) / (cat_ab_n + 6.0)
+    p_lg_static = (lg_ab["A"] + 4.0 * p_cat_static) / (lg_ab_n + 4.0)
     pair_ab_n = pair_code_a + pair_code_b
-    if pair_ab_n > 0:
-        p_pair_a = (pair_code_a + 2.0 * p_lg_a) / (pair_ab_n + 2.0)
-        w_pair = min(1.35, 0.35 * pair_ab_n)
-        log_odds_a += w_pair * (_logit(p_pair_a) - base_logit)
-        dom = "A" if pair_code_a >= pair_code_b else "B"
-        ab_signals.append(f"精確雙邊原始盤指紋：歷史 A {pair_code_a} 次 vs B {pair_code_b} 次（偏向 {dom}）")
-
-    lg_side_a = h_ex_lg["code_a"] + a_ex_lg["code_a"]
-    lg_side_b = h_ex_lg["code_b"] + a_ex_lg["code_b"]
-    if lg_side_a + lg_side_b > 0:
-        p_ls = (lg_side_a + 2.0 * p_lg_a) / (lg_side_a + lg_side_b + 2.0)
-        log_odds_a += 0.65 * (_logit(p_ls) - base_logit)
-
-    # Blend Hierarchical Bayes (68%) + L2-Logistic Regression (32%)
-    prob_a_bayes = _sigmoid(log_odds_a)
-    if ctx["logreg_weights"] is not None:
-        lf = hkjc_line_to_float(home_line) or 0.0
-        overround = (1.0 / max(home_odds, 1.01)) + (1.0 / max(away_odds, 1.01)) - 1.0
-        ph_c = home_prev["prev_code"] if home_prev else None
-        pa_c = away_prev["prev_code"] if away_prev else None
-        ph_val = 1.0 if ph_c == "A" else (-1.0 if ph_c == "B" else 0.0)
-        pa_val = 1.0 if pa_c == "A" else (-1.0 if pa_c == "B" else 0.0)
-        ht_st = ctx["team_ab_stats"].get(home_team, {"A": 0, "B": 0})
-        at_st = ctx["team_ab_stats"].get(away_team, {"A": 0, "B": 0})
-        h_ta = ((ht_st["A"] + 1.5) / (ht_st["A"] + ht_st["B"] + 3.0)) - 0.5
-        a_ta = ((at_st["A"] + 1.5) / (at_st["A"] + at_st["B"] + 3.0)) - 0.5
-        lg_pr = ((lg_ab["A"] + 2.0) / (lg_ab_n + 4.0)) - 0.5
-        cat_pr = ((cat_ab["A"] + 3.0) / (cat_ab_n + 6.0)) - 0.5
-        feat = np.array([lf, home_odds, away_odds, home_odds - away_odds, overround, ph_val, pa_val, h_ta, a_ta, lg_pr, cat_pr], dtype=np.float64)
-        fs = np.clip((feat - ctx["logreg_mean"]) / ctx["logreg_std"], -5.0, 5.0)
-        z_lr = float(ctx["logreg_weights"][0] + np.dot(ctx["logreg_weights"][1:], fs))
-        prob_a_lr = _sigmoid(z_lr)
-        prob_a = 0.68 * prob_a_bayes + 0.32 * prob_a_lr
+    if pair_ab_n >= 4:
+        p_pair_a = (pair_code_a + 2.5 * p_lg_static) / (pair_ab_n + 2.5)
+        prob_a_static = 0.70 * p_lg_static + 0.30 * p_pair_a
     else:
-        prob_a = prob_a_bayes
+        prob_a_static = p_lg_static
 
-    prob_a = min(0.95, max(0.05, prob_a))
+    prob_a_raw = 0.85 * prob_a_recency + 0.15 * prob_a_static
+
+    # Step 1b: Sparse-Sample Confidence Guard (prevent 1 old match -> fake 71%+ "強" confidence!)
+    local_recent_ev = (la + lb) + 1.5 * (ta_h + tb_h + ta_a + tb_a)
+    market_ev = ga + gb
+    # When direct league/team recent evidence is sparse (< 2.5 effective matches), damp deviation from 50%
+    if local_recent_ev < 0.8:
+        conf_scale = 0.48 if market_ev >= 6.0 else 0.32
+    elif local_recent_ev < 2.5:
+        conf_scale = 0.52 + 0.48 * ((local_recent_ev - 0.8) / 1.7)
+    else:
+        conf_scale = 1.0
+    prob_a = 0.5 + (prob_a_raw - 0.5) * conf_scale
+    prob_a = min(0.92, max(0.08, prob_a))
+
     prob_a_pct = round(prob_a * 100.0, 1)
     prob_b_pct = round(100.0 - prob_a_pct, 1)
     pred_code = "A" if prob_a_pct >= 50.0 else "B"
     code_conf = max(prob_a_pct, prob_b_pct)
-    code_tier = "極強" if code_conf >= 75.0 else ("強" if code_conf >= 65.0 else ("中" if code_conf >= 56.0 else "偏弱"))
 
+    # Calibrated confidence tier strictly requiring real recent local evidence
+    if local_recent_ev < 0.8:
+        code_tier = "樣本偏少"
+    elif code_conf >= 75.0 and local_recent_ev >= 3.0:
+        code_tier = "極強"
+    elif code_conf >= 64.0 and local_recent_ev >= 1.5:
+        code_tier = "強"
+    elif code_conf >= 56.0:
+        code_tier = "中"
+    else:
+        code_tier = "偏弱"
+
+    # Build transparent Cantonese A/B signals
+    if market_ev >= 4.0:
+        m_dom = "A" if p_g_rec >= 0.5 else "B"
+        m_pct = round(max(p_g_rec, 1.0 - p_g_rec) * 100.0)
+        ab_signals.append(f"近 30 日大市週期：整體 {m_pct}% 偏向 {m_dom} 潮")
+    if (la + lb) >= 1.0:
+        l_dom = "A" if p_l_rec >= 0.5 else "B"
+        l_pct = round(max(p_l_rec, 1.0 - p_l_rec) * 100.0)
+        ab_signals.append(
+            f"聯賽近況（{league}）：近 60 日 {lg_recent_cnt} 場 · 衰減後 {l_pct}% 偏向 {l_dom}（歷史總計 A {lg_ab['A']} vs B {lg_ab['B']}）"
+        )
+    elif lg_ab_n >= 4:
+        dom_lg = "A" if lg_ab["A"] >= lg_ab["B"] else "B"
+        dom_pct = round(max(lg_ab["A"], lg_ab["B"]) / lg_ab_n * 100.0)
+        ab_signals.append(f"聯賽歷史傾向（{league}）：A {lg_ab['A']} 場 vs B {lg_ab['B']} 場（{dom_pct}% 偏向 {dom_lg}）")
+
+    for label_side, tm_name, t_a_w, t_b_w in (("主隊", home_team, ta_h, tb_h), ("客隊", away_team, ta_a, tb_a)):
+        tab = ctx["team_ab_stats"].get(tm_name, {"A": 0, "B": 0, "A_w": 0, "A_l": 0, "B_w": 0, "B_l": 0})
+        t_n = tab["A"] + tab["B"]
+        if t_n >= 2 or (t_a_w + t_b_w) >= 0.6:
+            dom_t = "A" if (t_a_w >= t_b_w if (t_a_w + t_b_w) >= 0.4 else tab["A"] >= tab["B"]) else "B"
+            ab_signals.append(
+                f"{label_side}「{tm_name}」隊伍檔案：歷史 A {tab['A']} 場 vs B {tab['B']} 場（近期偏 {dom_t}，A勝{tab['A_w']}/{tab['A']}·B勝{tab['B_w']}/{tab['B']}）"
+            )
+    if pair_ab_n >= 2:
+        dom = "A" if pair_code_a >= pair_code_b else "B"
+        ab_signals.append(f"精確雙邊原始盤指紋：歷史 A {pair_code_a} 次 vs B {pair_code_b} 次（偏向 {dom}）")
+    if local_recent_ev < 0.8:
+        ab_signals.append("⚠️ 此聯賽與雙方球隊近 60 日樣本偏少，A/B 判定信心已自動收緊防誤判")
     if not ab_signals:
-        ab_signals.append(f"根據聯賽種類（{league_cat}）與原始盤賠率結構推估（{pred_code} {code_conf}%）")
+        ab_signals.append(f"根據 {league_cat} 近 30 日週期推估（{pred_code} {code_conf}%）")
 
     # ==================== PART B: HIERARCHICAL WINNER PREDICTION (LEAGUE x ODDS x TEAM x A/B) ====================
     inv_h = 1.0 / max(home_odds, 1.01)
@@ -780,7 +859,15 @@ def predict_fixture_with_ab_engine(
         recommendation = "NEUTRAL"
         rec_label = "五五波（訊號接近）"
 
-    conf_tier = "高" if (win_prob_pct >= 60.0 and (exact_uncond_tot >= 4 or lg_ab_n >= 8)) else ("中" if win_prob_pct >= 55.0 else "低")
+    conf_tier = (
+        "低"
+        if local_recent_ev < 0.8
+        else (
+            "高"
+            if (win_prob_pct >= 60.0 and (exact_uncond_tot >= 4 or lg_ab_n >= 8))
+            else ("中" if win_prob_pct >= 55.0 else "低")
+        )
+    )
 
     ab_flip_alert = (
         ab_conditional["A"]["recommendation"] in ("HOME", "AWAY")
