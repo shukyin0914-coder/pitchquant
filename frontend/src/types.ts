@@ -545,6 +545,7 @@ export interface PatternMatrixResponse {
     total_matches: number;
     filtered_matches: number;
     pending_count: number;
+    unlabeled_count?: number;
     total_images: number;
     leagues_count: number;
     unique_line_odds: number;
@@ -556,6 +557,7 @@ export interface PatternMatrixResponse {
   league_breakdowns: LeagueBreakdown[];
   line_groups: PatternLineGroup[];
   pending_records: PatternRawRecord[];
+  unlabeled_records?: PatternRawRecord[];
   raw_records: PatternRawRecord[];
 }
 

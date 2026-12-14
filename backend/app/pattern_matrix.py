@@ -526,11 +526,14 @@ def compute_pattern_matrix(
                 }
             )
 
+    unlabeled_rows = [r for r in rows if r.get("zheng_fan") not in ("A", "B")]
+
     return {
         "summary": {
             "total_matches": total_raw_matches,
             "filtered_matches": len(rows),
             "pending_count": len(pending_rows),
+            "unlabeled_count": len(unlabeled_rows),
             "total_images": total_images,
             "leagues_count": len(all_leagues),
             "unique_line_odds": flat_combinations,
@@ -542,6 +545,7 @@ def compute_pattern_matrix(
         "league_breakdowns": league_breakdowns,
         "line_groups": line_groups,
         "pending_records": pending_rows,
+        "unlabeled_records": unlabeled_rows[:500],
         "raw_records": rows[:300],
     }
 

@@ -100,6 +100,7 @@ export const PatternMatrixView: React.FC = () => {
 
   // Mode 4: Batch Upload Annotated Screenshots
   const [uploading, setUploading] = useState(false);
+  const [showAllUploaded, setShowAllUploaded] = useState(false);
   const [cleaningZh, setCleaningZh] = useState(false);
   const [cleanZhMsg, setCleanZhMsg] = useState<string | null>(null);
   const [progress, setProgress] = useState<{
@@ -281,11 +282,17 @@ export const PatternMatrixView: React.FC = () => {
       if (!prev) return prev;
       const nextPending = prev.pending_records.filter((r) => r.id !== id);
       const nextRaw = prev.raw_records.filter((r) => r.id !== id);
+      const nextUnlabeled = (prev.unlabeled_records || []).filter((r) => r.id !== id);
       return {
         ...prev,
         pending_records: nextPending,
+        unlabeled_records: nextUnlabeled,
         raw_records: nextRaw,
-        summary: { ...prev.summary, pending_count: nextPending.length },
+        summary: {
+          ...prev.summary,
+          pending_count: nextPending.length,
+          unlabeled_count: nextUnlabeled.length,
+        },
       };
     });
     try {
@@ -313,13 +320,37 @@ export const PatternMatrixView: React.FC = () => {
     }
   };
 
+  const handleQuickAssignCode = async (id: number, currentResult: string, code: 'A' | 'B') => {
+    // Optimistically remove from unlabeled list instantly (0ms) once A or B is chosen!
+    setData((prev) => {
+      if (!prev) return prev;
+      const nextUnlabeled = (prev.unlabeled_records || []).filter((r) => r.id !== id);
+      return {
+        ...prev,
+        unlabeled_records: nextUnlabeled,
+        raw_records: prev.raw_records.map((r) => (r.id === id ? { ...r, zheng_fan: code } : r)),
+        summary: { ...prev.summary, unlabeled_count: nextUnlabeled.length },
+      };
+    });
+    try {
+      await api.settlePatternRecord(id, currentResult, code);
+    } finally {
+      loadMatrix();
+    }
+  };
+
   const handleToggleRawCode = async (id: number, currentResult: string, currentCode: string | null) => {
     const nextCode = currentCode === 'A' ? 'B' : currentCode === 'B' ? 'CLEAR' : 'A';
     const nextDisplay = nextCode === 'CLEAR' ? null : nextCode;
     setData((prev) => {
       if (!prev) return prev;
+      const nextUnlabeled =
+        nextDisplay === null
+          ? prev.unlabeled_records
+          : (prev.unlabeled_records || []).filter((r) => r.id !== id);
       return {
         ...prev,
+        unlabeled_records: nextUnlabeled,
         raw_records: prev.raw_records.map((r) =>
           r.id === id ? { ...r, zheng_fan: nextDisplay } : r
         ),
@@ -1658,12 +1689,27 @@ export const PatternMatrixView: React.FC = () => {
             )}
           </div>
 
-          {/* Raw Settled Records + Export */}
+          {/* Unlabeled A/B Queue (Default hides already-labeled A/B rows!) + Export */}
           <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-black text-slate-100">
-                已入庫場次明細 ({data?.raw_records.length ?? 0})
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-black text-slate-100">
+                  {showAllUploaded
+                    ? `全部已入庫場次明細 (${data?.raw_records.length ?? 0})`
+                    : `待補標 A / B 場次 (${data?.summary.unlabeled_count ?? (data?.unlabeled_records || []).length})`}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowAllUploaded((v) => !v)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer touch-manipulation transition ${
+                    !showAllUploaded
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  {showAllUploaded ? '只睇未選 A/B' : '顯示埋已標 A/B'}
+                </button>
+              </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1688,63 +1734,97 @@ export const PatternMatrixView: React.FC = () => {
               </div>
             )}
 
-            <div className="space-y-2 max-h-[420px] overflow-y-auto">
-              {(data?.raw_records || []).map((r) => (
-                <div
-                  key={r.id}
-                  className="bg-[#0a0e17] border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <div>
-                    <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
-                      <span>
-                        {r.league} · <span className="num">{r.match_date}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleRawCode(r.id, r.result, r.zheng_fan)}
-                        title="按此切換 A → B → 清除"
-                        className={`px-2 py-0.5 rounded font-black border cursor-pointer touch-manipulation ${
-                          r.zheng_fan === 'A'
-                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
-                            : r.zheng_fan === 'B'
-                            ? 'bg-violet-500/20 text-violet-300 border-violet-500/45'
-                            : 'bg-slate-800 text-slate-300 border-slate-700'
-                        }`}
-                      >
-                        {r.zheng_fan || '補標 A/B'}
-                      </button>
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2">
-                      <span
-                        className={
-                          r.result === 'HOME_WIN' ? 'text-emerald-300 font-bold' : 'text-slate-400'
-                        }
-                      >
-                        主 {r.home_team} [{r.home_line}]@{r.home_odds.toFixed(2)}{' '}
-                        {r.result === 'HOME_WIN' ? '✓' : ''}
-                      </span>
-                      <span className="text-slate-600">vs</span>
-                      <span
-                        className={
-                          r.result === 'AWAY_WIN' ? 'text-emerald-300 font-bold' : 'text-slate-400'
-                        }
-                      >
-                        客 {r.away_team} [{r.away_line}]@{r.away_odds.toFixed(2)}{' '}
-                        {r.result === 'AWAY_WIN' ? '✓' : ''}
-                      </span>
-                    </div>
+            {(() => {
+              const displayList = showAllUploaded
+                ? data?.raw_records || []
+                : data?.unlabeled_records || (data?.raw_records || []).filter((r) => !r.zheng_fan);
+              if (displayList.length === 0) {
+                return (
+                  <div className="py-8 text-center text-xs text-emerald-300/90 bg-[#0a0e17] border border-slate-800 rounded-xl">
+                    🎉 全部已入庫場次都已經標記好 A / B 喇！（如需修改可按上方「顯示埋已標 A/B」）
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteRaw(r.id)}
-                    className="shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-900/90 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 active:scale-90 active:bg-rose-500/20 active:text-rose-300 cursor-pointer touch-manipulation transition"
-                    title="刪除"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                );
+              }
+              return (
+                <div className="space-y-2 max-h-[460px] overflow-y-auto">
+                  {displayList.map((r) => (
+                    <div
+                      key={r.id}
+                      className="bg-[#0a0e17] border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {r.league} · <span className="num">{r.match_date}</span>
+                          </span>
+                          {showAllUploaded && r.zheng_fan ? (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRawCode(r.id, r.result, r.zheng_fan)}
+                              title="按此切換 A → B → 清除"
+                              className={`px-2 py-0.5 rounded font-black border cursor-pointer touch-manipulation ${
+                                r.zheng_fan === 'A'
+                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                                  : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
+                              }`}
+                            >
+                              {r.zheng_fan}
+                            </button>
+                          ) : null}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                          <span
+                            className={
+                              r.result === 'HOME_WIN' ? 'text-emerald-300 font-bold' : 'text-slate-400'
+                            }
+                          >
+                            主 {r.home_team} [{r.home_line}]@{r.home_odds.toFixed(2)}{' '}
+                            {r.result === 'HOME_WIN' ? '✓' : ''}
+                          </span>
+                          <span className="text-slate-600">vs</span>
+                          <span
+                            className={
+                              r.result === 'AWAY_WIN' ? 'text-emerald-300 font-bold' : 'text-slate-400'
+                            }
+                          >
+                            客 {r.away_team} [{r.away_line}]@{r.away_odds.toFixed(2)}{' '}
+                            {r.result === 'AWAY_WIN' ? '✓' : ''}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!r.zheng_fan && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickAssignCode(r.id, r.result, 'A')}
+                              className="min-w-[40px] min-h-[38px] px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/50 text-amber-300 font-black text-xs cursor-pointer touch-manipulation active:scale-90 transition"
+                            >
+                              標 A
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickAssignCode(r.id, r.result, 'B')}
+                              className="min-w-[40px] min-h-[38px] px-3 rounded-xl bg-violet-500/20 hover:bg-violet-500/35 border border-violet-500/50 text-violet-300 font-black text-xs cursor-pointer touch-manipulation active:scale-90 transition"
+                            >
+                              標 B
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRaw(r.id)}
+                          className="shrink-0 min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl bg-slate-900/90 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 active:scale-90 active:bg-rose-500/20 active:text-rose-300 cursor-pointer touch-manipulation transition"
+                          title="刪除"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              );
+            })()}
           </div>
         </div>
       )}
