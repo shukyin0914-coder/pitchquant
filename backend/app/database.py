@@ -362,9 +362,15 @@ def init_db() -> None:
             conn.executescript(_postgres_schema())
         else:
             conn.executescript(_SQLITE_SCHEMA)
-        # Idempotent migration: convert legacy 正/反 labels to A/B codes
+        # Idempotent migration: convert legacy 正/反 labels to A/B codes & auto-clean OCR Chinese typos
         conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
         conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
+        try:
+            from .hkjc_zh_cleaner import clean_hkjc_pattern_database
+
+            clean_hkjc_pattern_database(conn)
+        except Exception:
+            pass
 
 
 def query_matches(

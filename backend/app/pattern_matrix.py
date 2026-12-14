@@ -18,6 +18,7 @@ from .ab_engine import (
     predict_fixture_with_ab_engine,
 )
 from .database import db_session, query_matches
+from .hkjc_zh_cleaner import validate_and_clean_hkjc_fields
 from .models.analytics import get_fitted_models
 from .models.dixon_coles import DixonColesModel, asian_handicap_outcome
 from .team_zh import LEAGUE_ZH_TO_CODE, to_en_team, to_zh_team
@@ -128,12 +129,14 @@ def upsert_pattern_records(records: List[Dict[str, Any]]) -> Dict[str, int]:
                 if result == "UNMARKED":
                     skipped += 1
                     continue
-                if not match_date or len(league) < 2 or len(home_team) < 2 or len(away_team) < 2 or not home_line or not away_line:
+                if not match_date or not home_line or not away_line:
                     skipped += 1
                     continue
-                if home_team in {"正", "反", "A", "B"} or away_team in {"正", "反", "A", "B"}:
+                cleaned_fields = validate_and_clean_hkjc_fields(league, home_team, away_team)
+                if not cleaned_fields:
                     skipped += 1
                     continue
+                league, home_team, away_team = cleaned_fields
                 inv_sum = (1.0 / home_odds) + (1.0 / away_odds)
                 if not (1.02 <= inv_sum <= 1.16) or home_odds < 1.10 or away_odds < 1.10 or home_odds > 6.50 or away_odds > 6.50:
                     skipped += 1

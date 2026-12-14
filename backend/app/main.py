@@ -831,6 +831,14 @@ async def reprocess_archived_screenshots() -> Dict[str, Any]:
     }
 
 
+@app.post("/api/patterns/clean-chinese")
+def clean_patterns_chinese() -> Dict[str, int]:
+    from .hkjc_zh_cleaner import clean_hkjc_pattern_database
+
+    with db_session() as conn:
+        return clean_hkjc_pattern_database(conn)
+
+
 @app.post("/api/patterns/seed-sample")
 def seed_sample_patterns() -> Dict[str, int]:
     return seed_initial_7_screenshots()

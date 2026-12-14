@@ -14,6 +14,12 @@ import numpy as np
 from scipy.ndimage import gaussian_filter, label
 
 from .config import BASE_DIR
+from .hkjc_zh_cleaner import (
+    clean_hkjc_league,
+    clean_hkjc_team,
+    is_corrupted_text,
+    validate_and_clean_hkjc_fields,
+)
 from .pattern_matrix import CANONICAL_LINE_ORDER, normalize_hkjc_line
 
 OCR_BIN = BASE_DIR.parent / ".bin" / "hkjc_ocr"
@@ -588,17 +594,29 @@ def parse_hkjc_from_ocr_payload(
         non_time_left: List[Dict[str, Any]] = []
         for it in left_items:
             raw_txt = it["text"].strip()
-            m_time = re.search(r"(\d{2}:\d{2})", raw_txt)
-            if m_time and it["y"] > odds_y + 0.018:
-                kickoff = m_time.group(1)
-            elif _has_cjk(raw_txt) or re.fullmatch(r"[A-Z]{2,4}", raw_txt):
-                # Skip icon noise (e.g. "$→", "[5>", "1$", "sb") so real league/teams align cleanly
-                non_time_left.append(it)
+            m_time = re.search(r"(\d{1,2}:\d{2})", raw_txt)
+            if m_time:
+                # NEVER allow kickoff times (e.g. "04:00 C", "21:30") into league/team slots!
+                if it["y"] > odds_y + 0.012 and kickoff is None:
+                    kickoff = m_time.group(1)
+                continue
+            if re.search(r"\d{2}/\d{2}/\d{4}", raw_txt):
+                # NEVER allow date headers (e.g. "29/10/2026") into league/team slots!
+                continue
+            if is_corrupted_text(raw_txt):
+                # Skip icon noise ("$→", "1$", "sb"), Japanese katakana, and ad watermarks
+                continue
+            non_time_left.append(it)
 
         if len(non_time_left) >= 3:
-            league = _clean_league_name(non_time_left[0]["text"])
-            home_team = _clean_team_name(non_time_left[1]["text"])
-            away_team = _clean_team_name(non_time_left[2]["text"])
+            cleaned = validate_and_clean_hkjc_fields(
+                non_time_left[0]["text"],
+                non_time_left[1]["text"],
+                non_time_left[2]["text"],
+            )
+            if not cleaned:
+                continue
+            league, home_team, away_team = cleaned
         elif (
             not expect_annotations
             and len(non_time_left) == 2
@@ -607,21 +625,12 @@ def parse_hkjc_from_ocr_payload(
         ):
             # Pre-match Ask-Image fallback when faint grey league header dropped out on compressed screenshot
             league = "未知聯賽"
-            home_team = _clean_team_name(non_time_left[0]["text"])
-            away_team = _clean_team_name(non_time_left[1]["text"])
+            home_team = clean_hkjc_team(non_time_left[0]["text"])
+            away_team = clean_hkjc_team(non_time_left[1]["text"])
+            if is_corrupted_text(home_team) or is_corrupted_text(away_team) or home_team == away_team:
+                continue
         else:
             # Cropped top/bottom row missing league or team
-            continue
-
-        if not league or not home_team or not away_team:
-            continue
-        if len(league) < 2 or len(home_team) < 2 or len(away_team) < 2:
-            continue
-        # HKJC Traditional Chinese UI always contains Chinese characters in league & team names;
-        # reject garbled pure-Latin OCR artifacts (e.g. "sb", "FELBELE")
-        if not (_has_cjk(league) and _has_cjk(home_team) and _has_cjk(away_team)):
-            continue
-        if home_team in {"正", "反", "A", "B"} or away_team in {"正", "反", "A", "B"} or league in {"正", "反", "A", "B"}:
             continue
 
         # HKJC Asian Handicap mathematical checksum (overround must be realistic 2%..16%)
