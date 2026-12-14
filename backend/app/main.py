@@ -57,6 +57,7 @@ from .simulator import (
 from .team_zh import EN_TO_ZH
 from .models.analytics import (
     _MODEL_CACHE,
+    _TRENDS_CACHE,
     compute_league_trends,
     compute_team_profile,
     get_database_overview,
@@ -370,6 +371,7 @@ def overview() -> Dict[str, Any]:
 async def sync_data(req: SyncRequest) -> Dict[str, Any]:
     res = await sync_football_data(leagues=req.leagues, seasons=req.seasons)
     _MODEL_CACHE.clear()
+    _TRENDS_CACHE.clear()
     return res
 
 

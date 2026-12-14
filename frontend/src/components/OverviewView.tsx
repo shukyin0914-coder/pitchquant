@@ -36,10 +36,13 @@ export const OverviewView: React.FC<Props> = ({
 }) => {
   const [selectedLeague, setSelectedLeague] = useState<string>('E0');
   const [regionFilter, setRegionFilter] = useState<'ALL' | 'top5' | 'euro' | 'world'>('ALL');
-  const [trends, setTrends] = useState<LeagueTrendsResponse | null>(null);
+  const [trendsCache, setTrendsCache] = useState<Record<string, LeagueTrendsResponse>>({});
   const [loading, setLoading] = useState(false);
+  const [trendsError, setTrendsError] = useState<string | null>(null);
   const [patternSummary, setPatternSummary] = useState<PatternMatrixResponse | null>(null);
   const [simSummary, setSimSummary] = useState<SimulatorOverviewResponse | null>(null);
+
+  const trends = trendsCache[selectedLeague] || null;
 
   useEffect(() => {
     api.getPatternMatrix({}).then(setPatternSummary).catch(() => {});
@@ -55,13 +58,18 @@ export const OverviewView: React.FC<Props> = ({
       setSelectedLeague(target);
       return;
     }
+    if (trendsCache[target]) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
+    setTrendsError(null);
     api
       .getLeagueTrends(target)
-      .then(setTrends)
-      .catch(console.error)
+      .then((res) => setTrendsCache((prev) => ({ ...prev, [target]: res })))
+      .catch((err) => setTrendsError(err instanceof Error ? err.message : '載入失敗'))
       .finally(() => setLoading(false));
-  }, [overview, selectedLeague]);
+  }, [overview, selectedLeague, trendsCache]);
 
   if (!overview || overview.total_matches === 0) {
     return <EmptyDataBanner onSync={onSync} syncing={syncing} />;
@@ -206,7 +214,11 @@ export const OverviewView: React.FC<Props> = ({
           ))}
         </div>
 
-        {loading || !trends ? (
+        {trendsError ? (
+          <div className="py-12 text-center text-rose-300 text-xs">
+            載入聯賽數據出錯：{trendsError}
+          </div>
+        ) : loading || !trends ? (
           <div className="py-16 text-center text-slate-400 text-xs">載入聯賽積分榜及走勢數據中...</div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
