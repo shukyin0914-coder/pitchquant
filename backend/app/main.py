@@ -751,6 +751,30 @@ def get_patterns_ab_breakdown() -> Dict[str, Any]:
     return compute_ab_deep_breakdown(rows)
 
 
+@app.get("/api/patterns/golden-pairs")
+def get_patterns_golden_pairs(league: Optional[str] = None) -> Dict[str, Any]:
+    from .ab_engine import compute_golden_pairs_board
+    from .hkjc_zh_cleaner import clean_hkjc_league, clean_hkjc_pattern_database, rows_need_hkjc_cleaning
+
+    lg_clean = clean_hkjc_league(league) if (league and league != "ALL") else None
+    with db_session() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
+            ).fetchall()
+        ]
+        if rows_need_hkjc_cleaning(rows):
+            clean_hkjc_pattern_database(conn)
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
+                ).fetchall()
+            ]
+    return compute_golden_pairs_board(rows, league_filter=lg_clean)
+
+
 @app.get("/api/patterns/lookup")
 def patterns_lookup(
     line: str,

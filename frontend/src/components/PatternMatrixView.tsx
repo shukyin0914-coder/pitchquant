@@ -26,6 +26,7 @@ import type {
 } from '../types';
 import { KpiCard } from './FormBadges';
 import { AbBreakdownPanel } from './AbBreakdownPanel';
+import { GoldenPairsView } from './GoldenPairsView';
 
 const ALL_LINES_OPTIONS = [
   '0', '0/-0.5', '0/+0.5', '-0.5', '+0.5', '-0.5/-1', '+0.5/+1',
@@ -35,7 +36,7 @@ const ALL_LINES_OPTIONS = [
 
 const GEMINI_KEY_STORAGE = 'pq_gemini_api_key';
 
-type ModeTab = 'ask' | 'pending' | 'matrix' | 'upload';
+type ModeTab = 'ask' | 'golden' | 'pending' | 'matrix' | 'upload';
 
 const AbCodeBadge: React.FC<{ code: string | null | undefined; size?: 'sm' | 'md' }> = ({
   code,
@@ -54,6 +55,7 @@ export const PatternMatrixView: React.FC = () => {
   const [mode, setMode] = useState<ModeTab>('ask');
   const [data, setData] = useState<PatternMatrixResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [boardRefreshTick, setBoardRefreshTick] = useState(0);
 
   // Filters for Matrix
   const [matrixViewMode, setMatrixViewMode] = useState<'by_league' | 'ab_deep' | 'by_line'>('by_league');
@@ -169,6 +171,7 @@ export const PatternMatrixView: React.FC = () => {
       .then(setData)
       .catch(console.error)
       .finally(() => setLoading(false));
+    setBoardRefreshTick((t) => t + 1);
   }, [leagueFilter, abFilter, lineFilter, sideFilter, minCount]);
 
   useEffect(() => {
@@ -740,23 +743,28 @@ export const PatternMatrixView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* Top 4-Mode Switcher (AiScore Pill Nav) */}
-      <div className="grid grid-cols-4 gap-1.5 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
+      {/* Top 5-Mode Switcher (AiScore Pill Nav — 1-Tap Golden Pairs!) */}
+      <div className="grid grid-cols-5 gap-1 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
         {[
           { id: 'ask', label: '問圖分析', icon: Camera },
-          { id: 'pending', label: pendingCount > 0 ? `待補錄(${pendingCount})` : '待補錄', icon: Clock },
+          { id: 'golden', label: '黃金配對', icon: Trophy },
+          { id: 'pending', label: pendingCount > 0 ? `待補(${pendingCount})` : '待補錄', icon: Clock },
           { id: 'matrix', label: '盤路大表', icon: Grid3X3 },
           { id: 'upload', label: '上傳入庫', icon: ImagePlus },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = mode === tab.id;
+          const activeCls =
+            tab.id === 'golden'
+              ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+              : 'bg-[#00d084]/20 text-emerald-300 border-emerald-500/50';
           return (
             <button
               key={tab.id}
               onClick={() => setMode(tab.id as ModeTab)}
-              className={`flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold transition cursor-pointer border touch-manipulation ${
+              className={`flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-1 rounded-xl text-[10px] sm:text-xs font-bold transition cursor-pointer border touch-manipulation ${
                 active
-                  ? 'bg-[#00d084]/20 text-emerald-300 border-emerald-500/50'
+                  ? activeCls
                   : 'text-slate-400 border-transparent hover:text-slate-200'
               }`}
             >
@@ -767,16 +775,21 @@ export const PatternMatrixView: React.FC = () => {
         })}
       </div>
 
-      {/* ================= MODE 1: ASK UPCOMING SCREENSHOT (A/B + PREV ODDS + RANKING) ================= */}
+      {/* ================= MODE: LIVE 0.00 GOLDEN PAIRS & SIDE-INVARIANT A/B POLARITY BOARD ================= */}
+      {mode === 'golden' && (
+        <GoldenPairsView refreshSignal={boardRefreshTick} onDataMutated={loadMatrix} />
+      )}
+
+      {/* ================= MODE 1: ASK UPCOMING SCREENSHOT (100% PURE HKJC DB) ================= */}
       {mode === 'ask' && (
         <div className="space-y-4">
           <div className="bg-gradient-to-br from-[#132033] via-[#121826] to-[#0d1320] border border-emerald-500/35 rounded-2xl p-4 sm:p-5 space-y-3.5">
             <div>
               <h2 className="text-base font-black text-emerald-300 inline-flex items-center gap-2">
-                <Camera className="w-5 h-5" /> 上傳馬會原始盤截圖 → A/B 代碼判定 + 上輪對比 + 勝率排行
+                <Camera className="w-5 h-5" /> 上傳馬會原始盤截圖 → 純截圖庫 0.00 精確對照
               </h2>
               <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                一次過解析圖中全部賽事：融合**精確雙邊原始盤指紋、同隊上輪 A/B 連續性（如上輪屬 B 今場延續 B）及 L2 邏輯模型**，幫你判決每場屬 **A 定 B**、拉出**上輪原始盤對比**，並由高至低排出最有勝出機會賽事！
+                100% 只用你自己上傳嘅馬會截圖 Raw Data 分析（零外部聯賽模型干擾）：不分主客自動鏡像比對 0.00 誤差精確雙邊原始盤，並於下方獨立保留 A / B 極性試算。
               </p>
             </div>
 

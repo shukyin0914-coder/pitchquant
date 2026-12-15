@@ -1,6 +1,7 @@
 import type {
   AbDeepBreakdownResponse,
   BacktestResponse,
+  GoldenPairsResponse,
   HistoricalValidationResponse,
   HkjcVaultResponse,
   LeagueTrendsResponse,
@@ -231,6 +232,12 @@ export const api = {
     return request<PatternMatrixResponse>(`/patterns/matrix?${qs.toString()}`);
   },
   getAbBreakdown: () => request<AbDeepBreakdownResponse>('/patterns/ab-breakdown'),
+  getGoldenPairs: (league?: string) => {
+    const qs = new URLSearchParams();
+    if (league && league !== 'ALL') qs.set('league', league);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<GoldenPairsResponse>(`/patterns/golden-pairs${suffix}`);
+  },
   lookupPattern: (
     line: string,
     odds: number,

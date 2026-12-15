@@ -478,7 +478,7 @@ def _get_team_prior_snapshot(
 def predict_fixture_with_ab_engine(
     fx: Dict[str, Any],
     ctx: Dict[str, Any],
-    include_league_model: bool = True,
+    include_league_model: bool = False,
 ) -> Dict[str, Any]:
     league = str(fx.get("league", "")).strip()
     league_cat = classify_league_category(league)
@@ -708,9 +708,11 @@ def predict_fixture_with_ab_engine(
     ht_ab = ctx["team_ab_stats"].get(home_team, {"A": 0, "B": 0, "A_w": 0, "A_l": 0, "B_w": 0, "B_l": 0})
     at_ab = ctx["team_ab_stats"].get(away_team, {"A": 0, "B": 0, "A_w": 0, "A_l": 0, "B_w": 0, "B_l": 0})
 
+    # ==================== PART B: 100% PURE HKJC SCREENSHOT DB (SIDE-INVARIANT PAIR + A/B POLARITY) ====================
     ab_conditional: Dict[str, Any] = {}
     cond_prob_h: Dict[str, float] = {}
     for code_tag in ("A", "B"):
+        # Strictly side-invariant: home/away mirror pairs & exact [line]@odds polarity behave identically regardless of home/away!
         p_hw = pair_a_hw if code_tag == "A" else pair_b_hw
         p_aw = pair_a_aw if code_tag == "A" else pair_b_aw
         lg_hw = (h_ex_lg["a_pass"] + a_ex_lg["a_fail"]) if code_tag == "A" else (h_ex_lg["b_pass"] + a_ex_lg["b_fail"])
@@ -718,41 +720,26 @@ def predict_fixture_with_ab_engine(
         ex_hw = (h_ex_all["a_pass"] + a_ex_all["a_fail"]) if code_tag == "A" else (h_ex_all["b_pass"] + a_ex_all["b_fail"])
         ex_aw = (a_ex_all["a_pass"] + h_ex_all["a_fail"]) if code_tag == "A" else (a_ex_all["b_pass"] + h_ex_all["b_fail"])
 
-        # League-level Home vs Away bias under this exact code (e.g. 美職 A盤 客勝 76%, 法甲 A盤 客勝 100%!)
         lg_code_h = lg_ab[f"{code_tag}_h"]
         lg_code_a = lg_ab[f"{code_tag}_a"]
-        lg_code_n = lg_code_h + lg_code_a
-        lg_code_h_rate = (lg_code_h + 6.0 * prior_h) / (lg_code_n + 6.0)
+        tm_n = (ht_ab[f"{code_tag}_w"] + ht_ab[f"{code_tag}_l"]) + (at_ab[f"{code_tag}_w"] + at_ab[f"{code_tag}_l"])
 
-        # Odds-band win rate under this exact code (Home odds band win vs Away odds band win)
-        ob_hw = hb_stats[f"{code_tag}_w"] + ab_stats_away[f"{code_tag}_l"]
-        ob_aw = ab_stats_away[f"{code_tag}_w"] + hb_stats[f"{code_tag}_l"]
-        ob_h_rate = (ob_hw + 12.0 * prior_h) / (ob_hw + ob_aw + 12.0)
-
-        # Team-specific win rate under this exact code (Home team win under A/B + Away team loss under A/B)
-        tm_hw = ht_ab[f"{code_tag}_w"] + at_ab[f"{code_tag}_l"]
-        tm_aw = at_ab[f"{code_tag}_w"] + ht_ab[f"{code_tag}_l"]
-        tm_n = tm_hw + tm_aw
-
-        # Hierarchical Prior combining vig-free odds + League×Code bias (avoiding coarse odds-band dilution!)
-        hier_prior_h = 0.55 * prior_h + 0.45 * lg_code_h_rate
-
-        # Polarity-optimized evidence counts: Exact Pair (2.2) + Same-League Exact (1.8) + Global Exact Polarity (0.95) + Team×Code (0.8)
-        eff_h_c = p_hw * 2.2 + lg_hw * 1.8 + ex_hw * 0.95 + tm_hw * 0.8
-        eff_a_c = p_aw * 2.2 + lg_aw * 1.8 + ex_aw * 0.95 + tm_aw * 0.8
+        # Pure neutral 50/50 prior — ZERO bookmaker low-odds bias, ZERO home/away asymmetry!
+        eff_h_c = p_hw * 2.6 + lg_hw * 1.5 + ex_hw * 1.1
+        eff_a_c = p_aw * 2.6 + lg_aw * 1.5 + ex_aw * 1.1
         eff_tot_c = eff_h_c + eff_a_c
 
-        p_h_c = (eff_h_c + 7.0 * hier_prior_h) / (eff_tot_c + 7.0)
+        p_h_c = (eff_h_c + 4.0 * 0.50) / (eff_tot_c + 4.0)
         cond_prob_h[code_tag] = p_h_c
         hp_c = round(p_h_c * 100.0, 1)
         ap_c = round(100.0 - hp_c, 1)
 
-        if eff_tot_c < 1.0 and lg_code_n < 4:
+        if eff_tot_c < 1.0:
             rec_c, lbl_c = "NEUTRAL", "暫無足夠樣本"
         elif hp_c >= 54.0:
-            rec_c, lbl_c = "HOME", f"主勝 {home_team}"
+            rec_c, lbl_c = "HOME", f"買主 {home_team} [{home_line}]"
         elif ap_c >= 54.0:
-            rec_c, lbl_c = "AWAY", f"客勝 {away_team}"
+            rec_c, lbl_c = "AWAY", f"買客 {away_team} [{away_line}]"
         else:
             rec_c, lbl_c = "NEUTRAL", "五五波"
 
@@ -772,7 +759,7 @@ def predict_fixture_with_ab_engine(
             "rec_label": lbl_c,
         }
 
-    # Direct 0.00-error exact opening odds evidence (100% independent of A/B guessing — clean & transparent!)
+    # Direct 0.00-error exact opening odds evidence (100% PURE HKJC Screenshot DB, neutral 50/50 prior, side-invariant!)
     ex_all_h = h_ex_all["pass"] + a_ex_all["fail"]
     ex_all_a = a_ex_all["pass"] + h_ex_all["fail"]
     ex_lg_h = h_ex_lg["pass"] + a_ex_lg["fail"]
@@ -783,68 +770,13 @@ def predict_fixture_with_ab_engine(
     eff_u_h = pair_h_wins * 2.6 + ex_lg_h * 1.8 + ex_all_h * 0.90
     eff_u_a = pair_a_wins * 2.6 + ex_lg_a * 1.8 + ex_all_a * 0.90
     eff_u_n = eff_u_h + eff_u_a
-    direct_prob_h = (eff_u_h + 7.5 * prior_h) / (eff_u_n + 7.5)
+    direct_prob_h = (eff_u_h + 4.5 * 0.50) / (eff_u_n + 4.5)
 
-    # Primary score uses pure direct exact-odds probability (NEVER muddled or flipped by A/B guesses!)
-    pattern_h = direct_prob_h
-
-    # Optional multi-league Dixon-Coles + Elo tiebreaker
+    # Pure HKJC Screenshot DB only — NEVER use outside football-data / 30-league Dixon-Coles models!
     model_ref = None
     hist_line_ref = None
-    if include_league_model:
-        lg_code = LEAGUE_ZH_TO_CODE.get(league)
-        ah_float = hkjc_line_to_float(home_line)
-        if lg_code and ah_float is not None:
-            try:
-                lg_matches = query_matches(leagues=[lg_code])
-                if lg_matches:
-                    h_cov = a_cov = 0
-                    for m in lg_matches:
-                        if m.get("ah_line") is None:
-                            continue
-                        if abs(float(m["ah_line"]) - ah_float) < 0.01:
-                            out = asian_handicap_outcome(int(m["fthg"]), int(m["ftag"]), ah_float, "H")
-                            if out in ("WIN", "HALF_WIN"):
-                                h_cov += 1
-                            elif out in ("LOSS", "HALF_LOSS"):
-                                a_cov += 1
-                    dec_l = h_cov + a_cov
-                    if dec_l >= 5:
-                        hist_line_ref = {
-                            "league": league,
-                            "ah_line": home_line,
-                            "total_matches": dec_l,
-                            "home_cover": h_cov,
-                            "away_cover": a_cov,
-                            "home_cover_pct": round(h_cov / dec_l * 100.0, 1),
-                            "away_cover_pct": round(a_cov / dec_l * 100.0, 1),
-                        }
-                en_h = to_en_team(home_team)
-                en_a = to_en_team(away_team)
-                if en_h and en_a:
-                    dc, elo, _ = get_fitted_models(lg_code)
-                    if dc.fitted and en_h in dc.team_to_idx and en_a in dc.team_to_idx:
-                        mat, lam_h, lam_a = dc.scoreline_matrix(en_h, en_a)
-                        ah_p = DixonColesModel.asian_handicap_probs(mat, ah_float)
-                        model_ref = {
-                            "home_prob_pct": round(ah_p["home"]["effective_prob"] * 100.0, 1),
-                            "away_prob_pct": round(ah_p["away"]["effective_prob"] * 100.0, 1),
-                            "expected_goals": {"home": round(lam_h, 2), "away": round(lam_a, 2)},
-                            "home_elo": round(elo.get_rating(en_h), 0),
-                            "away_elo": round(elo.get_rating(en_a), 0),
-                        }
-            except Exception:
-                pass
-
     model_disagree = False
-    if model_ref is not None:
-        model_h = model_ref["home_prob_pct"] / 100.0
-        if (direct_prob_h >= 0.54 and model_h <= 0.46) or (direct_prob_h <= 0.46 and model_h >= 0.54):
-            model_disagree = True
-        w_pat = min(0.80, (eff_u_n + 3.0) / (eff_u_n + 8.0))
-        final_h = w_pat * pattern_h + (1.0 - w_pat) * model_h
-    else:
-        final_h = pattern_h
+    final_h = direct_prob_h
 
     home_pct = round(min(94.0, max(6.0, final_h * 100.0)), 1)
     away_pct = round(100.0 - home_pct, 1)
@@ -854,7 +786,10 @@ def predict_fixture_with_ab_engine(
         exact_pair_tot >= 3 and (max(pair_h_wins, pair_a_wins) / exact_pair_tot) >= 0.75
     )
 
-    if home_pct >= 54.0:
+    if exact_uncond_tot < 2:
+        recommendation = "NEUTRAL"
+        rec_label = "暫無足夠截圖樣本"
+    elif home_pct >= 54.0:
         recommendation = "HOME"
         rec_label = f"買主：{home_team} [{home_line}]"
     elif away_pct >= 54.0:
@@ -862,11 +797,11 @@ def predict_fixture_with_ab_engine(
         rec_label = f"買客：{away_team} [{away_line}]"
     else:
         recommendation = "NEUTRAL"
-        rec_label = "五五波（訊號接近）"
+        rec_label = "五五波（截圖紀錄接近）"
 
     conf_tier = (
         "高"
-        if (is_golden_pair or (win_prob_pct >= 60.0 and exact_uncond_tot >= 8 and not model_disagree))
+        if (is_golden_pair or (win_prob_pct >= 60.0 and exact_uncond_tot >= 8))
         else ("中" if (win_prob_pct >= 55.5 and exact_uncond_tot >= 4) else "低")
     )
 
@@ -1271,4 +1206,261 @@ def run_historical_ab_validation(settled_rows: List[Dict[str, Any]]) -> Dict[str
         "markov_aa_pct": full_ctx["markov_aa_pct"],
         "markov_bb_pct": full_ctx["markov_bb_pct"],
         "markov_samples": full_ctx["markov_samples"],
+    }
+
+
+def compute_golden_pairs_board(
+    settled_rows: List[Dict[str, Any]],
+    league_filter: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Live 0.00-error Mirrored Exact Opening-Odds Pair Board & Side-Invariant A/B Polarity Table.
+    100% pure HKJC screenshot raw data — mirrors Home & Away identically so:
+      [line1]@odds1 vs [line2]@odds2 is unified regardless of home/away placement!
+    Also preserves the user's core principle:
+      Every exact [handicap line] @ [opening odds] defines its own A vs B passing polarity regardless of home/away.
+    """
+    decided = [
+        r
+        for r in settled_rows
+        if r.get("result") in ("HOME_WIN", "AWAY_WIN")
+        and (not league_filter or league_filter == "ALL" or r.get("league") == league_filter)
+    ]
+    all_leagues = sorted(
+        {str(r.get("league", "")).strip() for r in settled_rows if r.get("result") in ("HOME_WIN", "AWAY_WIN") and r.get("league")}
+    )
+
+    pair_buckets: Dict[Tuple[Tuple[str, str], Tuple[str, str]], Dict[str, Any]] = {}
+    side_buckets: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    for r in decided:
+        hl = str(r.get("home_line", "")).strip()
+        al = str(r.get("away_line", "")).strip()
+        ho_f = round(float(r["home_odds"]), 2)
+        ao_f = round(float(r["away_odds"]), 2)
+        ho = f"{ho_f:.2f}"
+        ao = f"{ao_f:.2f}"
+        hw = r["result"] == "HOME_WIN"
+        ab = normalize_ab_code(r.get("zheng_fan"))
+        lg = str(r.get("league", "")).strip()
+
+        # 1. Canonical mirrored pair key (side-invariant!)
+        s1 = (hl, ho)
+        s2 = (al, ao)
+        if s1 <= s2:
+            key = (s1, s2)
+            s1_won = hw
+        else:
+            key = (s2, s1)
+            s1_won = not hw
+
+        if key not in pair_buckets:
+            pair_buckets[key] = {
+                "s1": key[0],
+                "s2": key[1],
+                "s1_wins": 0,
+                "s2_wins": 0,
+                "s1_a_wins": 0,
+                "s1_b_wins": 0,
+                "s2_a_wins": 0,
+                "s2_b_wins": 0,
+                "leagues": defaultdict(int),
+                "matches": [],
+            }
+        pb = pair_buckets[key]
+        if s1_won:
+            pb["s1_wins"] += 1
+            if ab == "A":
+                pb["s1_a_wins"] += 1
+            elif ab == "B":
+                pb["s1_b_wins"] += 1
+        else:
+            pb["s2_wins"] += 1
+            if ab == "A":
+                pb["s2_a_wins"] += 1
+            elif ab == "B":
+                pb["s2_b_wins"] += 1
+        pb["leagues"][lg] += 1
+        pb["matches"].append(
+            {
+                "id": int(r["id"]),
+                "date": str(r.get("match_date", "")),
+                "league": lg,
+                "home_team": str(r.get("home_team", "")),
+                "away_team": str(r.get("away_team", "")),
+                "home_line": hl,
+                "home_odds": ho,
+                "away_line": al,
+                "away_odds": ao,
+                "result": r["result"],
+                "zheng_fan": ab,
+                "s1_won": s1_won,
+            }
+        )
+
+        # 2. Single-side exact [line]@odds polarity table (100% side-invariant!)
+        for ln_s, od_s, won in ((hl, ho, hw), (al, ao, not hw)):
+            sk = (ln_s, od_s)
+            if sk not in side_buckets:
+                side_buckets[sk] = {
+                    "line": ln_s,
+                    "odds_str": od_s,
+                    "pass_count": 0,
+                    "fail_count": 0,
+                    "a_pass": 0,
+                    "a_fail": 0,
+                    "b_pass": 0,
+                    "b_fail": 0,
+                }
+            sb = side_buckets[sk]
+            if won:
+                sb["pass_count"] += 1
+                if ab == "A":
+                    sb["a_pass"] += 1
+                elif ab == "B":
+                    sb["b_pass"] += 1
+            else:
+                sb["fail_count"] += 1
+                if ab == "A":
+                    sb["a_fail"] += 1
+                elif ab == "B":
+                    sb["b_fail"] += 1
+
+    # Format mirrored pairs sorted by: Golden (>=3 & >=75%) first, then total desc, then win_pct desc
+    pairs_out: List[Dict[str, Any]] = []
+    golden_count = 0
+    for pb in pair_buckets.values():
+        tot = pb["s1_wins"] + pb["s2_wins"]
+        if pb["s1_wins"] >= pb["s2_wins"]:
+            win_s, lose_s = pb["s1"], pb["s2"]
+            win_c, lose_c = pb["s1_wins"], pb["s2_wins"]
+            win_a, win_b = pb["s1_a_wins"], pb["s1_b_wins"]
+            lose_a, lose_b = pb["s2_a_wins"], pb["s2_b_wins"]
+            matches_fmt = [
+                {**m, "win_side_won": bool(m["s1_won"])}
+                for m in reversed(pb["matches"])
+            ]
+        else:
+            win_s, lose_s = pb["s2"], pb["s1"]
+            win_c, lose_c = pb["s2_wins"], pb["s1_wins"]
+            win_a, win_b = pb["s2_a_wins"], pb["s2_b_wins"]
+            lose_a, lose_b = pb["s1_a_wins"], pb["s1_b_wins"]
+            matches_fmt = [
+                {**m, "win_side_won": not bool(m["s1_won"])}
+                for m in reversed(pb["matches"])
+            ]
+        win_pct = round(win_c / tot * 100.0, 1)
+        is_golden = bool(tot >= 3 and win_pct >= 75.0)
+        if is_golden:
+            golden_count += 1
+
+        # Side-invariant A/B polarity summary for this exact pair
+        a_tot_p = win_a + lose_a
+        b_tot_p = win_b + lose_b
+        win_side_code: Optional[str] = None
+        if win_a + win_b >= 2:
+            if win_a > win_b * 1.4:
+                win_side_code = "A"
+            elif win_b > win_a * 1.4:
+                win_side_code = "B"
+        lose_side_code: Optional[str] = None
+        if lose_a + lose_b >= 2:
+            if lose_a > lose_b * 1.4:
+                lose_side_code = "A"
+            elif lose_b > lose_a * 1.4:
+                lose_side_code = "B"
+
+        a_pref = None
+        if a_tot_p > 0:
+            if win_a >= lose_a:
+                a_pref = f"[{win_s[0]}]@{win_s[1]} ({win_a}/{a_tot_p})"
+            else:
+                a_pref = f"[{lose_s[0]}]@{lose_s[1]} ({lose_a}/{a_tot_p})"
+        b_pref = None
+        if b_tot_p > 0:
+            if win_b >= lose_b:
+                b_pref = f"[{win_s[0]}]@{win_s[1]} ({win_b}/{b_tot_p})"
+            else:
+                b_pref = f"[{lose_s[0]}]@{lose_s[1]} ({lose_b}/{b_tot_p})"
+
+        top_lgs = [
+            {"league": k, "count": v}
+            for k, v in sorted(pb["leagues"].items(), key=lambda x: -x[1])[:4]
+        ]
+
+        pairs_out.append(
+            {
+                "pair_id": f"{win_s[0]}@{win_s[1]}_vs_{lose_s[0]}@{lose_s[1]}",
+                "win_line": win_s[0],
+                "win_odds_str": win_s[1],
+                "lose_line": lose_s[0],
+                "lose_odds_str": lose_s[1],
+                "win_count": win_c,
+                "lose_count": lose_c,
+                "total": tot,
+                "win_pct": win_pct,
+                "is_golden": is_golden,
+                "win_side_a_wins": win_a,
+                "win_side_b_wins": win_b,
+                "lose_side_a_wins": lose_a,
+                "lose_side_b_wins": lose_b,
+                "win_side_code": win_side_code,
+                "lose_side_code": lose_side_code,
+                "a_pref": a_pref,
+                "b_pref": b_pref,
+                "a_total": a_tot_p,
+                "b_total": b_tot_p,
+                "top_leagues": top_lgs,
+                "matches": matches_fmt[:30],
+            }
+        )
+
+    pairs_out.sort(key=lambda x: (not x["is_golden"], -x["total"], -x["win_pct"]))
+
+    # Format side-invariant single-side polarity + extreme hot/cold table
+    polarity_out: List[Dict[str, Any]] = []
+    for sb in side_buckets.values():
+        tot = sb["pass_count"] + sb["fail_count"]
+        if tot < 3:
+            continue
+        an = sb["a_pass"] + sb["a_fail"]
+        bn = sb["b_pass"] + sb["b_fail"]
+        ap = round(sb["a_pass"] / an * 100.0, 1) if an > 0 else None
+        bp = round(sb["b_pass"] / bn * 100.0, 1) if bn > 0 else None
+        gap = round(abs(ap - bp), 1) if (ap is not None and bp is not None) else 0.0
+        pass_code: Optional[str] = None
+        if ap is not None and bp is not None and gap >= 15.0:
+            pass_code = "A" if ap > bp else "B"
+        elif sb["a_pass"] + sb["b_pass"] >= 3:
+            if sb["a_pass"] >= sb["b_pass"] * 2:
+                pass_code = "A"
+            elif sb["b_pass"] >= sb["a_pass"] * 2:
+                pass_code = "B"
+        polarity_out.append(
+            {
+                "line": sb["line"],
+                "odds_str": sb["odds_str"],
+                "pass_count": sb["pass_count"],
+                "fail_count": sb["fail_count"],
+                "total": tot,
+                "pass_pct": round(sb["pass_count"] / tot * 100.0, 1),
+                "a_pass": sb["a_pass"],
+                "a_total": an,
+                "a_win_pct": ap,
+                "b_pass": sb["b_pass"],
+                "b_total": bn,
+                "b_win_pct": bp,
+                "ab_gap_pct": gap,
+                "pass_code": pass_code,
+            }
+        )
+    polarity_out.sort(key=lambda x: (-x["ab_gap_pct"], -x["total"]))
+
+    return {
+        "total_decided_matches": len(decided),
+        "total_unique_pairs": len(pairs_out),
+        "golden_pairs_count": golden_count,
+        "available_leagues": all_leagues,
+        "pairs": pairs_out,
+        "side_polarity": polarity_out,
     }

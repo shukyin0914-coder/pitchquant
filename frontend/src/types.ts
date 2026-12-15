@@ -896,6 +896,72 @@ export interface AbDeepBreakdownResponse {
   by_team: AbTeamRow[];
 }
 
+export interface GoldenPairMatchRow {
+  id: number;
+  date: string;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: string;
+  away_line: string;
+  away_odds: string;
+  result: 'HOME_WIN' | 'AWAY_WIN';
+  zheng_fan: 'A' | 'B' | null;
+  win_side_won: boolean;
+}
+
+export interface GoldenPairEntry {
+  pair_id: string;
+  win_line: string;
+  win_odds_str: string;
+  lose_line: string;
+  lose_odds_str: string;
+  win_count: number;
+  lose_count: number;
+  total: number;
+  win_pct: number;
+  is_golden: boolean;
+  win_side_a_wins: number;
+  win_side_b_wins: number;
+  lose_side_a_wins: number;
+  lose_side_b_wins: number;
+  win_side_code: 'A' | 'B' | null;
+  lose_side_code: 'A' | 'B' | null;
+  a_pref: string | null;
+  b_pref: string | null;
+  a_total: number;
+  b_total: number;
+  top_leagues: { league: string; count: number }[];
+  matches: GoldenPairMatchRow[];
+}
+
+export interface SidePolarityEntry {
+  line: string;
+  odds_str: string;
+  pass_count: number;
+  fail_count: number;
+  total: number;
+  pass_pct: number;
+  a_pass: number;
+  a_total: number;
+  a_win_pct: number | null;
+  b_pass: number;
+  b_total: number;
+  b_win_pct: number | null;
+  ab_gap_pct: number;
+  pass_code: 'A' | 'B' | null;
+}
+
+export interface GoldenPairsResponse {
+  total_decided_matches: number;
+  total_unique_pairs: number;
+  golden_pairs_count: number;
+  available_leagues: string[];
+  pairs: GoldenPairEntry[];
+  side_polarity: SidePolarityEntry[];
+}
+
 export interface HistoricalValidationResponse {
   error?: string;
   total_db_matches: number;

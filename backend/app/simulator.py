@@ -45,7 +45,7 @@ def create_simulation_batch(
                 "home_line": normalize_hkjc_line(str(fx.get("home_line", ""))),
                 "away_line": normalize_hkjc_line(str(fx.get("away_line", ""))),
             }
-            analyzed_items.append(predict_fixture_with_ab_engine(fx_norm, ctx, include_league_model=True))
+            analyzed_items.append(predict_fixture_with_ab_engine(fx_norm, ctx, include_league_model=False))
         except Exception:
             continue
 
