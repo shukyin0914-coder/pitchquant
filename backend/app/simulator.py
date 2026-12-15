@@ -52,8 +52,16 @@ def create_simulation_batch(
     if not analyzed_items:
         raise ValueError("未能成功分析任何賽事")
 
-    # Sort highest win probability first
-    analyzed_items.sort(key=lambda x: x["win_prob_pct"], reverse=True)
+    # Sort Golden Pairs & valid recommendations first, then highest win probability & sample size
+    analyzed_items.sort(
+        key=lambda x: (
+            bool(x.get("direct_odds_summary", {}).get("is_golden_pair")),
+            x.get("recommendation") in ("HOME", "AWAY"),
+            float(x.get("win_prob_pct", 50.0)),
+            int(x.get("raw_evidence", {}).get("unique_match_count", 0)),
+        ),
+        reverse=True,
+    )
 
     batch_date = (target_date or analyzed_items[0].get("match_date") or "未指定日期").strip()
     batch_title = (title or f"{batch_date} 賽事關聯模擬驗證 ({len(analyzed_items)} 場)").strip()
@@ -80,7 +88,7 @@ def create_simulation_batch(
                 if ap
                 else "暫無上輪紀錄"
             )
-            ev_txt = " | ".join(item["reasons"][:3])
+            ev_txt = item.get("raw_evidence", {}).get("formula_summary") or " | ".join(item["reasons"][:3])
 
             p_cur = conn.execute(
                 """
@@ -217,6 +225,40 @@ def get_simulator_overview() -> Dict[str, Any]:
             dict(r)
             for r in conn.execute("SELECT * FROM simulation_picks ORDER BY id DESC LIMIT 500").fetchall()
         ]
+
+    # Enrich every pick (including previously saved batches) with live deduplicated raw_evidence & recalc!
+    if picks:
+        settled_rows = _load_decided_patterns()
+        live_ctx = fit_ab_intelligence_context(settled_rows)
+        for p in picks:
+            try:
+                fx_norm = {
+                    "match_date": p.get("match_date") or "",
+                    "kickoff_time": p.get("kickoff_time"),
+                    "league": p.get("league") or "",
+                    "home_team": p.get("home_team") or "",
+                    "away_team": p.get("away_team") or "",
+                    "home_line": normalize_hkjc_line(str(p.get("home_line") or "")),
+                    "away_line": normalize_hkjc_line(str(p.get("away_line") or "")),
+                    "home_odds": float(p.get("home_odds") or 1.9),
+                    "away_odds": float(p.get("away_odds") or 1.9),
+                }
+                live_pred = predict_fixture_with_ab_engine(fx_norm, live_ctx, include_league_model=False)
+                p["raw_evidence"] = live_pred["raw_evidence"]
+                p["live_recalc"] = {
+                    "home_prob_pct": live_pred["home_prob_pct"],
+                    "away_prob_pct": live_pred["away_prob_pct"],
+                    "win_prob_pct": live_pred["win_prob_pct"],
+                    "recommendation": live_pred["recommendation"],
+                    "rec_label": live_pred["rec_label"],
+                    "confidence_tier": live_pred["confidence_tier"],
+                    "is_golden_pair": live_pred["direct_odds_summary"]["is_golden_pair"],
+                    "unique_match_count": live_pred["raw_evidence"]["unique_match_count"],
+                    "is_sparse_sample": live_pred["raw_evidence"]["is_sparse_sample"],
+                }
+            except Exception:
+                p["raw_evidence"] = None
+                p["live_recalc"] = None
 
     by_batch: Dict[int, List[Dict[str, Any]]] = {}
     for p in picks:

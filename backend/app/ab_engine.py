@@ -174,6 +174,7 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
             "a_fail": 0,
             "b_pass": 0,
             "b_fail": 0,
+            "matches": [],
         }
     )
     side_exact_league: Dict[Tuple[str, str, str], Dict[str, Any]] = defaultdict(
@@ -194,7 +195,8 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
     labeled_timeline: List[Tuple[int, str, str, str, str, str]] = []
     max_date_ord = 0
 
-    for r in ordered:
+    for row_idx, r in enumerate(ordered, 1):
+        mid = int(r.get("id") or row_idx)
         lg = str(r.get("league", "")).strip()
         lg_cat = classify_league_category(lg)
         ht = str(r.get("home_team", "")).strip()
@@ -299,7 +301,8 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
                 pi["b_away_wins"] += 1
         pi["matches"].append(
             {
-                "date": r.get("match_date", ""),
+                "id": mid,
+                "date": str(r.get("match_date", "")),
                 "league": lg,
                 "home_team": ht,
                 "away_team": at,
@@ -312,9 +315,30 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
             }
         )
 
-        # Update exact single-side indices
-        for ln_s, od_s, won in ((hl, ho_s, res == "HOME_WIN"), (al, ao_s, res == "AWAY_WIN")):
-            for bucket in (side_exact_all[(ln_s, od_s)], side_exact_league[(lg, ln_s, od_s)]):
+        # Update exact single-side indices (store lightweight match refs in side_exact_all for strict deduplication)
+        for side_zh, ln_s, od_s, won in (
+            ("主", hl, ho_s, res == "HOME_WIN"),
+            ("客", al, ao_s, res == "AWAY_WIN"),
+        ):
+            all_b = side_exact_all[(ln_s, od_s)]
+            all_b["matches"].append(
+                {
+                    "id": mid,
+                    "date": str(r.get("match_date", "")),
+                    "league": lg,
+                    "home_team": ht,
+                    "away_team": at,
+                    "home_line": hl,
+                    "home_odds": ho,
+                    "away_line": al,
+                    "away_odds": ao,
+                    "result": res,
+                    "code": code,
+                    "matched_as": side_zh,
+                    "matched_side_won": bool(won),
+                }
+            )
+            for bucket in (all_b, side_exact_league[(lg, ln_s, od_s)]):
                 if won:
                     bucket["pass"] += 1
                 else:
@@ -496,52 +520,117 @@ def predict_fixture_with_ab_engine(
     home_prev = _get_team_prior_snapshot(home_team, match_date, home_line, home_odds, ctx["team_history"], ctx["team_ab_stats"])
     away_prev = _get_team_prior_snapshot(away_team, match_date, away_line, away_odds, ctx["team_history"], ctx["team_ab_stats"])
 
-    # 2. Exact 4-tuple opening odds pair lookup (direct + mirror)
+    # 2. Exact 4-tuple opening odds pair lookup (direct + mirror, strictly excluding self-match)
+    def _is_self_match(m: Dict[str, Any]) -> bool:
+        return (
+            bool(match_date)
+            and str(m.get("date", "")) == match_date
+            and str(m.get("home_team", "")) == home_team
+            and str(m.get("away_team", "")) == away_team
+        )
+
+    same_both_sides = (home_line, ho_s) == (away_line, ao_s)
     direct_pair = ctx["pair_index"].get((home_line, ho_s, away_line, ao_s))
     mirror_pair = (
         ctx["pair_index"].get((away_line, ao_s, home_line, ho_s))
-        if (home_line, ho_s) != (away_line, ao_s)
+        if not same_both_sides
         else None
     )
 
     pair_h_wins = pair_a_wins = 0
     pair_code_a = pair_code_b = 0
     pair_a_hw = pair_a_aw = pair_b_hw = pair_b_aw = 0
-    pair_matches: List[Dict[str, Any]] = []
+    pair_match_ids: set[int] = set()
+    all_pair_matches: List[Dict[str, Any]] = []
 
     if direct_pair:
-        pair_h_wins += direct_pair["home_wins"]
-        pair_a_wins += direct_pair["away_wins"]
-        pair_code_a += direct_pair["code_a"]
-        pair_code_b += direct_pair["code_b"]
-        pair_a_hw += direct_pair["a_home_wins"]
-        pair_a_aw += direct_pair["a_away_wins"]
-        pair_b_hw += direct_pair["b_home_wins"]
-        pair_b_aw += direct_pair["b_away_wins"]
-        for m in reversed(direct_pair["matches"][-8:]):
-            pair_matches.append(
-                {**m, "match_type": "完全同邊", "mapped_side_won": "主" if m["result"] == "HOME_WIN" else "客"}
+        for m in direct_pair["matches"]:
+            if _is_self_match(m):
+                continue
+            mid = int(m.get("id", 0))
+            pair_match_ids.add(mid)
+            is_h_win = m["result"] == "HOME_WIN"
+            if is_h_win:
+                pair_h_wins += 1
+            else:
+                pair_a_wins += 1
+            mc = m.get("code")
+            if mc == "A":
+                pair_code_a += 1
+                if is_h_win:
+                    pair_a_hw += 1
+                else:
+                    pair_a_aw += 1
+            elif mc == "B":
+                pair_code_b += 1
+                if is_h_win:
+                    pair_b_hw += 1
+                else:
+                    pair_b_aw += 1
+            all_pair_matches.append(
+                {**m, "match_type": "完全同邊", "mapped_side_won": "主" if is_h_win else "客"}
             )
     if mirror_pair:
-        pair_h_wins += mirror_pair["away_wins"]
-        pair_a_wins += mirror_pair["home_wins"]
-        pair_code_a += mirror_pair["code_a"]
-        pair_code_b += mirror_pair["code_b"]
-        pair_a_hw += mirror_pair["a_away_wins"]
-        pair_a_aw += mirror_pair["a_home_wins"]
-        pair_b_hw += mirror_pair["b_away_wins"]
-        pair_b_aw += mirror_pair["b_home_wins"]
-        for m in reversed(mirror_pair["matches"][-8:]):
-            pair_matches.append(
-                {**m, "match_type": "鏡像對調", "mapped_side_won": "客" if m["result"] == "HOME_WIN" else "主"}
+        for m in mirror_pair["matches"]:
+            if _is_self_match(m):
+                continue
+            mid = int(m.get("id", 0))
+            pair_match_ids.add(mid)
+            # Mirrored: historical AWAY_WIN corresponds to our HOME winning!
+            is_h_win = m["result"] == "AWAY_WIN"
+            if is_h_win:
+                pair_h_wins += 1
+            else:
+                pair_a_wins += 1
+            mc = m.get("code")
+            if mc == "A":
+                pair_code_a += 1
+                if is_h_win:
+                    pair_a_hw += 1
+                else:
+                    pair_a_aw += 1
+            elif mc == "B":
+                pair_code_b += 1
+                if is_h_win:
+                    pair_b_hw += 1
+                else:
+                    pair_b_aw += 1
+            all_pair_matches.append(
+                {**m, "match_type": "鏡像對調", "mapped_side_won": "主" if is_h_win else "客"}
             )
 
-    # 3. Exact single-side odds lookup
-    zero_side = {"pass": 0, "fail": 0, "code_a": 0, "code_b": 0, "a_pass": 0, "a_fail": 0, "b_pass": 0, "b_fail": 0}
+    all_pair_matches.sort(key=lambda x: (str(x.get("date", "")), int(x.get("id", 0))), reverse=True)
+    pair_matches = all_pair_matches[:25]
+
+    # 3. Exact single-side odds lookup (full counts for polarity + STRICTLY DEDUPLICATED non-pair matches for scoring!)
+    zero_side = {
+        "pass": 0,
+        "fail": 0,
+        "code_a": 0,
+        "code_b": 0,
+        "a_pass": 0,
+        "a_fail": 0,
+        "b_pass": 0,
+        "b_fail": 0,
+        "matches": [],
+    }
     h_ex_all = ctx["side_exact_all"].get((home_line, ho_s), zero_side)
     a_ex_all = ctx["side_exact_all"].get((away_line, ao_s), zero_side)
-    h_ex_lg = ctx["side_exact_league"].get((league, home_line, ho_s), zero_side)
-    a_ex_lg = ctx["side_exact_league"].get((league, away_line, ao_s), zero_side)
+
+    extra_home_raw = [
+        m for m in h_ex_all.get("matches", [])
+        if int(m.get("id", 0)) not in pair_match_ids and not _is_self_match(m)
+    ]
+    extra_away_raw = [
+        m for m in a_ex_all.get("matches", [])
+        if int(m.get("id", 0)) not in pair_match_ids and not _is_self_match(m)
+    ]
+    extra_home_sorted = sorted(
+        extra_home_raw, key=lambda x: (str(x.get("date", "")), int(x.get("id", 0))), reverse=True
+    )
+    extra_away_sorted = sorted(
+        extra_away_raw, key=lambda x: (str(x.get("date", "")), int(x.get("id", 0))), reverse=True
+    )
 
     # ==================== PART A: 30-DAY TIME-DECAYED A/B REGIME + SPARSE-SAMPLE CALIBRATION ====================
     p_a_global = ctx["p_a_global"]
@@ -708,34 +797,89 @@ def predict_fixture_with_ab_engine(
     ht_ab = ctx["team_ab_stats"].get(home_team, {"A": 0, "B": 0, "A_w": 0, "A_l": 0, "B_w": 0, "B_l": 0})
     at_ab = ctx["team_ab_stats"].get(away_team, {"A": 0, "B": 0, "A_w": 0, "A_l": 0, "B_w": 0, "B_l": 0})
 
-    # ==================== PART B: 100% PURE HKJC SCREENSHOT DB (SIDE-INVARIANT PAIR + A/B POLARITY) ====================
+    # ==================== PART B: 100% PURE HKJC SCREENSHOT DB (DEDUPLICATED & SIDE-INVARIANT) ====================
+    # Every real historical match is counted AT MOST ONCE (never triple-counted across pair + home_side + away_side!).
+    W_PAIR_BASE = 1.5
+    W_PAIR_SAME_LG = 1.8
+    W_EXTRA_BASE = 0.8
+    W_EXTRA_SAME_LG = 1.1
+    PRIOR_K_MAIN = 5.5
+    PRIOR_K_AB = 4.5
+
     ab_conditional: Dict[str, Any] = {}
     cond_prob_h: Dict[str, float] = {}
     for code_tag in ("A", "B"):
-        # Strictly side-invariant: home/away mirror pairs & exact [line]@odds polarity behave identically regardless of home/away!
-        p_hw = pair_a_hw if code_tag == "A" else pair_b_hw
-        p_aw = pair_a_aw if code_tag == "A" else pair_b_aw
-        lg_hw = (h_ex_lg["a_pass"] + a_ex_lg["a_fail"]) if code_tag == "A" else (h_ex_lg["b_pass"] + a_ex_lg["b_fail"])
-        lg_aw = (a_ex_lg["a_pass"] + h_ex_lg["a_fail"]) if code_tag == "A" else (a_ex_lg["b_pass"] + h_ex_lg["b_fail"])
-        ex_hw = (h_ex_all["a_pass"] + a_ex_all["a_fail"]) if code_tag == "A" else (h_ex_all["b_pass"] + a_ex_all["b_fail"])
-        ex_aw = (a_ex_all["a_pass"] + h_ex_all["a_fail"]) if code_tag == "A" else (a_ex_all["b_pass"] + h_ex_all["b_fail"])
+        eff_h_c = 0.0
+        eff_a_c = 0.0
+        p_hw_c = p_aw_c = 0
+        ex_hw_c = ex_aw_c = 0
+        lg_hw_c = lg_aw_c = 0
+        code_unique_ids: set[int] = set()
+
+        for m in all_pair_matches:
+            if m.get("code") != code_tag:
+                continue
+            code_unique_ids.add(int(m.get("id", 0)))
+            same_lg = m["league"] == league
+            w = W_PAIR_SAME_LG if same_lg else W_PAIR_BASE
+            if m["mapped_side_won"] == "主":
+                p_hw_c += 1
+                eff_h_c += w
+                if same_lg:
+                    lg_hw_c += 1
+            else:
+                p_aw_c += 1
+                eff_a_c += w
+                if same_lg:
+                    lg_aw_c += 1
+
+        for m in extra_home_raw:
+            if m.get("code") != code_tag:
+                continue
+            code_unique_ids.add(int(m.get("id", 0)))
+            same_lg = m["league"] == league
+            w = W_EXTRA_SAME_LG if same_lg else W_EXTRA_BASE
+            if m["matched_side_won"]:
+                ex_hw_c += 1
+                eff_h_c += w
+                if same_lg:
+                    lg_hw_c += 1
+            else:
+                ex_aw_c += 1
+                eff_a_c += w
+                if same_lg:
+                    lg_aw_c += 1
+
+        for m in extra_away_raw:
+            if m.get("code") != code_tag:
+                continue
+            code_unique_ids.add(int(m.get("id", 0)))
+            same_lg = m["league"] == league
+            w = W_EXTRA_SAME_LG if same_lg else W_EXTRA_BASE
+            if m["matched_side_won"]:
+                ex_aw_c += 1
+                eff_a_c += w
+                if same_lg:
+                    lg_aw_c += 1
+            else:
+                ex_hw_c += 1
+                eff_h_c += w
+                if same_lg:
+                    lg_hw_c += 1
 
         lg_code_h = lg_ab[f"{code_tag}_h"]
         lg_code_a = lg_ab[f"{code_tag}_a"]
         tm_n = (ht_ab[f"{code_tag}_w"] + ht_ab[f"{code_tag}_l"]) + (at_ab[f"{code_tag}_w"] + at_ab[f"{code_tag}_l"])
 
-        # Pure neutral 50/50 prior — ZERO bookmaker low-odds bias, ZERO home/away asymmetry!
-        eff_h_c = p_hw * 2.6 + lg_hw * 1.5 + ex_hw * 1.1
-        eff_a_c = p_aw * 2.6 + lg_aw * 1.5 + ex_aw * 1.1
+        # Pure neutral 50/50 prior — ZERO bookmaker low-odds bias, ZERO double-counting, 100% side-invariant!
         eff_tot_c = eff_h_c + eff_a_c
-
-        p_h_c = (eff_h_c + 4.0 * 0.50) / (eff_tot_c + 4.0)
+        p_h_c = (eff_h_c + PRIOR_K_AB * 0.50) / (eff_tot_c + PRIOR_K_AB)
         cond_prob_h[code_tag] = p_h_c
         hp_c = round(p_h_c * 100.0, 1)
         ap_c = round(100.0 - hp_c, 1)
 
-        if eff_tot_c < 1.0:
-            rec_c, lbl_c = "NEUTRAL", "暫無足夠樣本"
+        if len(code_unique_ids) < 2:
+            rec_c, lbl_c = "NEUTRAL", (f"樣本不足（僅 {len(code_unique_ids)} 場）" if len(code_unique_ids) == 1 else "暫無足夠樣本")
         elif hp_c >= 54.0:
             rec_c, lbl_c = "HOME", f"買主 {home_team} [{home_line}]"
         elif ap_c >= 54.0:
@@ -744,33 +888,72 @@ def predict_fixture_with_ab_engine(
             rec_c, lbl_c = "NEUTRAL", "五五波"
 
         ab_conditional[code_tag] = {
-            "exact_pair_home": p_hw,
-            "exact_pair_away": p_aw,
-            "exact_home_wins": ex_hw,
-            "exact_away_wins": ex_aw,
-            "same_league_home": lg_hw,
-            "same_league_away": lg_aw,
+            "exact_pair_home": p_hw_c,
+            "exact_pair_away": p_aw_c,
+            "exact_home_wins": ex_hw_c,
+            "exact_away_wins": ex_aw_c,
+            "same_league_home": lg_hw_c,
+            "same_league_away": lg_aw_c,
             "league_code_home": lg_code_h,
             "league_code_away": lg_code_a,
             "team_code_samples": tm_n,
+            "unique_matches": len(code_unique_ids),
             "home_prob_pct": hp_c,
             "away_prob_pct": ap_c,
             "recommendation": rec_c,
             "rec_label": lbl_c,
         }
 
-    # Direct 0.00-error exact opening odds evidence (100% PURE HKJC Screenshot DB, neutral 50/50 prior, side-invariant!)
-    ex_all_h = h_ex_all["pass"] + a_ex_all["fail"]
-    ex_all_a = a_ex_all["pass"] + h_ex_all["fail"]
-    ex_lg_h = h_ex_lg["pass"] + a_ex_lg["fail"]
-    ex_lg_a = a_ex_lg["pass"] + h_ex_lg["fail"]
-    exact_pair_tot = pair_h_wins + pair_a_wins
-    exact_uncond_tot = exact_pair_tot + ex_all_h + ex_all_a
+    # Direct 0.00-error exact opening odds evidence (100% PURE HKJC Screenshot DB, DEDUPLICATED, neutral 50/50 prior, side-invariant!)
+    eff_u_h = 0.0
+    eff_u_a = 0.0
+    same_lg_ev_ids: set[int] = set()
 
-    eff_u_h = pair_h_wins * 2.6 + ex_lg_h * 1.8 + ex_all_h * 0.90
-    eff_u_a = pair_a_wins * 2.6 + ex_lg_a * 1.8 + ex_all_a * 0.90
+    for m in all_pair_matches:
+        same_lg = m["league"] == league
+        if same_lg:
+            same_lg_ev_ids.add(int(m.get("id", 0)))
+        w = W_PAIR_SAME_LG if same_lg else W_PAIR_BASE
+        if m["mapped_side_won"] == "主":
+            eff_u_h += w
+        else:
+            eff_u_a += w
+
+    extra_h_pass = extra_h_fail = 0
+    for m in extra_home_raw:
+        same_lg = m["league"] == league
+        if same_lg:
+            same_lg_ev_ids.add(int(m.get("id", 0)))
+        w = W_EXTRA_SAME_LG if same_lg else W_EXTRA_BASE
+        if m["matched_side_won"]:
+            extra_h_pass += 1
+            eff_u_h += w
+        else:
+            extra_h_fail += 1
+            eff_u_a += w
+
+    extra_a_pass = extra_a_fail = 0
+    for m in extra_away_raw:
+        same_lg = m["league"] == league
+        if same_lg:
+            same_lg_ev_ids.add(int(m.get("id", 0)))
+        w = W_EXTRA_SAME_LG if same_lg else W_EXTRA_BASE
+        if m["matched_side_won"]:
+            extra_a_pass += 1
+            eff_u_a += w
+        else:
+            extra_a_fail += 1
+            eff_u_h += w
+
+    unique_ev_ids: set[int] = (
+        set(pair_match_ids)
+        | {int(m.get("id", 0)) for m in extra_home_raw}
+        | {int(m.get("id", 0)) for m in extra_away_raw}
+    )
+    unique_match_count = len(unique_ev_ids)
+    exact_pair_tot = pair_h_wins + pair_a_wins
     eff_u_n = eff_u_h + eff_u_a
-    direct_prob_h = (eff_u_h + 4.5 * 0.50) / (eff_u_n + 4.5)
+    direct_prob_h = (eff_u_h + PRIOR_K_MAIN * 0.50) / (eff_u_n + PRIOR_K_MAIN)
 
     # Pure HKJC Screenshot DB only — NEVER use outside football-data / 30-league Dixon-Coles models!
     model_ref = None
@@ -786,9 +969,9 @@ def predict_fixture_with_ab_engine(
         exact_pair_tot >= 3 and (max(pair_h_wins, pair_a_wins) / exact_pair_tot) >= 0.75
     )
 
-    if exact_uncond_tot < 2:
+    if unique_match_count < 2:
         recommendation = "NEUTRAL"
-        rec_label = "暫無足夠截圖樣本"
+        rec_label = f"樣本不足（僅 {unique_match_count} 場）" if unique_match_count == 1 else "暫無足夠截圖樣本"
     elif home_pct >= 54.0:
         recommendation = "HOME"
         rec_label = f"買主：{home_team} [{home_line}]"
@@ -801,8 +984,8 @@ def predict_fixture_with_ab_engine(
 
     conf_tier = (
         "高"
-        if (is_golden_pair or (win_prob_pct >= 60.0 and exact_uncond_tot >= 8))
-        else ("中" if (win_prob_pct >= 55.5 and exact_uncond_tot >= 4) else "低")
+        if (is_golden_pair or (win_prob_pct >= 62.0 and unique_match_count >= 8))
+        else ("中" if (win_prob_pct >= 56.0 and unique_match_count >= 4) else "低")
     )
 
     ab_flip_alert = (
@@ -811,17 +994,59 @@ def predict_fixture_with_ab_engine(
         and ab_conditional["A"]["recommendation"] != ab_conditional["B"]["recommendation"]
     )
 
+    # Full total single-side stats (excluding self-match for transparent display)
+    h_side_clean = [m for m in h_ex_all.get("matches", []) if not _is_self_match(m)]
+    a_side_clean = [m for m in a_ex_all.get("matches", []) if not _is_self_match(m)]
+    h_tot_pass = sum(1 for m in h_side_clean if m["matched_side_won"])
+    h_tot_fail = len(h_side_clean) - h_tot_pass
+    a_tot_pass = sum(1 for m in a_side_clean if m["matched_side_won"])
+    a_tot_fail = len(a_side_clean) - a_tot_pass
+
     direct_odds_summary = {
         "exact_pair_home": pair_h_wins,
         "exact_pair_away": pair_a_wins,
         "exact_pair_total": exact_pair_tot,
         "exact_pair_home_pct": round(pair_h_wins / exact_pair_tot * 100.0, 1) if exact_pair_tot > 0 else None,
-        "home_exact_pass": h_ex_all["pass"],
-        "home_exact_fail": h_ex_all["fail"],
-        "away_exact_pass": a_ex_all["pass"],
-        "away_exact_fail": a_ex_all["fail"],
+        "home_exact_pass": h_tot_pass,
+        "home_exact_fail": h_tot_fail,
+        "away_exact_pass": a_tot_pass,
+        "away_exact_fail": a_tot_fail,
+        "unique_match_count": unique_match_count,
+        "is_sparse_sample": bool(unique_match_count <= 2),
         "is_golden_pair": is_golden_pair,
         "model_disagree": model_disagree,
+    }
+
+    extra_away_disp = [] if same_both_sides else extra_away_sorted[:15]
+    extra_away_cnt_disp = 0 if same_both_sides else len(extra_away_raw)
+    formula_summary = (
+        f"共 {unique_match_count} 場不重複原場紀錄："
+        f"0.00 雙邊配對 主{pair_h_wins}:客{pair_a_wins}（{exact_pair_tot} 場）"
+        f" ＋ 額外單邊 主盤 {len(extra_home_raw)} 場({extra_h_pass}過/{extra_h_fail}未過)"
+        f" · 客盤 {extra_away_cnt_disp} 場({0 if same_both_sides else extra_a_pass}過/{0 if same_both_sides else extra_a_fail}未過)"
+        f" → 去重權重 主 {eff_u_h:.2f} vs 客 {eff_u_a:.2f}（中性先驗 {PRIOR_K_MAIN:.1f}）"
+    )
+
+    raw_evidence = {
+        "unique_match_count": unique_match_count,
+        "is_sparse_sample": bool(unique_match_count <= 2),
+        "pair_total": exact_pair_tot,
+        "pair_home_wins": pair_h_wins,
+        "pair_away_wins": pair_a_wins,
+        "extra_home_total": len(extra_home_raw),
+        "extra_home_pass": extra_h_pass,
+        "extra_home_fail": extra_h_fail,
+        "extra_away_total": extra_away_cnt_disp,
+        "extra_away_pass": 0 if same_both_sides else extra_a_pass,
+        "extra_away_fail": 0 if same_both_sides else extra_a_fail,
+        "same_league_count": len(same_lg_ev_ids),
+        "eff_home_weight": round(eff_u_h, 2),
+        "eff_away_weight": round(eff_u_a, 2),
+        "prior_weight": PRIOR_K_MAIN,
+        "formula_summary": formula_summary,
+        "pair_matches": all_pair_matches[:25],
+        "extra_home_matches": extra_home_sorted[:15],
+        "extra_away_matches": extra_away_disp,
     }
 
     reasons: List[str] = []
@@ -832,22 +1057,18 @@ def predict_fixture_with_ab_engine(
         reasons.append(
             f"精確雙邊原始盤配對（0.00 誤差）：共 {exact_pair_tot} 場，主邊勝出 {pair_h_wins} 次 vs 客邊勝出 {pair_a_wins} 次"
         )
-    if h_ex_all["pass"] + h_ex_all["fail"] > 0:
-        hp_r = round(h_ex_all["pass"] / (h_ex_all["pass"] + h_ex_all["fail"]) * 100.0)
+    if len(extra_home_raw) > 0:
+        hp_r = round(extra_h_pass / len(extra_home_raw) * 100.0)
         reasons.append(
-            f"主盤 {home_line}@{home_odds:.2f} 精確紀錄：剔勝出 {h_ex_all['pass']} 次 / 未過 {h_ex_all['fail']} 次（過關率 {hp_r}%）"
+            f"額外單邊主盤 [{home_line}]@{home_odds:.2f}（已扣配對去重）：{len(extra_home_raw)} 場，過關 {extra_h_pass} 次 / 未過 {extra_h_fail} 次（{hp_r}%）"
         )
-    if a_ex_all["pass"] + a_ex_all["fail"] > 0:
-        ap_r = round(a_ex_all["pass"] / (a_ex_all["pass"] + a_ex_all["fail"]) * 100.0)
+    if extra_away_cnt_disp > 0:
+        ap_r = round(extra_a_pass / extra_away_cnt_disp * 100.0)
         reasons.append(
-            f"客盤 {away_line}@{away_odds:.2f} 精確紀錄：剔勝出 {a_ex_all['pass']} 次 / 未過 {a_ex_all['fail']} 次（過關率 {ap_r}%）"
+            f"額外單邊客盤 [{away_line}]@{away_odds:.2f}（已扣配對去重）：{extra_away_cnt_disp} 場，過關 {extra_a_pass} 次 / 未過 {extra_a_fail} 次（{ap_r}%）"
         )
-    if model_ref:
-        reasons.append(
-            f"聯賽實力模型 ({home_team} vs {away_team})：主盤 {model_ref['home_prob_pct']}% vs 客盤 {model_ref['away_prob_pct']}%（預期入球 {model_ref['expected_goals']['home']}-{model_ref['expected_goals']['away']}）"
-        )
-    if model_disagree:
-        reasons.append("⚠️ 留意：截圖盤口紀錄與聯賽實力模型方向相反，建議保守或跳過")
+    if unique_match_count <= 2 and unique_match_count > 0:
+        reasons.append(f"⚠️ 樣本偏少：全庫僅搵到 {unique_match_count} 場不重複原場紀錄，建議先觀望或等儲多啲截圖")
     if not reasons:
         reasons.append("此精確盤口賠率喺資料庫暫未有足夠歷史樣本（建議先觀望）")
 
@@ -916,8 +1137,9 @@ def predict_fixture_with_ab_engine(
         "recommendation": recommendation,
         "rec_label": rec_label,
         "confidence_tier": conf_tier,
-        "sample_strength": "高" if (exact_pair_tot >= 3 or exact_uncond_tot >= 12) else ("中" if exact_uncond_tot >= 5 or model_ref else "低（待積累樣本）"),
+        "sample_strength": "高" if (exact_pair_tot >= 3 or unique_match_count >= 10) else ("中" if unique_match_count >= 4 else f"低（僅 {unique_match_count} 場）"),
         "direct_odds_summary": direct_odds_summary,
+        "raw_evidence": raw_evidence,
         "odds_polarity": odds_polarity,
         "ab_prediction": {
             "predicted_code": pred_code,
@@ -932,7 +1154,7 @@ def predict_fixture_with_ab_engine(
         "ab_flip_alert": ab_flip_alert,
         "home_prev_match": home_prev,
         "away_prev_match": away_prev,
-        "pair_matches": pair_matches[:8],
+        "pair_matches": pair_matches[:15],
         "reasons": reasons,
         "model_ref": model_ref,
         "hist_line_ref": hist_line_ref,

@@ -624,6 +624,8 @@ export interface UpcomingAnalysisMatch {
     home_exact_fail: number;
     away_exact_pass: number;
     away_exact_fail: number;
+    unique_match_count?: number;
+    is_sparse_sample?: boolean;
     is_golden_pair: boolean;
     model_disagree: boolean;
   };
@@ -687,6 +689,7 @@ export interface UpcomingAnalysisMatch {
   ab_flip_alert?: boolean;
   home_prev_match?: TeamPrevOpeningMatch | null;
   away_prev_match?: TeamPrevOpeningMatch | null;
+  raw_evidence?: RawEvidenceData | null;
   pair_matches: {
     date: string;
     league: string;
@@ -759,6 +762,72 @@ export interface PatternLookupResponse {
   } | null;
 }
 
+export interface RawEvidencePairMatch {
+  id?: number;
+  date: string;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: number;
+  away_line: string;
+  away_odds: number;
+  result: 'HOME_WIN' | 'AWAY_WIN' | string;
+  code?: 'A' | 'B' | string | null;
+  match_type: string;
+  mapped_side_won: '主' | '客' | string;
+}
+
+export interface RawEvidenceExtraMatch {
+  id?: number;
+  date: string;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: number;
+  away_line: string;
+  away_odds: number;
+  result: 'HOME_WIN' | 'AWAY_WIN' | string;
+  code?: 'A' | 'B' | string | null;
+  matched_as: '主' | '客' | string;
+  matched_side_won: boolean;
+}
+
+export interface RawEvidenceData {
+  unique_match_count: number;
+  is_sparse_sample: boolean;
+  pair_total: number;
+  pair_home_wins: number;
+  pair_away_wins: number;
+  extra_home_total: number;
+  extra_home_pass: number;
+  extra_home_fail: number;
+  extra_away_total: number;
+  extra_away_pass: number;
+  extra_away_fail: number;
+  same_league_count: number;
+  eff_home_weight: number;
+  eff_away_weight: number;
+  prior_weight: number;
+  formula_summary: string;
+  pair_matches: RawEvidencePairMatch[];
+  extra_home_matches: RawEvidenceExtraMatch[];
+  extra_away_matches: RawEvidenceExtraMatch[];
+}
+
+export interface SimPickLiveRecalc {
+  home_prob_pct: number;
+  away_prob_pct: number;
+  win_prob_pct: number;
+  recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
+  rec_label: string;
+  confidence_tier: string;
+  is_golden_pair: boolean;
+  unique_match_count: number;
+  is_sparse_sample: boolean;
+}
+
 export interface SimPick {
   id: number;
   batch_id: number;
@@ -785,6 +854,8 @@ export interface SimPick {
   is_winner_hit: number | null;
   is_code_hit: number | null;
   synced_to_patterns: number;
+  raw_evidence?: RawEvidenceData | null;
+  live_recalc?: SimPickLiveRecalc | null;
 }
 
 export interface SimBatch {

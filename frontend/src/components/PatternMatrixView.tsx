@@ -27,6 +27,7 @@ import type {
 import { KpiCard } from './FormBadges';
 import { AbBreakdownPanel } from './AbBreakdownPanel';
 import { GoldenPairsView } from './GoldenPairsView';
+import { RawEvidenceDrawer } from './RawEvidenceDrawer';
 
 const ALL_LINES_OPTIONS = [
   '0', '0/-0.5', '0/+0.5', '-0.5', '+0.5', '-0.5/-1', '+0.5/+1',
@@ -927,6 +928,11 @@ export const PatternMatrixView: React.FC = () => {
                               ★ 黃金配對
                             </span>
                           )}
+                          {dos?.is_sparse_sample && (dos?.unique_match_count ?? 0) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/40 font-bold num text-[10px]">
+                              ⚠️ 僅 {dos.unique_match_count} 場
+                            </span>
+                          )}
                           {dos?.model_disagree && lockMode === 'AUTO' && (
                             <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/40 font-bold text-[10px]">
                               ⚠️ 實力相反
@@ -1109,6 +1115,15 @@ export const PatternMatrixView: React.FC = () => {
                       </div>
                     ))}
                   </div>
+
+                  {/* 3b. Expandable Raw Data Evidence Supporting This % */}
+                  <RawEvidenceDrawer
+                    evidence={m.raw_evidence}
+                    homeLine={m.home_line}
+                    homeOdds={m.home_odds}
+                    awayLine={m.away_line}
+                    awayOdds={m.away_odds}
+                  />
 
                   {/* 4. Independent Collapsible A/B Reference Drawer (NEVER interferes with Main %!) */}
                   <div className="bg-[#0a0e17] border border-slate-800/90 rounded-xl overflow-hidden">

@@ -13,6 +13,7 @@ import { api } from '../api';
 import { extractOcrAndColorGridInBrowser } from '../browserOcr';
 import type { HistoricalValidationResponse, SimulatorOverviewResponse } from '../types';
 import { KpiCard } from './FormBadges';
+import { RawEvidenceDrawer } from './RawEvidenceDrawer';
 
 const ALL_LINES = [
   '0', '0/-0.5', '0/+0.5', '-0.5', '+0.5', '-0.5/-1', '+0.5/+1',
@@ -588,7 +589,17 @@ export const SimulatorView: React.FC = () => {
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {p.live_recalc?.is_golden_pair && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/45 text-[10px] font-black">
+                              ★ 黃金配對
+                            </span>
+                          )}
+                          {p.live_recalc?.is_sparse_sample && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-bold num">
+                              ⚠️ 僅 {p.live_recalc.unique_match_count} 場
+                            </span>
+                          )}
                           <span
                             className={`px-2.5 py-0.5 rounded-lg text-xs font-black num border ${
                               p.predicted_side === 'HOME'
@@ -604,6 +615,15 @@ export const SimulatorView: React.FC = () => {
                               ? `鎖定買客 (${p.predicted_win_prob}%)`
                               : `五五波 (${p.predicted_win_prob}%)`}
                           </span>
+                          {p.live_recalc &&
+                            Math.abs(p.predicted_win_prob - p.live_recalc.win_prob_pct) >= 2.0 && (
+                              <span
+                                className="px-2 py-0.5 rounded-lg text-[10px] font-black num bg-amber-500/15 text-amber-200 border border-amber-500/40"
+                                title="舊版鎖定數值曾重複計算同一場；此為去重後最新計算"
+                              >
+                                去重後 {p.live_recalc.win_prob_pct}%
+                              </span>
+                            )}
                           <button
                             type="button"
                             onClick={() => handleDeletePick(p.id)}
@@ -662,6 +682,18 @@ export const SimulatorView: React.FC = () => {
                           )}
                         </div>
                       </div>
+
+                      {/* Expandable Raw Data Evidence Supporting This % */}
+                      <RawEvidenceDrawer
+                        evidence={p.raw_evidence}
+                        homeLine={p.home_line}
+                        homeOdds={p.home_odds}
+                        awayLine={p.away_line}
+                        awayOdds={p.away_odds}
+                        lockedProb={p.predicted_win_prob}
+                        lockedSide={p.predicted_side}
+                        liveRecalc={p.live_recalc}
+                      />
 
                       {/* Verification Controls or Result Banner */}
                       {isVerified ? (
