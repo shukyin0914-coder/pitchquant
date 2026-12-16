@@ -578,23 +578,22 @@ export const SimulatorView: React.FC = () => {
                           <span className="num text-slate-500">
                             {p.match_date} {p.kickoff_time || ''}
                           </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-md font-black num border ${
-                              p.predicted_code === 'A'
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
-                                : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
-                            }`}
-                          >
-                            判定 {p.predicted_code} ({p.predicted_code === 'A' ? p.prob_a_pct : p.prob_b_pct}%)
-                          </span>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {p.live_recalc?.is_golden_pair && (
+                          {p.live_recalc?.is_super_golden ? (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-400/25 text-amber-200 border border-amber-400/60 text-[10px] font-black">
+                              ★★ 超級黃金 ≥70%
+                            </span>
+                          ) : p.live_recalc?.is_same_dir_golden ? (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/25 text-amber-200 border border-amber-400/55 text-[10px] font-black">
+                              ★★ 黃金+同主客全勝
+                            </span>
+                          ) : p.live_recalc?.is_golden_pair ? (
                             <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/45 text-[10px] font-black">
                               ★ 黃金配對
                             </span>
-                          )}
+                          ) : null}
                           {p.live_recalc?.is_sparse_sample && (
                             <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-bold num">
                               ⚠️ 僅 {p.live_recalc.unique_match_count} 場
@@ -731,7 +730,7 @@ export const SimulatorView: React.FC = () => {
                       ) : (
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/70">
                           <div className="inline-flex items-center gap-1 text-xs">
-                            <span className="text-[11px] text-slate-500 mr-1">實際代碼：</span>
+                            <span className="text-[10px] text-slate-500 mr-0.5">代碼(可選)：</span>
                             {(['A', 'B'] as const).map((cd) => (
                               <button
                                 key={cd}
@@ -742,12 +741,12 @@ export const SimulatorView: React.FC = () => {
                                     [p.id]: prev[p.id] === cd ? '' : cd,
                                   }))
                                 }
-                                className={`px-2.5 py-1 rounded-lg font-black border cursor-pointer touch-manipulation ${
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-bold border cursor-pointer touch-manipulation ${
                                   chosenCode === cd
                                     ? cd === 'A'
                                       ? 'bg-amber-500/25 text-amber-200 border-amber-400'
                                       : 'bg-violet-500/25 text-violet-200 border-violet-400'
-                                    : 'bg-slate-900 text-slate-400 border-slate-800'
+                                    : 'bg-slate-900/80 text-slate-500 border-slate-800'
                                 }`}
                               >
                                 {cd}

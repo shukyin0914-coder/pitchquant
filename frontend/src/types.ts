@@ -489,6 +489,21 @@ export interface PatternLineGroup {
   entries: PatternOddsEntry[];
 }
 
+export interface PendingRecordSuggestion {
+  home_prob_pct: number;
+  away_prob_pct: number;
+  win_prob_pct: number;
+  recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
+  rec_label: string;
+  confidence_tier: string;
+  is_golden_pair: boolean;
+  is_same_dir_golden?: boolean;
+  is_super_golden?: boolean;
+  unique_match_count: number;
+  is_sparse_sample: boolean;
+  raw_evidence?: RawEvidenceData | null;
+}
+
 export interface PatternRawRecord {
   id: number;
   source_image: string | null;
@@ -503,6 +518,7 @@ export interface PatternRawRecord {
   away_odds: number;
   result: string;
   zheng_fan: string | null;
+  suggestion?: PendingRecordSuggestion | null;
 }
 
 export interface LeagueOddsEntry {
@@ -627,6 +643,8 @@ export interface UpcomingAnalysisMatch {
     unique_match_count?: number;
     is_sparse_sample?: boolean;
     is_golden_pair: boolean;
+    is_same_dir_golden?: boolean;
+    is_super_golden?: boolean;
     model_disagree: boolean;
   };
   odds_polarity?: {
@@ -824,6 +842,8 @@ export interface SimPickLiveRecalc {
   rec_label: string;
   confidence_tier: string;
   is_golden_pair: boolean;
+  is_same_dir_golden?: boolean;
+  is_super_golden?: boolean;
   unique_match_count: number;
   is_sparse_sample: boolean;
 }
@@ -993,6 +1013,12 @@ export interface GoldenPairEntry {
   total: number;
   win_pct: number;
   is_golden: boolean;
+  as_home_wins?: number;
+  as_home_total?: number;
+  as_home_pct?: number | null;
+  as_away_wins?: number;
+  as_away_total?: number;
+  as_away_pct?: number | null;
   win_side_a_wins: number;
   win_side_b_wins: number;
   lose_side_a_wins: number;

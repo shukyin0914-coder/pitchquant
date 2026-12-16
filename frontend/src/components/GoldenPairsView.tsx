@@ -309,7 +309,7 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
                         <th className="py-2.5 px-3 text-left">見到呢組精確原始盤（0.00 誤差）</th>
                         <th className="py-2.5 px-3 text-left">應該買邊邊</th>
                         <th className="py-2.5 px-3 text-center">你資料庫歷史紀錄</th>
-                        <th className="py-2.5 px-3 text-left">A / B 盤過關極性</th>
+                        <th className="py-2.5 px-3 text-left">擺主 vs 擺客分拆</th>
                         <th className="py-2.5 px-2 text-right">明細</th>
                       </tr>
                     </thead>
@@ -356,18 +356,27 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
                               </td>
                               <td className="py-2.5 px-3 text-[11px] num">
                                 <div className="flex flex-wrap gap-1">
-                                  {p.a_pref && (
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                                      A：{p.a_pref}
+                                  {(p.as_home_total ?? 0) > 0 && (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded border ${
+                                        (p.as_home_wins ?? 0) >= 2 && p.as_home_wins === p.as_home_total
+                                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/45 font-bold'
+                                          : 'bg-slate-800/80 text-slate-300 border-slate-700'
+                                      }`}
+                                    >
+                                      擺主 {p.as_home_wins}/{p.as_home_total} ({p.as_home_pct}%)
                                     </span>
                                   )}
-                                  {p.b_pref && (
-                                    <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">
-                                      B：{p.b_pref}
+                                  {(p.as_away_total ?? 0) > 0 && (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded border ${
+                                        (p.as_away_wins ?? 0) >= 2 && p.as_away_wins === p.as_away_total
+                                          ? 'bg-sky-500/20 text-sky-300 border-sky-500/45 font-bold'
+                                          : 'bg-slate-800/80 text-slate-300 border-slate-700'
+                                      }`}
+                                    >
+                                      擺客 {p.as_away_wins}/{p.as_away_total} ({p.as_away_pct}%)
                                     </span>
-                                  )}
-                                  {!p.a_pref && !p.b_pref && (
-                                    <span className="text-slate-600">未標 A/B</span>
                                   )}
                                 </div>
                               </td>
@@ -441,14 +450,26 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
 
                           <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] num">
                             <div className="flex flex-wrap gap-1">
-                              {p.a_pref && (
-                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">
-                                  A：{p.a_pref}
+                              {(p.as_home_total ?? 0) > 0 && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded ${
+                                    (p.as_home_wins ?? 0) >= 2 && p.as_home_wins === p.as_home_total
+                                      ? 'bg-emerald-500/20 text-emerald-300 font-bold'
+                                      : 'bg-slate-800 text-slate-300'
+                                  }`}
+                                >
+                                  擺主 {p.as_home_wins}/{p.as_home_total} ({p.as_home_pct}%)
                                 </span>
                               )}
-                              {p.b_pref && (
-                                <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300">
-                                  B：{p.b_pref}
+                              {(p.as_away_total ?? 0) > 0 && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded ${
+                                    (p.as_away_wins ?? 0) >= 2 && p.as_away_wins === p.as_away_total
+                                      ? 'bg-sky-500/20 text-sky-300 font-bold'
+                                      : 'bg-slate-800 text-slate-300'
+                                  }`}
+                                >
+                                  擺客 {p.as_away_wins}/{p.as_away_total} ({p.as_away_pct}%)
                                 </span>
                               )}
                             </div>

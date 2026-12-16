@@ -969,23 +969,36 @@ def predict_fixture_with_ab_engine(
         exact_pair_tot >= 3 and (max(pair_h_wins, pair_a_wins) / exact_pair_tot) >= 0.75
     )
 
+    same_dir_hw = sum(
+        1 for m in all_pair_matches if m.get("match_type") == "完全同邊" and m.get("mapped_side_won") == "主"
+    )
+    same_dir_aw = sum(
+        1 for m in all_pair_matches if m.get("match_type") == "完全同邊" and m.get("mapped_side_won") == "客"
+    )
+    pick_same_w, pick_same_l = (same_dir_hw, same_dir_aw) if home_pct >= away_pct else (same_dir_aw, same_dir_hw)
+    is_same_dir_golden = bool(is_golden_pair and pick_same_w >= 2 and pick_same_l == 0)
+    is_super_golden = bool(is_golden_pair and win_prob_pct >= 70.0)
+
     if unique_match_count < 2:
         recommendation = "NEUTRAL"
         rec_label = f"樣本不足（僅 {unique_match_count} 場）" if unique_match_count == 1 else "暫無足夠截圖樣本"
-    elif home_pct >= 54.0:
+    elif home_pct >= 58.0:
         recommendation = "HOME"
         rec_label = f"買主：{home_team} [{home_line}]"
-    elif away_pct >= 54.0:
+    elif away_pct >= 58.0:
         recommendation = "AWAY"
         rec_label = f"買客：{away_team} [{away_line}]"
+    elif win_prob_pct >= 54.0:
+        recommendation = "NEUTRAL"
+        rec_label = "微傾向觀望（未達 58% 門檻）"
     else:
         recommendation = "NEUTRAL"
         rec_label = "五五波（截圖紀錄接近）"
 
     conf_tier = (
         "高"
-        if (is_golden_pair or (win_prob_pct >= 62.0 and unique_match_count >= 8))
-        else ("中" if (win_prob_pct >= 56.0 and unique_match_count >= 4) else "低")
+        if (is_golden_pair or (win_prob_pct >= 65.0 and unique_match_count >= 8))
+        else ("中" if (win_prob_pct >= 58.0 and unique_match_count >= 4) else "低")
     )
 
     ab_flip_alert = (
@@ -1014,6 +1027,10 @@ def predict_fixture_with_ab_engine(
         "unique_match_count": unique_match_count,
         "is_sparse_sample": bool(unique_match_count <= 2),
         "is_golden_pair": is_golden_pair,
+        "is_same_dir_golden": is_same_dir_golden,
+        "is_super_golden": is_super_golden,
+        "same_dir_home_wins": same_dir_hw,
+        "same_dir_away_wins": same_dir_aw,
         "model_disagree": model_disagree,
     }
 
@@ -1466,15 +1483,17 @@ def compute_golden_pairs_board(
         ab = normalize_ab_code(r.get("zheng_fan"))
         lg = str(r.get("league", "")).strip()
 
-        # 1. Canonical mirrored pair key (side-invariant!)
+        # 1. Canonical mirrored pair key (side-invariant!) + track Home vs Away placement breakdown
         s1 = (hl, ho)
         s2 = (al, ao)
         if s1 <= s2:
             key = (s1, s2)
             s1_won = hw
+            s1_is_home = True
         else:
             key = (s2, s1)
             s1_won = not hw
+            s1_is_home = False
 
         if key not in pair_buckets:
             pair_buckets[key] = {
@@ -1482,6 +1501,10 @@ def compute_golden_pairs_board(
                 "s2": key[1],
                 "s1_wins": 0,
                 "s2_wins": 0,
+                "s1_home_w": 0,
+                "s1_home_l": 0,
+                "s1_away_w": 0,
+                "s1_away_l": 0,
                 "s1_a_wins": 0,
                 "s1_b_wins": 0,
                 "s2_a_wins": 0,
@@ -1490,6 +1513,16 @@ def compute_golden_pairs_board(
                 "matches": [],
             }
         pb = pair_buckets[key]
+        if s1_is_home:
+            if s1_won:
+                pb["s1_home_w"] += 1
+            else:
+                pb["s1_home_l"] += 1
+        else:
+            if s1_won:
+                pb["s1_away_w"] += 1
+            else:
+                pb["s1_away_l"] += 1
         if s1_won:
             pb["s1_wins"] += 1
             if ab == "A":
@@ -1558,6 +1591,8 @@ def compute_golden_pairs_board(
             win_c, lose_c = pb["s1_wins"], pb["s2_wins"]
             win_a, win_b = pb["s1_a_wins"], pb["s1_b_wins"]
             lose_a, lose_b = pb["s2_a_wins"], pb["s2_b_wins"]
+            as_home_w, as_home_l = pb["s1_home_w"], pb["s1_home_l"]
+            as_away_w, as_away_l = pb["s1_away_w"], pb["s1_away_l"]
             matches_fmt = [
                 {**m, "win_side_won": bool(m["s1_won"])}
                 for m in reversed(pb["matches"])
@@ -1567,10 +1602,17 @@ def compute_golden_pairs_board(
             win_c, lose_c = pb["s2_wins"], pb["s1_wins"]
             win_a, win_b = pb["s2_a_wins"], pb["s2_b_wins"]
             lose_a, lose_b = pb["s1_a_wins"], pb["s1_b_wins"]
+            # When s1 was away, s2 was home (and won when s1 lost!)
+            as_home_w, as_home_l = pb["s1_away_l"], pb["s1_away_w"]
+            as_away_w, as_away_l = pb["s1_home_l"], pb["s1_home_w"]
             matches_fmt = [
                 {**m, "win_side_won": not bool(m["s1_won"])}
                 for m in reversed(pb["matches"])
             ]
+        as_home_t = as_home_w + as_home_l
+        as_away_t = as_away_w + as_away_l
+        as_home_pct = round(as_home_w / as_home_t * 100.0, 1) if as_home_t > 0 else None
+        as_away_pct = round(as_away_w / as_away_t * 100.0, 1) if as_away_t > 0 else None
         win_pct = round(win_c / tot * 100.0, 1)
         is_golden = bool(tot >= 3 and win_pct >= 75.0)
         if is_golden:
@@ -1622,6 +1664,12 @@ def compute_golden_pairs_board(
                 "total": tot,
                 "win_pct": win_pct,
                 "is_golden": is_golden,
+                "as_home_wins": as_home_w,
+                "as_home_total": as_home_t,
+                "as_home_pct": as_home_pct,
+                "as_away_wins": as_away_w,
+                "as_away_total": as_away_t,
+                "as_away_pct": as_away_pct,
                 "win_side_a_wins": win_a,
                 "win_side_b_wins": win_b,
                 "lose_side_a_wins": lose_a,

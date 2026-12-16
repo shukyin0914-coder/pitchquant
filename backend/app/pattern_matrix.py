@@ -239,6 +239,17 @@ def compute_pattern_matrix(
                 "SELECT * FROM hkjc_pattern_records WHERE result = 'PENDING' ORDER BY match_date DESC, id DESC LIMIT 100"
             ).fetchall()
         ]
+        # Reuse full decided rows for live pending suggestions (only query full set if a filter narrowed `rows`)
+        all_decided_for_pending = (
+            rows
+            if (not params)
+            else [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
+                ).fetchall()
+            ]
+        ) if pending_rows else []
         all_leagues = [str(r["league"]) for r in all_league_rows]
         available_league_counts = {str(r["league"]): int(r["cnt"]) for r in all_league_rows}
         total_raw_matches = sum(available_league_counts.values())
@@ -250,6 +261,41 @@ def compute_pattern_matrix(
         r["zheng_fan"] = normalize_ab_code(r.get("zheng_fan"))
     for pr in pending_rows:
         pr["zheng_fan"] = normalize_ab_code(pr.get("zheng_fan"))
+
+    # Enrich every pending match with live 0.00 pure-HKJC recommendation + Raw Data evidence!
+    if pending_rows:
+        pending_ctx = fit_ab_intelligence_context(all_decided_for_pending)
+        for pr in pending_rows:
+            try:
+                fx_norm = {
+                    "match_date": pr.get("match_date") or "",
+                    "kickoff_time": pr.get("kickoff_time"),
+                    "league": pr.get("league") or "",
+                    "home_team": pr.get("home_team") or "",
+                    "away_team": pr.get("away_team") or "",
+                    "home_line": normalize_hkjc_line(str(pr.get("home_line") or "")),
+                    "away_line": normalize_hkjc_line(str(pr.get("away_line") or "")),
+                    "home_odds": float(pr.get("home_odds") or 1.9),
+                    "away_odds": float(pr.get("away_odds") or 1.9),
+                }
+                pred = predict_fixture_with_ab_engine(fx_norm, pending_ctx, include_league_model=False)
+                dos = pred["direct_odds_summary"]
+                pr["suggestion"] = {
+                    "home_prob_pct": pred["home_prob_pct"],
+                    "away_prob_pct": pred["away_prob_pct"],
+                    "win_prob_pct": pred["win_prob_pct"],
+                    "recommendation": pred["recommendation"],
+                    "rec_label": pred["rec_label"],
+                    "confidence_tier": pred["confidence_tier"],
+                    "is_golden_pair": dos["is_golden_pair"],
+                    "is_same_dir_golden": dos["is_same_dir_golden"],
+                    "is_super_golden": dos["is_super_golden"],
+                    "unique_match_count": pred["raw_evidence"]["unique_match_count"],
+                    "is_sparse_sample": pred["raw_evidence"]["is_sparse_sample"],
+                    "raw_evidence": pred["raw_evidence"],
+                }
+            except Exception:
+                pr["suggestion"] = None
 
     by_line: Dict[str, Dict[str, Dict[str, Any]]] = defaultdict(dict)
     by_league_side: Dict[str, Dict[str, Dict[str, Dict[str, Dict[str, Any]]]]] = defaultdict(

@@ -101,8 +101,9 @@ export const PatternMatrixView: React.FC = () => {
   const [openAbDrawer, setOpenAbDrawer] = useState<Record<number, boolean>>({});
   const [saveAsPending, setSaveAsPending] = useState(true);
 
-  // Mode 2: Pending Settle A/B selection
+  // Mode 2: Pending Settle A/B selection + filter
   const [pendingCode, setPendingCode] = useState<Record<number, string>>({});
+  const [pendingFilter, setPendingFilter] = useState<'all' | 'recommended'>('all');
 
   // Mode 4: Batch Upload Annotated Screenshots
   const [uploading, setUploading] = useState(false);
@@ -923,11 +924,19 @@ export const PatternMatrixView: React.FC = () => {
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {dos?.is_golden_pair && (
+                          {dos?.is_super_golden ? (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-400/25 text-amber-200 border border-amber-400/60 font-black text-[10px]">
+                              ★★ 超級黃金 ≥70%
+                            </span>
+                          ) : dos?.is_same_dir_golden ? (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/25 text-amber-200 border border-amber-400/55 font-black text-[10px]">
+                              ★★ 黃金+同主客全勝
+                            </span>
+                          ) : dos?.is_golden_pair ? (
                             <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/45 font-black text-[10px]">
                               ★ 黃金配對
                             </span>
-                          )}
+                          ) : null}
                           {dos?.is_sparse_sample && (dos?.unique_match_count ?? 0) > 0 && (
                             <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/40 font-bold num text-[10px]">
                               ⚠️ 僅 {dos.unique_match_count} 場
@@ -1012,11 +1021,19 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {dos?.is_golden_pair && (
+                      {dos?.is_super_golden ? (
+                        <span className="px-2 py-1 rounded-xl text-xs font-black bg-amber-400/25 text-amber-200 border border-amber-400/65">
+                          ★★ 超級黃金 0.00 配對 (≥70%)
+                        </span>
+                      ) : dos?.is_same_dir_golden ? (
+                        <span className="px-2 py-1 rounded-xl text-xs font-black bg-amber-500/25 text-amber-200 border border-amber-400/55">
+                          ★★ 黃金配對＋同主客全勝
+                        </span>
+                      ) : dos?.is_golden_pair ? (
                         <span className="px-2 py-1 rounded-xl text-xs font-black bg-amber-500/20 text-amber-300 border border-amber-500/50">
                           ★ 黃金 0.00 配對
                         </span>
-                      )}
+                      ) : null}
                       {dos?.model_disagree && lockMode === 'AUTO' && (
                         <span className="px-2 py-1 rounded-xl text-xs font-bold bg-rose-500/15 text-rose-300 border border-rose-500/45">
                           ⚠️ 與實力模型相反
@@ -1294,60 +1311,211 @@ export const PatternMatrixView: React.FC = () => {
         </div>
       )}
 
-      {/* ================= MODE 2: PENDING RESULTS SETTLE QUEUE (NO DRAW/PUSH!) ================= */}
-      {mode === 'pending' && (
+      {/* ================= MODE 2: PENDING RESULTS SETTLE QUEUE (WITH LIVE 0.00 SUGGESTIONS!) ================= */}
+      {mode === 'pending' && (() => {
+        const allPending = data?.pending_records || [];
+        const recPending = allPending.filter(
+          (r) => r.suggestion && (r.suggestion.recommendation === 'HOME' || r.suggestion.recommendation === 'AWAY')
+        );
+        const visiblePending = pendingFilter === 'recommended' ? recPending : allPending;
+
+        return (
         <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-4">
-          <div>
-            <h2 className="text-base font-black text-slate-100 inline-flex items-center gap-2">
-              <Clock className="w-5 h-5 text-amber-400" /> 待補錄賽果清單 ({pendingCount})
-            </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              踢完波後可先標記代碼「A / B」，再一鍵按「主勝出 ✓」或「客勝出 ✓」（剔代表勝出），即時寫入盤路庫供日後問圖參考！
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-black text-slate-100 inline-flex items-center gap-2">
+                <Clock className="w-5 h-5 text-amber-400" /> 待補錄賽果清單 ({pendingCount})
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                每場已自動附上系統 0.00 盤口建議與 Raw Data 依據；完場直接撳「主勝出 ✓」或「客勝出 ✓」即可入庫（A/B 屬可選，唔使填都得）。
+              </p>
+            </div>
+
+            {allPending.length > 0 && (
+              <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-1 rounded-xl border border-slate-800 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setPendingFilter('all')}
+                  className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                    pendingFilter === 'all'
+                      ? 'bg-slate-800 text-slate-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  全部 ({allPending.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingFilter('recommended')}
+                  className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                    pendingFilter === 'recommended'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  ★ 只睇有建議 ({recPending.length})
+                </button>
+              </div>
+            )}
           </div>
 
-          {!data || data.pending_records.length === 0 ? (
+          {!data || visiblePending.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500 bg-[#0a0e17] border border-slate-800 rounded-xl">
-              目前冇待補錄賽事。喺「問圖分析」上傳截圖後，場次會自動出現喺呢度等你完場記數。
+              {allPending.length === 0
+                ? '目前冇待補錄賽事。喺「問圖分析」上傳截圖後，場次會自動出現喺呢度，即時睇建議兼完場記數。'
+                : '暫時未有達 58% 建議門檻嘅待補場次，可切返「全部」睇所有場次。'}
             </div>
           ) : (
             <div className="space-y-3">
-              {data.pending_records.map((r) => {
+              {visiblePending.map((r) => {
                 const codeVal = pendingCode[r.id] || '';
+                const sug = r.suggestion;
+                const isHomeRec = sug?.recommendation === 'HOME';
+                const isAwayRec = sug?.recommendation === 'AWAY';
+
                 return (
                   <div
                     key={r.id}
-                    className="bg-[#0a0e17] border border-slate-800 rounded-xl p-3.5 space-y-3"
+                    className={`bg-[#0a0e17] border rounded-xl p-3.5 space-y-3 ${
+                      sug?.is_super_golden || sug?.is_same_dir_golden
+                        ? 'border-amber-400/50'
+                        : sug?.is_golden_pair
+                        ? 'border-amber-500/35'
+                        : 'border-slate-800'
+                    }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-[11px] text-slate-400">
-                          {r.league} · <span className="num">{r.match_date} {r.kickoff_time || ''}</span>
-                        </div>
-                        <div className="text-sm font-bold text-slate-100 mt-0.5">
-                          {r.home_team}{' '}
-                          <span className="num text-slate-400">
-                            [{r.home_line}]@{r.home_odds.toFixed(2)}
-                          </span>{' '}
-                          vs {r.away_team}{' '}
-                          <span className="num text-slate-400">
-                            [{r.away_line}]@{r.away_odds.toFixed(2)}
+                    {/* Header + Live System Suggestion Badge */}
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                          <span className="font-semibold text-slate-300">{r.league}</span>
+                          <span className="num">
+                            · {r.match_date} {r.kickoff_time || ''}
                           </span>
                         </div>
+                        <div className="text-sm font-black text-slate-100 mt-0.5">
+                          {r.home_team} <span className="text-slate-500 font-normal text-xs">vs</span> {r.away_team}
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteRaw(r.id)}
-                        className="shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-900/90 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 active:scale-90 active:bg-rose-500/20 active:text-rose-300 cursor-pointer touch-manipulation transition"
-                        title="移除"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {sug?.is_super_golden ? (
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-400/25 text-amber-200 border border-amber-400/60 text-[10px] font-black">
+                            ★★ 超級黃金 ≥70%
+                          </span>
+                        ) : sug?.is_same_dir_golden ? (
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-500/25 text-amber-200 border border-amber-400/55 text-[10px] font-black">
+                            ★★ 黃金+同主客全勝
+                          </span>
+                        ) : sug?.is_golden_pair ? (
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/45 text-[10px] font-black">
+                            ★ 黃金配對
+                          </span>
+                        ) : null}
+
+                        {sug?.is_sparse_sample && sug.unique_match_count > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10px] font-bold num">
+                            ⚠️ 僅 {sug.unique_match_count} 場
+                          </span>
+                        )}
+
+                        {sug && (
+                          <span
+                            className={`px-2.5 py-1 rounded-lg text-xs font-black num border ${
+                              isHomeRec
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                                : isAwayRec
+                                ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
+                                : 'bg-slate-800/90 text-slate-300 border-slate-700'
+                            }`}
+                          >
+                            {isHomeRec
+                              ? `建議買主 (${sug.home_prob_pct}%)`
+                              : isAwayRec
+                              ? `建議買客 (${sug.away_prob_pct}%)`
+                              : sug.unique_match_count < 2
+                              ? sug.rec_label
+                              : `觀望 (${sug.win_prob_pct}%)`}
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRaw(r.id)}
+                          className="shrink-0 min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-xl bg-slate-900/90 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 active:scale-90 cursor-pointer touch-manipulation transition"
+                          title="移除"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
+                    {/* Home vs Away Compact Odds & Win% Boxes */}
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div
+                        className={`p-2.5 rounded-xl border ${
+                          isHomeRec
+                            ? 'bg-emerald-500/12 border-emerald-500/50'
+                            : 'bg-[#121826] border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] text-slate-300 font-bold truncate">主 {r.home_team}</span>
+                          {sug && (
+                            <span
+                              className={`num text-[11px] font-black shrink-0 ${
+                                isHomeRec ? 'text-emerald-300' : 'text-slate-400'
+                              }`}
+                            >
+                              {sug.home_prob_pct}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="num text-slate-100 font-black mt-0.5">
+                          [{r.home_line}] @{r.home_odds.toFixed(2)}
+                        </div>
+                      </div>
+
+                      <div
+                        className={`p-2.5 rounded-xl border ${
+                          isAwayRec
+                            ? 'bg-sky-500/12 border-sky-500/50'
+                            : 'bg-[#121826] border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] text-slate-300 font-bold truncate">客 {r.away_team}</span>
+                          {sug && (
+                            <span
+                              className={`num text-[11px] font-black shrink-0 ${
+                                isAwayRec ? 'text-sky-300' : 'text-slate-400'
+                              }`}
+                            >
+                              {sug.away_prob_pct}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="num text-slate-100 font-black mt-0.5">
+                          [{r.away_line}] @{r.away_odds.toFixed(2)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Expandable Raw Data Supporting This Suggestion */}
+                    {sug?.raw_evidence && (
+                      <RawEvidenceDrawer
+                        evidence={sug.raw_evidence}
+                        homeLine={r.home_line}
+                        homeOdds={r.home_odds}
+                        awayLine={r.away_line}
+                        awayOdds={r.away_odds}
+                      />
+                    )}
+
+                    {/* 1-Tap Settle Controls (A/B neatly optional) */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
                       <div className="inline-flex items-center gap-1 text-xs">
-                        <span className="text-slate-500 text-[11px] mr-1">代碼：</span>
+                        <span className="text-slate-500 text-[10px] mr-0.5">代碼(可選)：</span>
                         {(['A', 'B'] as const).map((tag) => (
                           <button
                             key={tag}
@@ -1355,12 +1523,12 @@ export const PatternMatrixView: React.FC = () => {
                             onClick={() =>
                               setPendingCode((p) => ({ ...p, [r.id]: p[r.id] === tag ? '' : tag }))
                             }
-                            className={`px-3 py-1 rounded-lg font-black border cursor-pointer touch-manipulation ${
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold border cursor-pointer touch-manipulation ${
                               codeVal === tag
                                 ? tag === 'A'
                                   ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
                                   : 'bg-violet-500/25 text-violet-200 border-violet-400/60'
-                                : 'bg-slate-900 text-slate-400 border-slate-800'
+                                : 'bg-slate-900/80 text-slate-500 border-slate-800'
                             }`}
                           >
                             {tag}
@@ -1391,7 +1559,8 @@ export const PatternMatrixView: React.FC = () => {
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* ================= MODE 3: PATTERN MATRIX + STRICT 0.00-ERROR QUICK LOOKUP ================= */}
       {mode === 'matrix' && (

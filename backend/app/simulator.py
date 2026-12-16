@@ -253,6 +253,8 @@ def get_simulator_overview() -> Dict[str, Any]:
                     "rec_label": live_pred["rec_label"],
                     "confidence_tier": live_pred["confidence_tier"],
                     "is_golden_pair": live_pred["direct_odds_summary"]["is_golden_pair"],
+                    "is_same_dir_golden": live_pred["direct_odds_summary"]["is_same_dir_golden"],
+                    "is_super_golden": live_pred["direct_odds_summary"]["is_super_golden"],
                     "unique_match_count": live_pred["raw_evidence"]["unique_match_count"],
                     "is_sparse_sample": live_pred["raw_evidence"]["is_sparse_sample"],
                 }
