@@ -1513,6 +1513,7 @@ def compute_golden_pairs_board(
 
     pair_buckets: Dict[Tuple[Tuple[str, str], Tuple[str, str]], Dict[str, Any]] = {}
     side_buckets: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    league_ab_timeline: Dict[str, List[Tuple[str, int, str]]] = defaultdict(list)
 
     for r in decided:
         hl = str(r.get("home_line", "")).strip()
@@ -1524,6 +1525,8 @@ def compute_golden_pairs_board(
         hw = r["result"] == "HOME_WIN"
         ab = normalize_ab_code(r.get("zheng_fan"))
         lg = str(r.get("league", "")).strip()
+        if ab in ("A", "B") and lg:
+            league_ab_timeline[lg].append((str(r.get("match_date", "")), int(r.get("id", 0) or 0), ab))
 
         # 1. Canonical mirrored pair key (side-invariant!) + track Home vs Away placement breakdown
         s1 = (hl, ho)
@@ -1595,7 +1598,7 @@ def compute_golden_pairs_board(
             }
         )
 
-        # 2. Single-side exact [line]@odds polarity table (100% side-invariant!)
+        # 2. Single-side exact [line]@odds polarity & winning-odds A/B password dictionary (100% side-invariant!)
         for ln_s, od_s, won in ((hl, ho, hw), (al, ao, not hw)):
             sk = (ln_s, od_s)
             if sk not in side_buckets:
@@ -1608,6 +1611,7 @@ def compute_golden_pairs_board(
                     "a_fail": 0,
                     "b_pass": 0,
                     "b_fail": 0,
+                    "win_matches": [],
                 }
             sb = side_buckets[sk]
             if won:
@@ -1616,6 +1620,22 @@ def compute_golden_pairs_board(
                     sb["a_pass"] += 1
                 elif ab == "B":
                     sb["b_pass"] += 1
+                if ab in ("A", "B"):
+                    sb["win_matches"].append(
+                        {
+                            "id": int(r["id"]),
+                            "date": str(r.get("match_date", "")),
+                            "league": lg,
+                            "home_team": str(r.get("home_team", "")),
+                            "away_team": str(r.get("away_team", "")),
+                            "home_line": hl,
+                            "home_odds": ho,
+                            "away_line": al,
+                            "away_odds": ao,
+                            "result": r["result"],
+                            "zheng_fan": ab,
+                        }
+                    )
             else:
                 sb["fail_count"] += 1
                 if ab == "A":
@@ -1768,11 +1788,101 @@ def compute_golden_pairs_board(
         )
     polarity_out.sort(key=lambda x: (-x["ab_gap_pct"], -x["total"]))
 
+    # 3. Friend's Winning-Odds A/B Password Dictionary (成功過關讓球倍率 A/B 密碼表)
+    # Answers: When [line]@odds PASSED (✓), how many times was it labeled A vs B?
+    ab_pass_dictionary: List[Dict[str, Any]] = []
+    strong_a_cnt = 0
+    strong_b_cnt = 0
+    for sb in side_buckets.values():
+        ab_win_tot = sb["a_pass"] + sb["b_pass"]
+        if ab_win_tot < 1:
+            continue
+        an = sb["a_pass"] + sb["a_fail"]
+        bn = sb["b_pass"] + sb["b_fail"]
+        ap = round(sb["a_pass"] / an * 100.0, 1) if an > 0 else None
+        bp = round(sb["b_pass"] / bn * 100.0, 1) if bn > 0 else None
+        gap = round(abs(ap - bp), 1) if (ap is not None and bp is not None) else 0.0
+        a_share = round(sb["a_pass"] / ab_win_tot * 100.0, 1)
+        b_share = round(sb["b_pass"] / ab_win_tot * 100.0, 1)
+        if sb["a_pass"] > sb["b_pass"] and a_share >= 65.0:
+            dict_side = "A"
+        elif sb["b_pass"] > sb["a_pass"] and b_share >= 65.0:
+            dict_side = "B"
+        else:
+            dict_side = "MIXED"
+        is_strong = bool(ab_win_tot >= 3 and max(a_share, b_share) >= 70.0)
+        if is_strong and dict_side == "A":
+            strong_a_cnt += 1
+        elif is_strong and dict_side == "B":
+            strong_b_cnt += 1
+        wm_sorted = sorted(sb["win_matches"], key=lambda x: (x["date"], x["id"]), reverse=True)[:20]
+        ab_pass_dictionary.append(
+            {
+                "key": f"{sb['line']}@{sb['odds_str']}",
+                "line": sb["line"],
+                "odds_str": sb["odds_str"],
+                "a_pass": sb["a_pass"],
+                "b_pass": sb["b_pass"],
+                "ab_pass_total": ab_win_tot,
+                "a_pass_share_pct": a_share,
+                "b_pass_share_pct": b_share,
+                "a_total": an,
+                "a_win_pct": ap,
+                "b_total": bn,
+                "b_win_pct": bp,
+                "ab_gap_pct": gap,
+                "dict_side": dict_side,
+                "is_strong": is_strong,
+                "win_matches": wm_sorted,
+            }
+        )
+    ab_pass_dictionary.sort(
+        key=lambda x: (
+            not x["is_strong"],
+            -max(x["a_pass"], x["b_pass"]),
+            -max(x["a_pass_share_pct"], x["b_pass_share_pct"]),
+            -x["ab_pass_total"],
+        )
+    )
+
+    # 4. League Recent A/B Regime (for quick scouting alongside early-match results)
+    league_recent_regime: List[Dict[str, Any]] = []
+    for lg_name, evs in league_ab_timeline.items():
+        if len(evs) < 3:
+            continue
+        evs_sorted = sorted(evs, key=lambda x: (x[0], x[1]))
+        ca = sum(1 for _, _, c in evs_sorted if c == "A")
+        cb = len(evs_sorted) - ca
+        dom = "A" if ca >= cb else "B"
+        dom_pct = round(max(ca, cb) / len(evs_sorted) * 100.0, 1)
+        recent_5 = [c for _, _, c in reversed(evs_sorted[-5:])]
+        league_recent_regime.append(
+            {
+                "league": lg_name,
+                "a_count": ca,
+                "b_count": cb,
+                "total": len(evs_sorted),
+                "dominant_code": dom,
+                "dominant_pct": dom_pct,
+                "latest_code": evs_sorted[-1][2],
+                "latest_date": evs_sorted[-1][0],
+                "recent_codes": recent_5,
+            }
+        )
+    league_recent_regime.sort(key=lambda x: (-x["total"], -x["dominant_pct"]))
+
+    total_ab_labeled = sum(1 for r in decided if normalize_ab_code(r.get("zheng_fan")) in ("A", "B"))
+
     return {
         "total_decided_matches": len(decided),
+        "total_ab_labeled": total_ab_labeled,
         "total_unique_pairs": len(pairs_out),
         "golden_pairs_count": golden_count,
+        "strong_a_dict_count": strong_a_cnt,
+        "strong_b_dict_count": strong_b_cnt,
         "available_leagues": all_leagues,
         "pairs": pairs_out,
         "side_polarity": polarity_out,
+        "ab_pass_dictionary": ab_pass_dictionary,
+        "league_recent_regime": league_recent_regime,
     }

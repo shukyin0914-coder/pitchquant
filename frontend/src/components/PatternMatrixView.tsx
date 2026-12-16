@@ -100,6 +100,32 @@ export const PatternMatrixView: React.FC = () => {
   const [askCodeLocks, setAskCodeLocks] = useState<Record<number, 'AUTO' | 'A' | 'B'>>({});
   const [openAbDrawer, setOpenAbDrawer] = useState<Record<number, boolean>>({});
   const [saveAsPending, setSaveAsPending] = useState(true);
+  const [goldenSubTab, setGoldenSubTab] = useState<'pairs' | 'dict'>('pairs');
+  const [leagueCodeLocks, setLeagueCodeLocks] = useState<Record<string, 'A' | 'B'>>(() => {
+    try {
+      const raw = localStorage.getItem('pq_league_ab_locks');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const handleLockLeagueCode = (league: string, code: 'A' | 'B' | null) => {
+    setLeagueCodeLocks((prev) => {
+      const next = { ...prev };
+      if (!code) {
+        delete next[league];
+      } else {
+        next[league] = code;
+      }
+      try {
+        localStorage.setItem('pq_league_ab_locks', JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  };
 
   // Mode 2: Pending Settle A/B selection + filter
   const [pendingCode, setPendingCode] = useState<Record<number, string>>({});
@@ -749,7 +775,7 @@ export const PatternMatrixView: React.FC = () => {
       <div className="grid grid-cols-5 gap-1 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
         {[
           { id: 'ask', label: '問圖分析', icon: Camera },
-          { id: 'golden', label: '黃金配對', icon: Trophy },
+          { id: 'golden', label: '黃金/密碼表', icon: Trophy },
           { id: 'pending', label: pendingCount > 0 ? `待補(${pendingCount})` : '待補錄', icon: Clock },
           { id: 'matrix', label: '盤路大表', icon: Grid3X3 },
           { id: 'upload', label: '上傳入庫', icon: ImagePlus },
@@ -777,23 +803,63 @@ export const PatternMatrixView: React.FC = () => {
         })}
       </div>
 
-      {/* ================= MODE: LIVE 0.00 GOLDEN PAIRS & SIDE-INVARIANT A/B POLARITY BOARD ================= */}
+      {/* ================= MODE: LIVE 0.00 GOLDEN PAIRS & A/B PASSWORD DICTIONARY ================= */}
       {mode === 'golden' && (
-        <GoldenPairsView refreshSignal={boardRefreshTick} onDataMutated={loadMatrix} />
+        <GoldenPairsView
+          refreshSignal={boardRefreshTick}
+          onDataMutated={loadMatrix}
+          initialSubTab={goldenSubTab}
+          leagueCodeLocks={leagueCodeLocks}
+          onLockLeagueCode={handleLockLeagueCode}
+          onGoToAsk={() => setMode('ask')}
+        />
       )}
 
       {/* ================= MODE 1: ASK UPCOMING SCREENSHOT (100% PURE HKJC DB) ================= */}
       {mode === 'ask' && (
         <div className="space-y-4">
           <div className="bg-gradient-to-br from-[#132033] via-[#121826] to-[#0d1320] border border-emerald-500/35 rounded-2xl p-4 sm:p-5 space-y-3.5">
-            <div>
-              <h2 className="text-base font-black text-emerald-300 inline-flex items-center gap-2">
-                <Camera className="w-5 h-5" /> 截圖問盤（純馬會 0.00 精確對照）
-              </h2>
-              <p className="text-xs text-slate-400 mt-1">
-                只用你嘅馬會截圖庫，自動篩出 ★ 黃金配對 與 ⚡ 聯賽×極性共振。
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-black text-emerald-300 inline-flex items-center gap-2">
+                  <Camera className="w-5 h-5" /> 截圖問盤（純馬會 0.00 精確對照）
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  只用你嘅馬會截圖庫，自動篩出 ★ 黃金配對 與 ⚡ 聯賽×極性共振。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setGoldenSubTab('dict');
+                  setMode('golden');
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-300 text-xs font-black cursor-pointer touch-manipulation"
+              >
+                📖 早場探路 / A·B 密碼表 →
+              </button>
             </div>
+
+            {Object.keys(leagueCodeLocks).length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0a0e17] border border-amber-500/35 text-xs">
+                <span className="text-[11px] text-amber-200 font-bold">早場探路已鎖定：</span>
+                {Object.entries(leagueCodeLocks).map(([lg, cd]) => (
+                  <button
+                    key={lg}
+                    type="button"
+                    onClick={() => handleLockLeagueCode(lg, null)}
+                    title="撳一下解除呢個聯賽鎖定"
+                    className={`px-2 py-0.5 rounded-lg text-[11px] font-black border cursor-pointer touch-manipulation ${
+                      cd === 'A'
+                        ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
+                        : 'bg-violet-500/25 text-violet-200 border-violet-400/60'
+                    }`}
+                  >
+                    🔒 {lg} → 只睇 {cd} 盤 ×
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="space-y-2.5">
               <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#00d084] hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition shadow-lg shadow-emerald-500/20 touch-manipulation">
@@ -884,7 +950,10 @@ export const PatternMatrixView: React.FC = () => {
 
                 <div className="space-y-1.5">
                   {askResult.results.map((m, idx) => {
-                    const lockMode = askCodeLocks[idx] || 'AUTO';
+                    const lgLock = leagueCodeLocks[m.league];
+                    const lockMode: 'AUTO' | 'A' | 'B' =
+                      askCodeLocks[idx] !== undefined ? askCodeLocks[idx] : lgLock || 'AUTO';
+                    const isFromLeagueLock = askCodeLocks[idx] === undefined && !!lgLock;
                     const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
                     const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
                     const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
@@ -895,7 +964,11 @@ export const PatternMatrixView: React.FC = () => {
                       <div
                         key={`rank_${idx}`}
                         className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                          dos?.is_golden_pair
+                          isFromLeagueLock
+                            ? lockMode === 'A'
+                              ? 'bg-amber-500/12 border-amber-400/50'
+                              : 'bg-violet-500/12 border-violet-400/50'
+                            : dos?.is_golden_pair
                             ? 'bg-emerald-500/15 border-emerald-500/50'
                             : idx === 0
                             ? 'bg-sky-500/10 border-sky-500/35'
@@ -924,7 +997,17 @@ export const PatternMatrixView: React.FC = () => {
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {m.league_polarity_signal?.is_dual_core ? (
+                          {lockMode !== 'AUTO' ? (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md font-black text-[10px] border ${
+                                lockMode === 'A'
+                                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/55'
+                                  : 'bg-violet-500/20 text-violet-200 border-violet-400/55'
+                              }`}
+                            >
+                              🔒 {isFromLeagueLock ? '探路鎖' : '試算'} {lockMode} 盤
+                            </span>
+                          ) : m.league_polarity_signal?.is_dual_core ? (
                             <span className="px-1.5 py-0.5 rounded-md bg-emerald-400/25 text-emerald-200 border border-emerald-400/60 font-black text-[10px]">
                               💎 雙核共振
                             </span>
@@ -967,9 +1050,12 @@ export const PatternMatrixView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Clean Match Cards: Direct Exact-Odds Score on Top + Independent Collapsible A/B Reference Below */}
+              {/* Clean Match Cards: Direct Exact-Odds Score on Top + Optional League A/B Scout Lock */}
               {askResult.results.map((m, idx) => {
-                const lockMode = askCodeLocks[idx] || 'AUTO';
+                const lgLock = leagueCodeLocks[m.league];
+                const lockMode: 'AUTO' | 'A' | 'B' =
+                  askCodeLocks[idx] !== undefined ? askCodeLocks[idx] : lgLock || 'AUTO';
+                const isFromLeagueLock = askCodeLocks[idx] === undefined && !!lgLock;
                 const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
                 const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
                 const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
@@ -983,7 +1069,7 @@ export const PatternMatrixView: React.FC = () => {
                     : lockedCond.rec_label
                   : m.rec_label;
                 const dos = m.direct_odds_summary;
-                const abOpen = !!openAbDrawer[idx] || lockMode !== 'AUTO';
+                const abOpen = !!openAbDrawer[idx];
 
                 return (
                 <div
@@ -1029,9 +1115,13 @@ export const PatternMatrixView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setAskCodeLocks((prev) => ({ ...prev, [idx]: 'AUTO' }))}
-                          className="px-2 py-1 rounded-xl text-xs font-black bg-slate-800 text-amber-300 border border-amber-400/50 cursor-pointer"
+                          className={`px-2 py-1 rounded-xl text-xs font-black border cursor-pointer ${
+                            lockMode === 'A'
+                              ? 'bg-amber-500/20 text-amber-200 border-amber-400/55'
+                              : 'bg-violet-500/20 text-violet-200 border-violet-400/55'
+                          }`}
                         >
-                          🔒 {lockMode} ×
+                          🔒 {isFromLeagueLock ? '探路鎖' : '試算'} {lockMode} 盤 ×
                         </button>
                       )}
                       <span

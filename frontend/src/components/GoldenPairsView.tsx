@@ -1,29 +1,40 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, RefreshCw, Search, Sparkles, Trophy, Zap } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronUp, RefreshCw, Search, Sparkles, Trophy } from 'lucide-react';
 import { api } from '../api';
 import type { GoldenPairEntry, GoldenPairsResponse } from '../types';
+import { AbPasswordDictPanel } from './AbPasswordDictPanel';
 
-type BoardSubTab = 'pairs' | 'polarity';
+type BoardSubTab = 'pairs' | 'dict';
 type PairPreset = 'golden' | 'high_sample' | 'all_multi' | 'all';
-type PolarityPreset = 'strong_ab' | 'hot' | 'cold' | 'all';
 
 interface GoldenPairsViewProps {
   refreshSignal?: number;
   onDataMutated?: () => void;
+  initialSubTab?: BoardSubTab;
+  leagueCodeLocks?: Record<string, 'A' | 'B'>;
+  onLockLeagueCode?: (league: string, code: 'A' | 'B' | null) => void;
+  onGoToAsk?: () => void;
 }
 
 export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
   refreshSignal = 0,
   onDataMutated,
+  initialSubTab = 'pairs',
+  leagueCodeLocks = {},
+  onLockLeagueCode,
+  onGoToAsk,
 }) => {
   const [data, setData] = useState<GoldenPairsResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [subTab, setSubTab] = useState<BoardSubTab>('pairs');
+  const [subTab, setSubTab] = useState<BoardSubTab>(initialSubTab);
   const [leagueFilter, setLeagueFilter] = useState('ALL');
   const [pairPreset, setPairPreset] = useState<PairPreset>('golden');
-  const [polPreset, setPolPreset] = useState<PolarityPreset>('strong_ab');
   const [query, setQuery] = useState('');
   const [expandedPair, setExpandedPair] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   const loadBoard = useCallback(() => {
     setLoading(true);
@@ -69,29 +80,6 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
         return text.includes(kw);
       });
   }, [data, pairPreset, query]);
-
-  const filteredPolarity = useMemo(() => {
-    if (!data) return [];
-    const kw = query.trim().toLowerCase();
-    const list = data.side_polarity
-      .filter((s) => {
-        if (polPreset === 'strong_ab') return s.ab_gap_pct >= 40 && s.a_total >= 2 && s.b_total >= 2;
-        if (polPreset === 'hot') return s.total >= 6 && s.pass_pct >= 70;
-        if (polPreset === 'cold') return s.total >= 6 && s.pass_pct <= 28;
-        return true;
-      })
-      .filter((s) => {
-        if (!kw) return true;
-        return `${s.line}@${s.odds_str}`.toLowerCase().includes(kw);
-      });
-    if (polPreset === 'hot') {
-      return [...list].sort((a, b) => b.pass_pct - a.pass_pct || b.total - a.total);
-    }
-    if (polPreset === 'cold') {
-      return [...list].sort((a, b) => a.pass_pct - b.pass_pct || b.total - a.total);
-    }
-    return list;
-  }, [data, polPreset, query]);
 
   const renderPairMatches = (p: GoldenPairEntry) => (
     <div className="mt-2.5 pt-2.5 border-t border-slate-800/80 space-y-1.5 text-[11px]">
@@ -170,7 +158,7 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
       <div className="bg-gradient-to-br from-amber-500/10 via-[#121826] to-[#0d1320] border border-amber-500/30 rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-black text-amber-300 inline-flex items-center gap-2">
-            <Trophy className="w-5 h-5" /> 0.00 黃金配對榜
+            <Trophy className="w-5 h-5" /> 黃金配對 & A/B 過關密碼表
           </h2>
           <button
             type="button"
@@ -184,28 +172,30 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
         {data && (
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="bg-[#0a0e17] border border-slate-800 rounded-xl p-2.5">
-              <div className="text-[10px] text-slate-400">馬會截圖勝負總場數</div>
+              <div className="text-[10px] text-slate-400">馬會截圖總場數</div>
               <div className="num text-lg font-black text-slate-100 mt-0.5">
                 {data.total_decided_matches.toLocaleString()}
               </div>
             </div>
             <div className="bg-[#0a0e17] border border-amber-500/35 rounded-xl p-2.5">
-              <div className="text-[10px] text-amber-300">★ 黃金配對（≥3場·≥75%）</div>
+              <div className="text-[10px] text-amber-300">★ 黃金配對</div>
               <div className="num text-lg font-black text-amber-300 mt-0.5">
                 {data.golden_pairs_count}
               </div>
             </div>
-            <div className="bg-[#0a0e17] border border-slate-800 rounded-xl p-2.5">
-              <div className="text-[10px] text-slate-400">獨立 0.00 雙邊組合</div>
-              <div className="num text-lg font-black text-emerald-400 mt-0.5">
-                {data.total_unique_pairs}
+            <div className="bg-[#0a0e17] border border-sky-500/30 rounded-xl p-2.5">
+              <div className="text-[10px] text-sky-300">📖 精選密碼倍率</div>
+              <div className="num text-sm sm:text-base font-black mt-1">
+                <span className="text-amber-300">A {data.strong_a_dict_count ?? 0}</span>
+                <span className="text-slate-600 mx-1">/</span>
+                <span className="text-violet-300">B {data.strong_b_dict_count ?? 0}</span>
               </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Sub-tab Switcher: Mirrored Exact Pairs vs Single-Side A/B Polarity */}
+      {/* Sub-tab Switcher: Mirrored Golden Pairs vs Friend's A/B Password Dictionary & Scout */}
       <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-3.5">
         <div className="grid grid-cols-2 gap-1.5 bg-[#0a0e17] p-1 rounded-xl border border-slate-800">
           <button
@@ -221,42 +211,44 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setSubTab('polarity')}
+            onClick={() => setSubTab('dict')}
             className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-black cursor-pointer touch-manipulation transition border ${
-              subTab === 'polarity'
-                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+              subTab === 'dict'
+                ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
                 : 'text-slate-400 border-transparent hover:text-slate-200'
             }`}
           >
-            <Zap className="w-3.5 h-3.5" /> 單邊盤口極性表
+            <BookOpen className="w-3.5 h-3.5" /> A/B 過關密碼表 & 探路
           </button>
         </div>
 
-        {/* Search + League Filter */}
-        <div className="flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜尋盤口或精確賠率（如 1.91、1.88、0/-0.5、-0.5/-1...）"
-              className="w-full bg-[#0a0e17] border border-slate-700 rounded-xl pl-8 pr-3 py-2 text-xs num text-slate-100 placeholder:text-slate-500"
-            />
+        {/* Search + League Filter (Only for Pairs tab; Dict tab has its own tailored scout & search!) */}
+        {subTab === 'pairs' && (
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜尋盤口或精確賠率（如 1.91、1.88、0/-0.5、-0.5/-1...）"
+                className="w-full bg-[#0a0e17] border border-slate-700 rounded-xl pl-8 pr-3 py-2 text-xs num text-slate-100 placeholder:text-slate-500"
+              />
+            </div>
+            <select
+              value={leagueFilter}
+              onChange={(e) => setLeagueFilter(e.target.value)}
+              className="bg-[#0a0e17] border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 sm:w-52"
+            >
+              <option value="ALL">全部聯賽（合併統計）</option>
+              {(data?.available_leagues || []).map((lg) => (
+                <option key={lg} value={lg}>
+                  {lg}
+                </option>
+              ))}
+            </select>
           </div>
-          <select
-            value={leagueFilter}
-            onChange={(e) => setLeagueFilter(e.target.value)}
-            className="bg-[#0a0e17] border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 sm:w-52"
-          >
-            <option value="ALL">全部聯賽（合併統計）</option>
-            {(data?.available_leagues || []).map((lg) => (
-              <option key={lg} value={lg}>
-                {lg}
-              </option>
-            ))}
-          </select>
-        </div>
+        )}
 
         {/* ================= SUB-TAB 1: 0.00 EXACT MIRRORED PAIRS BOARD ================= */}
         {subTab === 'pairs' && (
@@ -483,121 +475,20 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
           </div>
         )}
 
-        {/* ================= SUB-TAB 2: SINGLE-SIDE A/B POLARITY TABLE (SIDE-INVARIANT) ================= */}
-        {subTab === 'polarity' && (
-          <div className="space-y-3">
-            <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2 text-[11px] text-emerald-200 leading-relaxed">
-              核心原則：每一個精確「讓球盤口 @ 原始賠率」，<strong>無論擺主邊定客邊都合併計算</strong>，直接顯示佢過關時屬於 <strong>A 盤</strong> 定 <strong>B 盤</strong>，以及整體過關率！
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { id: 'strong_ab', label: '⚡ 強 A/B 分化 (差≥40%)' },
-                  { id: 'hot', label: '🔥 高勝率必跟 (≥70%)' },
-                  { id: 'cold', label: '💀 狂死盤黑名單 (≤28%)' },
-                  { id: 'all', label: '全部 (≥3場)' },
-                ].map((pr) => (
-                  <button
-                    key={pr.id}
-                    type="button"
-                    onClick={() => setPolPreset(pr.id as PolarityPreset)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer touch-manipulation transition ${
-                      polPreset === pr.id
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
-                        : 'bg-[#0a0e17] text-slate-400 border-slate-800 hover:text-slate-200'
-                    }`}
-                  >
-                    {pr.label}
-                  </button>
-                ))}
-              </div>
-              <span className="num text-[11px] text-slate-400">
-                共 {filteredPolarity.length} 個精確盤口賠率
-              </span>
-            </div>
-
-            <div className="overflow-x-auto bg-[#0a0e17] border border-slate-800 rounded-xl">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="text-[11px] text-slate-400 border-b border-slate-800 bg-[#151d2e]">
-                    <th className="py-2.5 px-3 text-left">盤口 @ 原始賠率</th>
-                    <th className="py-2.5 px-2 text-center">總過關率</th>
-                    <th className="py-2.5 px-2 text-center">過關屬邊盤</th>
-                    <th className="py-2.5 px-3 text-right text-amber-300">A 盤勝率</th>
-                    <th className="py-2.5 px-3 text-right text-violet-300">B 盤勝率</th>
-                    <th className="py-2.5 px-3 text-right">A/B 分化差</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {filteredPolarity.slice(0, 100).map((s) => (
-                    <tr key={`${s.line}_${s.odds_str}`} className="hover:bg-slate-800/35">
-                      <td className="py-2 px-3 num font-black text-slate-100 whitespace-nowrap">
-                        [{s.line}] @{s.odds_str}
-                      </td>
-                      <td className="py-2 px-2 text-center num whitespace-nowrap">
-                        <span
-                          className={`font-bold ${
-                            s.pass_pct >= 70
-                              ? 'text-emerald-400'
-                              : s.pass_pct <= 28
-                              ? 'text-rose-400'
-                              : 'text-slate-300'
-                          }`}
-                        >
-                          {s.pass_count}/{s.total} ({s.pass_pct}%)
-                        </span>
-                      </td>
-                      <td className="py-2 px-2 text-center whitespace-nowrap">
-                        {s.pass_code ? (
-                          <span
-                            className={`px-2 py-0.5 rounded font-black text-[10px] border ${
-                              s.pass_code === 'A'
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
-                                : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
-                            }`}
-                          >
-                            過關＝{s.pass_code} 盤
-                          </span>
-                        ) : (
-                          <span className="text-slate-600 text-[10px]">中性</span>
-                        )}
-                      </td>
-                      <td className="py-2 px-3 text-right num whitespace-nowrap">
-                        {s.a_win_pct !== null ? (
-                          <span className={s.a_win_pct >= 65 ? 'text-emerald-400 font-bold' : 'text-slate-300'}>
-                            {s.a_win_pct}% ({s.a_pass}/{s.a_total})
-                          </span>
-                        ) : (
-                          <span className="text-slate-600">—</span>
-                        )}
-                      </td>
-                      <td className="py-2 px-3 text-right num whitespace-nowrap">
-                        {s.b_win_pct !== null ? (
-                          <span className={s.b_win_pct >= 65 ? 'text-emerald-400 font-bold' : 'text-slate-300'}>
-                            {s.b_win_pct}% ({s.b_pass}/{s.b_total})
-                          </span>
-                        ) : (
-                          <span className="text-slate-600">—</span>
-                        )}
-                      </td>
-                      <td className="py-2 px-3 text-right num whitespace-nowrap">
-                        {s.ab_gap_pct >= 40 ? (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-black">
-                            ⚡ {s.ab_gap_pct}%
-                          </span>
-                        ) : s.ab_gap_pct > 0 ? (
-                          <span className="text-slate-400">{s.ab_gap_pct}%</span>
-                        ) : (
-                          <span className="text-slate-600">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+        {/* ================= SUB-TAB 2: A/B WINNING-ODDS PASSWORD TABLE & EARLY-MATCH SCOUT ================= */}
+        {subTab === 'dict' && (
+          loading || !data ? (
+            <div className="py-12 text-center text-xs text-slate-400">載入 A/B 過關密碼表中...</div>
+          ) : (
+            <AbPasswordDictPanel
+              dictionary={data.ab_pass_dictionary || []}
+              leagueRegimes={data.league_recent_regime || []}
+              availableLeagues={data.available_leagues || []}
+              leagueCodeLocks={leagueCodeLocks}
+              onLockLeagueCode={(lg, cd) => onLockLeagueCode?.(lg, cd)}
+              onGoToAsk={onGoToAsk}
+            />
+          )
         )}
       </div>
     </div>

@@ -1067,13 +1067,63 @@ export interface SidePolarityEntry {
   pass_code: 'A' | 'B' | null;
 }
 
+export interface AbPassDictMatchRow {
+  id: number;
+  date: string;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: string;
+  away_line: string;
+  away_odds: string;
+  result: 'HOME_WIN' | 'AWAY_WIN';
+  zheng_fan: 'A' | 'B';
+}
+
+export interface AbPassDictEntry {
+  key: string;
+  line: string;
+  odds_str: string;
+  a_pass: number;
+  b_pass: number;
+  ab_pass_total: number;
+  a_pass_share_pct: number;
+  b_pass_share_pct: number;
+  a_total: number;
+  a_win_pct: number | null;
+  b_total: number;
+  b_win_pct: number | null;
+  ab_gap_pct: number;
+  dict_side: 'A' | 'B' | 'MIXED';
+  is_strong: boolean;
+  win_matches: AbPassDictMatchRow[];
+}
+
+export interface LeagueRegimeRow {
+  league: string;
+  a_count: number;
+  b_count: number;
+  total: number;
+  dominant_code: 'A' | 'B';
+  dominant_pct: number;
+  latest_code: 'A' | 'B';
+  latest_date: string;
+  recent_codes: ('A' | 'B')[];
+}
+
 export interface GoldenPairsResponse {
   total_decided_matches: number;
+  total_ab_labeled?: number;
   total_unique_pairs: number;
   golden_pairs_count: number;
+  strong_a_dict_count?: number;
+  strong_b_dict_count?: number;
   available_leagues: string[];
   pairs: GoldenPairEntry[];
   side_polarity: SidePolarityEntry[];
+  ab_pass_dictionary?: AbPassDictEntry[];
+  league_recent_regime?: LeagueRegimeRow[];
 }
 
 export interface HistoricalValidationResponse {
