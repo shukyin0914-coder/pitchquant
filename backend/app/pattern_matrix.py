@@ -292,6 +292,9 @@ def compute_pattern_matrix(
                     "is_super_golden": dos["is_super_golden"],
                     "unique_match_count": pred["raw_evidence"]["unique_match_count"],
                     "is_sparse_sample": pred["raw_evidence"]["is_sparse_sample"],
+                    "pair_ab_nature": pred.get("pair_ab_nature"),
+                    "pair_ab_nature_label": pred.get("pair_ab_nature_label"),
+                    "ab_conditional": pred.get("ab_conditional"),
                     "league_polarity_signal": pred.get("league_polarity_signal"),
                     "raw_evidence": pred["raw_evidence"],
                 }

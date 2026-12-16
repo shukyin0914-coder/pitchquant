@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowRight,
   BookOpen,
   ChevronDown,
@@ -9,10 +10,11 @@ import {
   Search,
   Unlock,
 } from 'lucide-react';
-import type { AbPassDictEntry, LeagueRegimeRow } from '../types';
+import type { AbFlipPairRow, AbPassDictEntry, LeagueRegimeRow } from '../types';
 
 interface Props {
   dictionary: AbPassDictEntry[];
+  flipPairs?: AbFlipPairRow[];
   leagueRegimes: LeagueRegimeRow[];
   availableLeagues: string[];
   leagueCodeLocks: Record<string, 'A' | 'B'>;
@@ -59,6 +61,7 @@ type MobileSideFilter = 'BOTH' | 'A' | 'B';
 
 export const AbPasswordDictPanel: React.FC<Props> = ({
   dictionary,
+  flipPairs = [],
   leagueRegimes,
   availableLeagues,
   leagueCodeLocks,
@@ -76,6 +79,7 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
   const [searchOdds, setSearchOdds] = useState('');
   const [mobileSide, setMobileSide] = useState<MobileSideFilter>('BOTH');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [showFlipTable, setShowFlipTable] = useState(true);
   const [showLeagueRegime, setShowLeagueRegime] = useState(false);
 
   // Normalize user odds input (e.g. "1.9" -> "1.90")
@@ -196,20 +200,41 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
             />
           </div>
 
-          {/* Win Rate Under A vs Under B */}
+          {/* Win Rate Under A vs Under B + Direct vs Opposite-Flip Action Hint */}
           <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] num text-slate-400">
             <span>
-              鎖 A 過關率{' '}
+              鎖 A{' '}
               <strong className={isA ? 'text-emerald-300' : 'text-slate-300'}>
                 {d.a_total > 0 ? `${d.a_pass}/${d.a_total} (${d.a_win_pct}%)` : '—'}
               </strong>
               <span className="mx-1.5 text-slate-600">·</span>
-              鎖 B 過關率{' '}
+              鎖 B{' '}
               <strong className={!isA ? 'text-emerald-300' : 'text-slate-300'}>
                 {d.b_total > 0 ? `${d.b_pass}/${d.b_total} (${d.b_win_pct}%)` : '—'}
               </strong>
             </span>
           </div>
+
+          {d.opp_action && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] pt-0.5">
+              <span
+                className={`px-1.5 py-0.5 rounded font-bold ${
+                  isA ? 'bg-amber-500/15 text-amber-200' : 'bg-violet-500/15 text-violet-200'
+                }`}
+              >
+                {d.self_action}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-bold ${
+                  d.is_universal_side
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-sky-500/12 text-sky-300 border border-sky-500/25'
+                }`}
+              >
+                {d.opp_action}
+              </span>
+            </div>
+          )}
         </button>
 
         {isOpen && (
@@ -447,6 +472,72 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* ==================== STEP 1B: PROVEN DOUBLE-SIDED A <-> B SWITCH PAIRS ==================== */}
+      {flipPairs.length > 0 && (
+        <div className="bg-[#0a0e17] border border-sky-500/30 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowFlipTable((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-slate-800/30 cursor-pointer touch-manipulation transition"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <ArrowLeftRight className="w-4 h-4 text-sky-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-black text-sky-300">
+                  🔄 A / B 開關反轉對照表（{flipPairs.length} 組實證兩盤買對面）
+                </div>
+                <div className="text-[10.5px] text-slate-400 mt-0.5">
+                  見到呢幾組盤口，先鎖定聯賽開 A 定 B，直接買對應嗰邊（特別留意 @1.88 vs @1.88）
+                </div>
+              </div>
+            </div>
+            <span className="text-xs font-bold text-sky-400 shrink-0 inline-flex items-center gap-0.5 ml-2">
+              {showFlipTable ? (
+                <>
+                  收起 <ChevronUp className="w-4 h-4" />
+                </>
+              ) : (
+                <>
+                  展開 <ChevronDown className="w-4 h-4" />
+                </>
+              )}
+            </span>
+          </button>
+
+          {showFlipTable && (
+            <div className="px-3 pb-3 pt-1 border-t border-slate-800/80">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {flipPairs.slice(0, 12).map((fp) => (
+                  <div
+                    key={fp.pair_id}
+                    className="p-2.5 rounded-xl bg-[#121826] border border-slate-800/90 space-y-1.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 num">
+                      <span className="font-bold text-slate-200">
+                        {fp.side1} <span className="text-slate-500">vs</span> {fp.side2}
+                      </span>
+                      <span className="text-[10px] text-slate-500 shrink-0">{fp.total} 場</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px] num">
+                      <div className="px-2 py-1 rounded-lg bg-amber-500/12 border border-amber-500/30 text-amber-200">
+                        <span className="text-[10px] text-amber-300/80 block">開 A 盤買</span>
+                        <span className="font-black">{fp.a_buy}</span>{' '}
+                        <span className="text-[10px] opacity-80">({fp.a_stat})</span>
+                      </div>
+                      <div className="px-2 py-1 rounded-lg bg-violet-500/12 border border-violet-500/30 text-violet-200">
+                        <span className="text-[10px] text-violet-300/80 block">開 B 盤買</span>
+                        <span className="font-black">{fp.b_buy}</span>{' '}
+                        <span className="text-[10px] opacity-80">({fp.b_stat})</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ==================== STEP 2: SIDE-BY-SIDE A vs B WINNING-ODDS PASSWORD TABLE ==================== */}
       <div className="space-y-3">

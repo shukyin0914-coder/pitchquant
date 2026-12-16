@@ -806,8 +806,8 @@ def predict_fixture_with_ab_engine(
     PRIOR_K_MAIN = 5.5
     PRIOR_K_AB = 4.5
 
-    ab_conditional: Dict[str, Any] = {}
-    cond_prob_h: Dict[str, float] = {}
+    # Pass 1: Gather direct deduplicated A & B stats cleanly
+    raw_ab: Dict[str, Dict[str, Any]] = {}
     for code_tag in ("A", "B"):
         eff_h_c = 0.0
         eff_a_c = 0.0
@@ -867,6 +867,105 @@ def predict_fixture_with_ab_engine(
                 if same_lg:
                     lg_hw_c += 1
 
+        raw_ab[code_tag] = {
+            "eff_h": eff_h_c,
+            "eff_a": eff_a_c,
+            "p_hw": p_hw_c,
+            "p_aw": p_aw_c,
+            "ex_hw": ex_hw_c,
+            "ex_aw": ex_aw_c,
+            "lg_hw": lg_hw_c,
+            "lg_aw": lg_aw_c,
+            "unique_n": len(code_unique_ids),
+        }
+
+    # Classify exact pair's A/B nature: UNIVERSAL (never flip!) vs FLIP (opposite sides!) vs ONE_SIDE (can flip!)
+    pa_tot_p = pair_a_hw + pair_a_aw
+    pb_tot_p = pair_b_hw + pair_b_aw
+    tot_pair_all = pair_h_wins + pair_a_wins
+    a_tot_eff = raw_ab["A"]["eff_h"] + raw_ab["A"]["eff_a"]
+    b_tot_eff = raw_ab["B"]["eff_h"] + raw_ab["B"]["eff_a"]
+    a_h_rate = raw_ab["A"]["eff_h"] / a_tot_eff if a_tot_eff > 0 else 0.5
+    b_h_rate = raw_ab["B"]["eff_h"] / b_tot_eff if b_tot_eff > 0 else 0.5
+
+    is_universal_golden = bool(
+        tot_pair_all >= 3
+        and (max(pair_h_wins, pair_a_wins) / tot_pair_all) >= 0.75
+        and pa_tot_p >= 2
+        and pb_tot_p >= 2
+        and ((pair_a_hw > pair_a_aw and pair_b_hw > pair_b_aw) or (pair_a_aw > pair_a_hw and pair_b_aw > pair_b_hw))
+    )
+    pair_opposite_sides = bool(
+        pa_tot_p >= 2
+        and pb_tot_p >= 2
+        and ((pair_a_hw > pair_a_aw and pair_b_aw > pair_b_hw) or (pair_a_aw > pair_a_hw and pair_b_hw > pair_b_aw))
+        and abs((pair_a_hw / pa_tot_p) - (pair_b_hw / pb_tot_p)) >= 0.45
+    )
+    if is_universal_golden:
+        pair_ab_nature = "UNIVERSAL"
+        pair_ab_nature_label = "★ 黃金通殺盤（A/B 皆過同一邊 · 切勿反買）"
+    elif pair_opposite_sides or (
+        raw_ab["A"]["unique_n"] >= 3
+        and raw_ab["B"]["unique_n"] >= 3
+        and ((a_h_rate > 0.55 and b_h_rate < 0.45) or (a_h_rate < 0.45 and b_h_rate > 0.55))
+        and abs(a_h_rate - b_h_rate) >= 0.35
+    ):
+        pair_ab_nature = "FLIP"
+        pair_ab_nature_label = "🔄 A/B 開關反轉盤（A 盤同 B 盤買對面）"
+    elif (pa_tot_p >= 3 and max(pair_a_hw, pair_a_aw) / pa_tot_p >= 0.75) or (
+        pb_tot_p >= 3 and max(pair_b_hw, pair_b_aw) / pb_tot_p >= 0.75
+    ):
+        pair_ab_nature = "ONE_SIDE"
+        pair_ab_nature_label = "📌 單盤強勢（異盤可自動反買對面推算）"
+    else:
+        pair_ab_nature = "NEUTRAL"
+        pair_ab_nature_label = None
+
+    # Pass 2: Build A/B conditional predictions (with Smart Opposite-Code Flip when direct target code is sparse!)
+    ab_conditional: Dict[str, Any] = {}
+    cond_prob_h: Dict[str, float] = {}
+    for code_tag in ("A", "B"):
+        opp_tag = "B" if code_tag == "A" else "A"
+        cur = raw_ab[code_tag]
+        opp = raw_ab[opp_tag]
+        eff_h_c = cur["eff_h"]
+        eff_a_c = cur["eff_a"]
+        used_opposite_flip = False
+        flip_note: Optional[str] = None
+
+        cur_p_tot = cur["p_hw"] + cur["p_aw"]
+        opp_p_tot = opp["p_hw"] + opp["p_aw"]
+        opp_p_dom = (max(opp["p_hw"], opp["p_aw"]) / opp_p_tot) if opp_p_tot > 0 else 0.5
+        opp_tot = opp["eff_h"] + opp["eff_a"]
+        opp_dom_ratio = (max(opp["eff_h"], opp["eff_a"]) / opp_tot) if opp_tot > 0 else 0.5
+
+        # Friend's Opposite-Code Flip Law:
+        # Never flip a UNIVERSAL golden pair!
+        # Activate cleanly when:
+        #  (a) Direct target exact pair is sparse (<3) AND opposite code has a dominant exact pair (>=3 & >=75%), OR
+        #  (b) Direct target total matches are sparse (<3) AND opposite code has strong total dominance (>=3 & >=75%)!
+        pair_flip_trigger = bool(cur_p_tot < 3 and opp_p_tot >= 3 and opp_p_dom >= 0.75)
+        side_flip_trigger = bool(cur["unique_n"] < 3 and opp["unique_n"] >= 3 and opp_dom_ratio >= 0.75)
+
+        if pair_ab_nature != "UNIVERSAL" and (pair_flip_trigger or side_flip_trigger):
+            if pair_flip_trigger:
+                W_FLIP_PAIR = 0.85
+                # Opposite code exact pair won AWAY -> target flips to BUY HOME; won HOME -> target flips to BUY AWAY
+                eff_h_c += opp["p_aw"] * W_FLIP_PAIR
+                eff_a_c += opp["p_hw"] * W_FLIP_PAIR
+                opp_won_home = opp["p_hw"] >= opp["p_aw"]
+                opp_stat = f"配對 {max(opp['p_hw'], opp['p_aw'])}/{opp_p_tot}"
+            else:
+                W_FLIP = 0.55
+                eff_h_c += opp["eff_a"] * W_FLIP
+                eff_a_c += opp["eff_h"] * W_FLIP
+                opp_won_home = opp["eff_h"] >= opp["eff_a"]
+                opp_stat = f"{opp['unique_n']} 場紀錄"
+            used_opposite_flip = True
+            opp_side_txt = f"[{home_line}]@{home_odds:.2f}" if opp_won_home else f"[{away_line}]@{away_odds:.2f}"
+            buy_side_txt = f"[{away_line}]@{away_odds:.2f}" if opp_won_home else f"[{home_line}]@{home_odds:.2f}"
+            flip_note = f"🔄 異盤反買推算：{opp_tag} 盤強過 {opp_side_txt}（{opp_stat}）→ 鎖定 {code_tag} 盤傾向反買對面 {buy_side_txt}"
+
         lg_code_h = lg_ab[f"{code_tag}_h"]
         lg_code_a = lg_ab[f"{code_tag}_a"]
         tm_n = (ht_ab[f"{code_tag}_w"] + ht_ab[f"{code_tag}_l"]) + (at_ab[f"{code_tag}_w"] + at_ab[f"{code_tag}_l"])
@@ -878,26 +977,29 @@ def predict_fixture_with_ab_engine(
         hp_c = round(p_h_c * 100.0, 1)
         ap_c = round(100.0 - hp_c, 1)
 
-        if len(code_unique_ids) < 2:
-            rec_c, lbl_c = "NEUTRAL", (f"樣本不足（僅 {len(code_unique_ids)} 場）" if len(code_unique_ids) == 1 else "暫無足夠樣本")
-        elif hp_c >= 54.0:
+        eff_samples_c = cur["unique_n"] + (opp["unique_n"] if used_opposite_flip else 0)
+        if eff_samples_c < 2:
+            rec_c, lbl_c = "NEUTRAL", (f"樣本不足（僅 {eff_samples_c} 場）" if eff_samples_c == 1 else "暫無足夠樣本")
+        elif hp_c >= 55.0:
             rec_c, lbl_c = "HOME", f"買主 {home_team} [{home_line}]"
-        elif ap_c >= 54.0:
+        elif ap_c >= 55.0:
             rec_c, lbl_c = "AWAY", f"買客 {away_team} [{away_line}]"
         else:
             rec_c, lbl_c = "NEUTRAL", "五五波"
 
         ab_conditional[code_tag] = {
-            "exact_pair_home": p_hw_c,
-            "exact_pair_away": p_aw_c,
-            "exact_home_wins": ex_hw_c,
-            "exact_away_wins": ex_aw_c,
-            "same_league_home": lg_hw_c,
-            "same_league_away": lg_aw_c,
+            "exact_pair_home": cur["p_hw"],
+            "exact_pair_away": cur["p_aw"],
+            "exact_home_wins": cur["ex_hw"],
+            "exact_away_wins": cur["ex_aw"],
+            "same_league_home": cur["lg_hw"],
+            "same_league_away": cur["lg_aw"],
             "league_code_home": lg_code_h,
             "league_code_away": lg_code_a,
             "team_code_samples": tm_n,
-            "unique_matches": len(code_unique_ids),
+            "unique_matches": cur["unique_n"],
+            "used_opposite_flip": used_opposite_flip,
+            "flip_note": flip_note,
             "home_prob_pct": hp_c,
             "away_prob_pct": ap_c,
             "recommendation": rec_c,
@@ -1197,6 +1299,8 @@ def predict_fixture_with_ab_engine(
         "confidence_tier": conf_tier,
         "sample_strength": "高" if (exact_pair_tot >= 3 or unique_match_count >= 10) else ("中" if unique_match_count >= 4 else f"低（僅 {unique_match_count} 場）"),
         "direct_odds_summary": direct_odds_summary,
+        "pair_ab_nature": pair_ab_nature,
+        "pair_ab_nature_label": pair_ab_nature_label,
         "raw_evidence": raw_evidence,
         "odds_polarity": odds_polarity,
         "league_polarity_signal": league_polarity_signal,
@@ -1714,6 +1818,22 @@ def compute_golden_pairs_board(
             for k, v in sorted(pb["leagues"].items(), key=lambda x: -x[1])[:4]
         ]
 
+        # Classify pair A/B nature: UNIVERSAL (both A & B win same side -> NEVER flip!) vs FLIP (A & B win opposite sides!)
+        a_win_r = win_a / a_tot_p if a_tot_p > 0 else 0.5
+        b_win_r = win_b / b_tot_p if b_tot_p > 0 else 0.5
+        if is_golden and a_tot_p >= 2 and b_tot_p >= 2 and win_a > lose_a and win_b > lose_b:
+            ab_nature = "UNIVERSAL"
+        elif a_tot_p >= 2 and b_tot_p >= 2 and abs(a_win_r - b_win_r) >= 0.45 and (
+            (win_a > lose_a and lose_b > win_b) or (lose_a > win_a and win_b > lose_b)
+        ):
+            ab_nature = "FLIP"
+        elif (a_tot_p >= 3 and max(win_a, lose_a) / a_tot_p >= 0.75) or (
+            b_tot_p >= 3 and max(win_b, lose_b) / b_tot_p >= 0.75
+        ):
+            ab_nature = "ONE_SIDE"
+        else:
+            ab_nature = "NEUTRAL"
+
         pairs_out.append(
             {
                 "pair_id": f"{win_s[0]}@{win_s[1]}_vs_{lose_s[0]}@{lose_s[1]}",
@@ -1726,6 +1846,7 @@ def compute_golden_pairs_board(
                 "total": tot,
                 "win_pct": win_pct,
                 "is_golden": is_golden,
+                "ab_nature": ab_nature,
                 "as_home_wins": as_home_w,
                 "as_home_total": as_home_t,
                 "as_home_pct": as_home_pct,
@@ -1748,6 +1869,37 @@ def compute_golden_pairs_board(
         )
 
     pairs_out.sort(key=lambda x: (not x["is_golden"], -x["total"], -x["win_pct"]))
+
+    # Build proven double-sided A <-> B Switch Pairs table (🔄 核心雙邊反轉對照表)
+    ab_flip_pairs: List[Dict[str, Any]] = []
+    for p in pairs_out:
+        if p["ab_nature"] != "FLIP":
+            continue
+        wa, la_ = p["win_side_a_wins"], p["lose_side_a_wins"]
+        wb, lb_ = p["win_side_b_wins"], p["lose_side_b_wins"]
+        at_, bt_ = p["a_total"], p["b_total"]
+        a_buy_line = p["win_line"] if wa >= la_ else p["lose_line"]
+        a_buy_odds = p["win_odds_str"] if wa >= la_ else p["lose_odds_str"]
+        a_buy_w = max(wa, la_)
+        b_buy_line = p["win_line"] if wb >= lb_ else p["lose_line"]
+        b_buy_odds = p["win_odds_str"] if wb >= lb_ else p["lose_odds_str"]
+        b_buy_w = max(wb, lb_)
+        ab_flip_pairs.append(
+            {
+                "pair_id": p["pair_id"],
+                "side1": f"[{p['win_line']}]@{p['win_odds_str']}",
+                "side2": f"[{p['lose_line']}]@{p['lose_odds_str']}",
+                "total": at_ + bt_,
+                "a_buy": f"[{a_buy_line}]@{a_buy_odds}",
+                "a_stat": f"{a_buy_w}/{at_}",
+                "a_pct": round(a_buy_w / max(1, at_) * 100.0),
+                "b_buy": f"[{b_buy_line}]@{b_buy_odds}",
+                "b_stat": f"{b_buy_w}/{bt_}",
+                "b_pct": round(b_buy_w / max(1, bt_) * 100.0),
+                "matches": p["matches"][:15],
+            }
+        )
+    ab_flip_pairs.sort(key=lambda x: (-x["total"], -(x["a_pct"] + x["b_pct"])))
 
     # Format side-invariant single-side polarity + extreme hot/cold table
     polarity_out: List[Dict[str, Any]] = []
@@ -1816,6 +1968,23 @@ def compute_golden_pairs_board(
         elif is_strong and dict_side == "B":
             strong_b_cnt += 1
         wm_sorted = sorted(sb["win_matches"], key=lambda x: (x["date"], x["id"]), reverse=True)[:20]
+
+        # Action guidance for Friend's exact workflow:
+        # Distinguish "Safe to Flip Opposite" vs "Universal Side (wins in BOTH A & B -> DO NOT FLIP!)"
+        other_win_pct = bp if dict_side == "A" else (ap if dict_side == "B" else None)
+        other_total = bn if dict_side == "A" else (an if dict_side == "B" else 0)
+        is_universal_side = bool(other_win_pct is not None and other_total >= 2 and other_win_pct >= 65.0)
+        opp_code_lbl = "B" if dict_side == "A" else ("A" if dict_side == "B" else None)
+        if dict_side in ("A", "B"):
+            self_action = f"開 {dict_side} 盤 → 正買 [{sb['line']}]@{sb['odds_str']}"
+            if is_universal_side:
+                opp_action = f"⚠️ 通殺倍率（開 {opp_code_lbl} 盤亦贏 {round(other_win_pct)}%，切勿反買）"
+            else:
+                opp_action = f"開 {opp_code_lbl} 盤 → 🔄 反買對面"
+        else:
+            self_action = None
+            opp_action = None
+
         ab_pass_dictionary.append(
             {
                 "key": f"{sb['line']}@{sb['odds_str']}",
@@ -1833,6 +2002,9 @@ def compute_golden_pairs_board(
                 "ab_gap_pct": gap,
                 "dict_side": dict_side,
                 "is_strong": is_strong,
+                "is_universal_side": is_universal_side,
+                "self_action": self_action,
+                "opp_action": opp_action,
                 "win_matches": wm_sorted,
             }
         )
@@ -1882,6 +2054,7 @@ def compute_golden_pairs_board(
         "strong_b_dict_count": strong_b_cnt,
         "available_leagues": all_leagues,
         "pairs": pairs_out,
+        "ab_flip_pairs": ab_flip_pairs,
         "side_polarity": polarity_out,
         "ab_pass_dictionary": ab_pass_dictionary,
         "league_recent_regime": league_recent_regime,

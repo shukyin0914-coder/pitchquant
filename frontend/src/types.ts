@@ -503,6 +503,22 @@ export interface LeaguePolaritySignal {
   summary: string | null;
 }
 
+export interface AbConditionalBranch {
+  exact_pair_home: number;
+  exact_pair_away: number;
+  exact_home_wins: number;
+  exact_away_wins: number;
+  same_league_home: number;
+  same_league_away: number;
+  unique_matches?: number;
+  used_opposite_flip?: boolean;
+  flip_note?: string | null;
+  home_prob_pct: number;
+  away_prob_pct: number;
+  recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
+  rec_label: string;
+}
+
 export interface PendingRecordSuggestion {
   home_prob_pct: number;
   away_prob_pct: number;
@@ -515,6 +531,9 @@ export interface PendingRecordSuggestion {
   is_super_golden?: boolean;
   unique_match_count: number;
   is_sparse_sample: boolean;
+  pair_ab_nature?: 'UNIVERSAL' | 'FLIP' | 'ONE_SIDE' | 'NEUTRAL';
+  pair_ab_nature_label?: string | null;
+  ab_conditional?: Record<'A' | 'B', AbConditionalBranch>;
   league_polarity_signal?: LeaguePolaritySignal | null;
   raw_evidence?: RawEvidenceData | null;
 }
@@ -704,22 +723,10 @@ export interface UpcomingAnalysisMatch {
     signals: string[];
     markov_stay_rate_pct: number;
   };
-  ab_conditional: Record<
-    'A' | 'B',
-    {
-      exact_pair_home: number;
-      exact_pair_away: number;
-      exact_home_wins: number;
-      exact_away_wins: number;
-      same_league_home: number;
-      same_league_away: number;
-      home_prob_pct: number;
-      away_prob_pct: number;
-      recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
-      rec_label: string;
-    }
-  >;
+  ab_conditional: Record<'A' | 'B', AbConditionalBranch>;
   ab_flip_alert?: boolean;
+  pair_ab_nature?: 'UNIVERSAL' | 'FLIP' | 'ONE_SIDE' | 'NEUTRAL';
+  pair_ab_nature_label?: string | null;
   home_prev_match?: TeamPrevOpeningMatch | null;
   away_prev_match?: TeamPrevOpeningMatch | null;
   league_polarity_signal?: LeaguePolaritySignal | null;
@@ -1030,6 +1037,7 @@ export interface GoldenPairEntry {
   total: number;
   win_pct: number;
   is_golden: boolean;
+  ab_nature?: 'UNIVERSAL' | 'FLIP' | 'ONE_SIDE' | 'NEUTRAL';
   as_home_wins?: number;
   as_home_total?: number;
   as_home_pct?: number | null;
@@ -1097,7 +1105,24 @@ export interface AbPassDictEntry {
   ab_gap_pct: number;
   dict_side: 'A' | 'B' | 'MIXED';
   is_strong: boolean;
+  is_universal_side?: boolean;
+  self_action?: string | null;
+  opp_action?: string | null;
   win_matches: AbPassDictMatchRow[];
+}
+
+export interface AbFlipPairRow {
+  pair_id: string;
+  side1: string;
+  side2: string;
+  total: number;
+  a_buy: string;
+  a_stat: string;
+  a_pct: number;
+  b_buy: string;
+  b_stat: string;
+  b_pct: number;
+  matches: GoldenPairMatchRow[];
 }
 
 export interface LeagueRegimeRow {
@@ -1121,6 +1146,7 @@ export interface GoldenPairsResponse {
   strong_b_dict_count?: number;
   available_leagues: string[];
   pairs: GoldenPairEntry[];
+  ab_flip_pairs?: AbFlipPairRow[];
   side_polarity: SidePolarityEntry[];
   ab_pass_dictionary?: AbPassDictEntry[];
   league_recent_regime?: LeagueRegimeRow[];

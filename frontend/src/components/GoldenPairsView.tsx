@@ -327,6 +327,22 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
                                     ★
                                   </span>
                                 )}
+                                {p.ab_nature === 'UNIVERSAL' && (
+                                  <span
+                                    className="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9.5px] font-bold"
+                                    title="A/B 兩盤皆過同一邊，切勿反買"
+                                  >
+                                    通殺
+                                  </span>
+                                )}
+                                {p.ab_nature === 'FLIP' && (
+                                  <span
+                                    className="ml-1 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[9.5px] font-bold"
+                                    title="A/B 兩盤開相反邊，請配合密碼表"
+                                  >
+                                    🔄反轉
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2.5 px-3 text-center num whitespace-nowrap">
                                 <span
@@ -482,6 +498,7 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
           ) : (
             <AbPasswordDictPanel
               dictionary={data.ab_pass_dictionary || []}
+              flipPairs={data.ab_flip_pairs || []}
               leagueRegimes={data.league_recent_regime || []}
               availableLeagues={data.available_leagues || []}
               leagueCodeLocks={leagueCodeLocks}

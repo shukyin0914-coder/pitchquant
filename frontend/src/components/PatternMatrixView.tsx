@@ -1186,8 +1186,20 @@ export const PatternMatrixView: React.FC = () => {
                     />
                   </div>
 
-                  {/* Silent Dual-Core League×Polarity Alert (ONLY renders when triggered!) */}
-                  {m.league_polarity_signal?.triggered && m.league_polarity_signal.summary && (
+                  {/* Opposite-Code Flip Note OR Universal Safety Guard (only when locked to A/B!) */}
+                  {lockMode !== 'AUTO' && lockedCond?.flip_note && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-200 font-semibold leading-relaxed">
+                      {lockedCond.flip_note}
+                    </div>
+                  )}
+                  {lockMode !== 'AUTO' && m.pair_ab_nature === 'UNIVERSAL' && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-[11px] text-emerald-200 font-semibold">
+                      ★ 黃金通殺盤：此組 A / B 兩盤皆過同一邊，已自動維持正買方向（切勿反買）
+                    </div>
+                  )}
+
+                  {/* Silent Dual-Core League×Polarity Alert (ONLY renders when triggered & not already locked!) */}
+                  {lockMode === 'AUTO' && m.league_polarity_signal?.triggered && m.league_polarity_signal.summary && (
                     <div className="px-3 py-2 rounded-xl bg-sky-500/10 border border-sky-500/35 text-[11px] text-sky-200 flex items-center justify-between gap-2">
                       <span className="font-bold">⚡ 聯賽×極性共振：{m.league_polarity_signal.summary}</span>
                     </div>
@@ -1360,16 +1372,17 @@ export const PatternMatrixView: React.FC = () => {
         </div>
       )}
 
-      {/* ================= MODE 2: PENDING RESULTS SETTLE QUEUE (WITH LIVE 0.00 SUGGESTIONS!) ================= */}
+      {/* ================= MODE 2: PENDING RESULTS SETTLE QUEUE (LIVE SUGGESTIONS + SCOUT LOCK SYNC!) ================= */}
       {mode === 'pending' && (() => {
         const allPending = data?.pending_records || [];
-        const recPending = allPending.filter(
-          (r) =>
-            r.suggestion &&
-            (r.suggestion.recommendation === 'HOME' ||
-              r.suggestion.recommendation === 'AWAY' ||
-              r.suggestion.league_polarity_signal?.triggered)
-        );
+        const recPending = allPending.filter((r) => {
+          const s = r.suggestion;
+          if (!s) return false;
+          const lgLk = leagueCodeLocks[r.league];
+          const cond = lgLk && s.ab_conditional ? s.ab_conditional[lgLk] : null;
+          const effR = cond ? cond.recommendation : s.recommendation;
+          return effR === 'HOME' || effR === 'AWAY' || s.league_polarity_signal?.triggered;
+        });
         const visiblePending = pendingFilter === 'recommended' ? recPending : allPending;
 
         return (
@@ -1380,7 +1393,7 @@ export const PatternMatrixView: React.FC = () => {
                 <Clock className="w-5 h-5 text-amber-400" /> 待補錄 ({pendingCount})
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                即時顯示系統建議 · 完場一撳「主勝出 ✓ / 客勝出 ✓」即入庫
+                即時顯示系統建議（同步早場探路鎖定）· 完場一撳「主勝出 ✓ / 客勝出 ✓」即入庫
               </p>
             </div>
 
@@ -1412,25 +1425,56 @@ export const PatternMatrixView: React.FC = () => {
             )}
           </div>
 
+          {Object.keys(leagueCodeLocks).length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0a0e17] border border-amber-500/35 text-xs">
+              <span className="text-[11px] text-amber-200 font-bold">早場探路已同步鎖定：</span>
+              {Object.entries(leagueCodeLocks).map(([lg, cd]) => (
+                <button
+                  key={lg}
+                  type="button"
+                  onClick={() => handleLockLeagueCode(lg, null)}
+                  title="撳一下解除鎖定"
+                  className={`px-2 py-0.5 rounded-lg text-[11px] font-black border cursor-pointer touch-manipulation ${
+                    cd === 'A'
+                      ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
+                      : 'bg-violet-500/25 text-violet-200 border-violet-400/60'
+                  }`}
+                >
+                  🔒 {lg} → 只睇 {cd} 盤 ×
+                </button>
+              ))}
+            </div>
+          )}
+
           {!data || visiblePending.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500 bg-[#0a0e17] border border-slate-800 rounded-xl">
               {allPending.length === 0
                 ? '目前冇待補錄賽事。喺「問圖分析」上傳截圖後，場次會自動出現喺呢度，即時睇建議兼完場記數。'
-                : '暫時未有達 58% 建議門檻嘅待補場次，可切返「全部」睇所有場次。'}
+                : '暫時未有達建議門檻嘅待補場次，可切返「全部」睇所有場次。'}
             </div>
           ) : (
             <div className="space-y-3">
               {visiblePending.map((r) => {
                 const codeVal = pendingCode[r.id] || '';
                 const sug = r.suggestion;
-                const isHomeRec = sug?.recommendation === 'HOME';
-                const isAwayRec = sug?.recommendation === 'AWAY';
+                const lgLk = leagueCodeLocks[r.league];
+                const cond = lgLk && sug?.ab_conditional ? sug.ab_conditional[lgLk] : null;
+                const effHome = cond ? cond.home_prob_pct : sug?.home_prob_pct;
+                const effAway = cond ? cond.away_prob_pct : sug?.away_prob_pct;
+                const effWin = cond ? Math.max(cond.home_prob_pct, cond.away_prob_pct) : sug?.win_prob_pct;
+                const effRec = cond ? cond.recommendation : sug?.recommendation;
+                const isHomeRec = effRec === 'HOME';
+                const isAwayRec = effRec === 'AWAY';
 
                 return (
                   <div
                     key={r.id}
                     className={`bg-[#0a0e17] border rounded-xl p-3.5 space-y-3 ${
-                      sug?.is_super_golden || sug?.is_same_dir_golden
+                      lgLk
+                        ? lgLk === 'A'
+                          ? 'border-amber-400/50'
+                          : 'border-violet-400/50'
+                        : sug?.is_super_golden || sug?.is_same_dir_golden
                         ? 'border-amber-400/50'
                         : sug?.is_golden_pair
                         ? 'border-amber-500/35'
@@ -1452,7 +1496,17 @@ export const PatternMatrixView: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {sug?.league_polarity_signal?.is_dual_core ? (
+                        {lgLk ? (
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${
+                              lgLk === 'A'
+                                ? 'bg-amber-500/20 text-amber-200 border-amber-400/55'
+                                : 'bg-violet-500/20 text-violet-200 border-violet-400/55'
+                            }`}
+                          >
+                            🔒 探路鎖 {lgLk} 盤
+                          </span>
+                        ) : sug?.league_polarity_signal?.is_dual_core ? (
                           <span className="px-2 py-0.5 rounded-lg bg-emerald-400/25 text-emerald-200 border border-emerald-400/60 text-[10px] font-black">
                             💎 雙核共振
                           </span>
@@ -1477,20 +1531,22 @@ export const PatternMatrixView: React.FC = () => {
                                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
                                 : isAwayRec
                                 ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
-                                : sug.league_polarity_signal?.triggered
+                                : !lgLk && sug.league_polarity_signal?.triggered
                                 ? 'bg-sky-500/15 text-sky-200 border-sky-400/45'
                                 : 'bg-slate-800/90 text-slate-300 border-slate-700'
                             }`}
                           >
                             {isHomeRec
-                              ? `買主 (${sug.home_prob_pct}%)`
+                              ? `買主 (${effHome}%)`
                               : isAwayRec
-                              ? `買客 (${sug.away_prob_pct}%)`
-                              : sug.league_polarity_signal?.triggered
+                              ? `買客 (${effAway}%)`
+                              : !lgLk && sug.league_polarity_signal?.triggered
                               ? `⚡ 買${sug.league_polarity_signal.side === 'HOME' ? '主' : '客'}`
+                              : cond
+                              ? `${cond.rec_label} (${effWin}%)`
                               : sug.unique_match_count < 2
                               ? sug.rec_label
-                              : `觀望 (${sug.win_prob_pct}%)`}
+                              : `觀望 (${effWin}%)`}
                           </span>
                         )}
 
@@ -1505,7 +1561,17 @@ export const PatternMatrixView: React.FC = () => {
                       </div>
                     </div>
 
-                    {sug?.league_polarity_signal?.triggered && sug.league_polarity_signal.summary && (
+                    {cond?.flip_note && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-200 font-semibold">
+                        {cond.flip_note}
+                      </div>
+                    )}
+                    {lgLk && sug?.pair_ab_nature === 'UNIVERSAL' && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/12 border border-emerald-500/35 text-[11px] text-emerald-200 font-semibold">
+                        ★ 黃金通殺盤：A / B 兩盤皆過同一邊（切勿反買）
+                      </div>
+                    )}
+                    {!lgLk && sug?.league_polarity_signal?.triggered && sug.league_polarity_signal.summary && (
                       <div className="px-2.5 py-1.5 rounded-lg bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 font-semibold">
                         ⚡ {sug.league_polarity_signal.summary}
                       </div>
@@ -1522,13 +1588,13 @@ export const PatternMatrixView: React.FC = () => {
                       >
                         <div className="flex items-center justify-between gap-1">
                           <span className="text-[11px] text-slate-300 font-bold truncate">主 {r.home_team}</span>
-                          {sug && (
+                          {effHome !== undefined && (
                             <span
                               className={`num text-[11px] font-black shrink-0 ${
                                 isHomeRec ? 'text-emerald-300' : 'text-slate-400'
                               }`}
                             >
-                              {sug.home_prob_pct}%
+                              {effHome}%
                             </span>
                           )}
                         </div>
@@ -1546,13 +1612,13 @@ export const PatternMatrixView: React.FC = () => {
                       >
                         <div className="flex items-center justify-between gap-1">
                           <span className="text-[11px] text-slate-300 font-bold truncate">客 {r.away_team}</span>
-                          {sug && (
+                          {effAway !== undefined && (
                             <span
                               className={`num text-[11px] font-black shrink-0 ${
                                 isAwayRec ? 'text-sky-300' : 'text-slate-400'
                               }`}
                             >
-                              {sug.away_prob_pct}%
+                              {effAway}%
                             </span>
                           )}
                         </div>
