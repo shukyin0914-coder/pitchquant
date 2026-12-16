@@ -62,43 +62,32 @@ export const RawEvidenceDrawer: React.FC<Props> = ({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left text-[11px] hover:bg-slate-800/35 cursor-pointer touch-manipulation transition"
+        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-[11px] hover:bg-slate-800/35 cursor-pointer touch-manipulation transition"
       >
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <span className="inline-flex items-center gap-1 font-black text-sky-300">
-            <Database className="w-3.5 h-3.5 shrink-0" />
-            Raw Data 支撐依據
+          <Database className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <span className="font-bold text-slate-300 num">
+            Raw Data · {evidence.unique_match_count} 場
           </span>
-          <span
-            className={`px-1.5 py-0.5 rounded num font-black text-[10px] border ${
-              evidence.unique_match_count === 0
-                ? 'bg-slate-800 text-slate-400 border-slate-700'
-                : evidence.is_sparse_sample
-                ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
-                : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-            }`}
-          >
-            共 {evidence.unique_match_count} 場不重複紀錄
-          </span>
-          <span className="text-slate-400 num text-[10px]">
-            0.00配對 {evidence.pair_total} 場 (主{evidence.pair_home_wins}:客{evidence.pair_away_wins})
-            {extraTotal > 0 ? ` · 額外單邊 ${extraTotal} 場` : ''}
+          <span className="text-slate-500 num text-[10.5px]">
+            (0.00配對 主{evidence.pair_home_wins}:客{evidence.pair_away_wins}
+            {extraTotal > 0 ? ` · 單邊${extraTotal}` : ''})
           </span>
           {evidence.is_sparse_sample && evidence.unique_match_count > 0 && (
-            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
-              <AlertTriangle className="w-3 h-3" /> 樣本偏少
+            <span className="inline-flex items-center gap-0.5 text-amber-400 text-[10px] font-bold">
+              <AlertTriangle className="w-3 h-3" /> 樣本少
             </span>
           )}
         </div>
 
-        <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-sky-400 shrink-0">
+        <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-sky-400 shrink-0">
           {open ? (
             <>
               收起 <ChevronUp className="w-3.5 h-3.5" />
             </>
           ) : (
             <>
-              睇原場明細 <ChevronDown className="w-3.5 h-3.5" />
+              明細 <ChevronDown className="w-3.5 h-3.5" />
             </>
           )}
         </span>

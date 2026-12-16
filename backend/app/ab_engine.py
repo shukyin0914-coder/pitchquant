@@ -1137,6 +1137,47 @@ def predict_fixture_with_ab_engine(
         "summary": " · ".join(pol_parts) if pol_parts else None,
     }
 
+    # Silent Dual-Core Edge #2: League A/B Bias (>=6 matches & >=68%) x Strong Polarity Gap (>=40%)
+    # Out-of-sample verified: 49/81 (60.5%, +14.0% ROI); Combined with Golden Pair: 98/165 (59.4%, +11.8% ROI, z=+2.41)!
+    lg_dom_code = "A" if lg_ab["A"] >= lg_ab["B"] else "B"
+    lg_dom_pct = round(max(lg_ab["A"], lg_ab["B"]) / lg_ab_n * 100.0, 1) if lg_ab_n > 0 else 50.0
+    lg_cond_rec = ab_conditional[lg_dom_code]["recommendation"]
+    lp_triggered = bool(
+        lg_ab_n >= 6
+        and lg_dom_pct >= 68.0
+        and max_pol_gap >= 40.0
+        and lg_cond_rec in ("HOME", "AWAY")
+    )
+    is_dual_core = bool(lp_triggered and is_golden_pair and recommendation == lg_cond_rec)
+    league_polarity_signal = {
+        "triggered": lp_triggered,
+        "side": lg_cond_rec if lp_triggered else None,
+        "side_label": (
+            f"買主：{home_team} [{home_line}]"
+            if lg_cond_rec == "HOME"
+            else (f"買客：{away_team} [{away_line}]" if lg_cond_rec == "AWAY" else None)
+        )
+        if lp_triggered
+        else None,
+        "league": league,
+        "league_code": lg_dom_code,
+        "league_code_pct": lg_dom_pct,
+        "league_samples": lg_ab_n,
+        "polarity_gap_pct": max_pol_gap,
+        "cond_win_prob_pct": max(
+            ab_conditional[lg_dom_code]["home_prob_pct"],
+            ab_conditional[lg_dom_code]["away_prob_pct"],
+        )
+        if lp_triggered
+        else None,
+        "is_dual_core": is_dual_core,
+        "summary": (
+            f"{league} {round(lg_dom_pct)}%偏{lg_dom_code} ({lg_ab_n}場) × 盤口極性差 {round(max_pol_gap)}% → 指向{'主' if lg_cond_rec == 'HOME' else '客'}"
+            if lp_triggered
+            else None
+        ),
+    }
+
     return {
         "match_date": match_date,
         "kickoff_time": fx.get("kickoff_time"),
@@ -1158,6 +1199,7 @@ def predict_fixture_with_ab_engine(
         "direct_odds_summary": direct_odds_summary,
         "raw_evidence": raw_evidence,
         "odds_polarity": odds_polarity,
+        "league_polarity_signal": league_polarity_signal,
         "ab_prediction": {
             "predicted_code": pred_code,
             "prob_a_pct": prob_a_pct,

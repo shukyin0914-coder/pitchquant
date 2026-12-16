@@ -489,6 +489,20 @@ export interface PatternLineGroup {
   entries: PatternOddsEntry[];
 }
 
+export interface LeaguePolaritySignal {
+  triggered: boolean;
+  side: 'HOME' | 'AWAY' | null;
+  side_label: string | null;
+  league: string;
+  league_code: 'A' | 'B';
+  league_code_pct: number;
+  league_samples: number;
+  polarity_gap_pct: number;
+  cond_win_prob_pct: number | null;
+  is_dual_core: boolean;
+  summary: string | null;
+}
+
 export interface PendingRecordSuggestion {
   home_prob_pct: number;
   away_prob_pct: number;
@@ -501,6 +515,7 @@ export interface PendingRecordSuggestion {
   is_super_golden?: boolean;
   unique_match_count: number;
   is_sparse_sample: boolean;
+  league_polarity_signal?: LeaguePolaritySignal | null;
   raw_evidence?: RawEvidenceData | null;
 }
 
@@ -707,6 +722,7 @@ export interface UpcomingAnalysisMatch {
   ab_flip_alert?: boolean;
   home_prev_match?: TeamPrevOpeningMatch | null;
   away_prev_match?: TeamPrevOpeningMatch | null;
+  league_polarity_signal?: LeaguePolaritySignal | null;
   raw_evidence?: RawEvidenceData | null;
   pair_matches: {
     date: string;
@@ -844,6 +860,7 @@ export interface SimPickLiveRecalc {
   is_golden_pair: boolean;
   is_same_dir_golden?: boolean;
   is_super_golden?: boolean;
+  league_polarity_signal?: LeaguePolaritySignal | null;
   unique_match_count: number;
   is_sparse_sample: boolean;
 }

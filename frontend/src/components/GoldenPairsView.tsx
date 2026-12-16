@@ -166,17 +166,12 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top Banner & Live KPIs */}
-      <div className="bg-gradient-to-br from-amber-500/12 via-[#121826] to-[#0d1320] border border-amber-500/35 rounded-2xl p-4 space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 className="text-base font-black text-amber-300 inline-flex items-center gap-2">
-              <Trophy className="w-5 h-5" /> 純馬會截圖庫 · 0.00 誤差精確配對 & 極性榜
-            </h2>
-            <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-              100% 只用你自己上傳嘅馬會截圖 Raw Data 實時統計（零外部模型干擾）。無論擺主邊定客邊自動鏡像合併，一路儲新圖一路自動更新！
-            </p>
-          </div>
+      {/* Clean Top Banner & Live KPIs */}
+      <div className="bg-gradient-to-br from-amber-500/10 via-[#121826] to-[#0d1320] border border-amber-500/30 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-black text-amber-300 inline-flex items-center gap-2">
+            <Trophy className="w-5 h-5" /> 0.00 黃金配對榜
+          </h2>
           <button
             type="button"
             onClick={loadBoard}
@@ -233,7 +228,7 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
                 : 'text-slate-400 border-transparent hover:text-slate-200'
             }`}
           >
-            <Zap className="w-3.5 h-3.5" /> 單邊 A/B 極性表（不分主客）
+            <Zap className="w-3.5 h-3.5" /> 單邊盤口極性表
           </button>
         </div>
 

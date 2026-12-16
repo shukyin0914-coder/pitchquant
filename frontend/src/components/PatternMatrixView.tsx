@@ -788,10 +788,10 @@ export const PatternMatrixView: React.FC = () => {
           <div className="bg-gradient-to-br from-[#132033] via-[#121826] to-[#0d1320] border border-emerald-500/35 rounded-2xl p-4 sm:p-5 space-y-3.5">
             <div>
               <h2 className="text-base font-black text-emerald-300 inline-flex items-center gap-2">
-                <Camera className="w-5 h-5" /> 上傳馬會原始盤截圖 → 純截圖庫 0.00 精確對照
+                <Camera className="w-5 h-5" /> 截圖問盤（純馬會 0.00 精確對照）
               </h2>
-              <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                100% 只用你自己上傳嘅馬會截圖 Raw Data 分析（零外部聯賽模型干擾）：不分主客自動鏡像比對 0.00 誤差精確雙邊原始盤，並於下方獨立保留 A / B 極性試算。
+              <p className="text-xs text-slate-400 mt-1">
+                只用你嘅馬會截圖庫，自動篩出 ★ 黃金配對 與 ⚡ 聯賽×極性共振。
               </p>
             </div>
 
@@ -866,10 +866,10 @@ export const PatternMatrixView: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-black text-amber-300 inline-flex items-center gap-1.5">
-                      <Trophy className="w-4 h-4" /> 今批 {askResult.fixtures_analyzed} 場原始盤直球勝率排行
+                      <Trophy className="w-4 h-4" /> 今批 {askResult.fixtures_analyzed} 場篩選排行
                     </h3>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      純按 {askResult.db_settled_matches.toLocaleString()} 場歷史 0.00 精確盤口勝率計算（A/B 獨立收於下方參考，唔會溝亂主%）
+                      資料庫 {askResult.db_settled_matches.toLocaleString()} 場 · 雙核優先排序
                     </div>
                   </div>
                   {askResult.saved_pending > 0 && (
@@ -924,46 +924,31 @@ export const PatternMatrixView: React.FC = () => {
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {dos?.is_super_golden ? (
-                            <span className="px-1.5 py-0.5 rounded-md bg-amber-400/25 text-amber-200 border border-amber-400/60 font-black text-[10px]">
-                              ★★ 超級黃金 ≥70%
+                          {m.league_polarity_signal?.is_dual_core ? (
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-400/25 text-emerald-200 border border-emerald-400/60 font-black text-[10px]">
+                              💎 雙核共振
                             </span>
-                          ) : dos?.is_same_dir_golden ? (
-                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/25 text-amber-200 border border-amber-400/55 font-black text-[10px]">
-                              ★★ 黃金+同主客全勝
+                          ) : dos?.is_super_golden ? (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-400/25 text-amber-200 border border-amber-400/60 font-black text-[10px]">
+                              ★★ 超級黃金
                             </span>
                           ) : dos?.is_golden_pair ? (
                             <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/45 font-black text-[10px]">
                               ★ 黃金配對
                             </span>
+                          ) : m.league_polarity_signal?.triggered ? (
+                            <span className="px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-300 border border-sky-400/50 font-black text-[10px]">
+                              ⚡ 聯賽×極性
+                            </span>
                           ) : null}
-                          {dos?.is_sparse_sample && (dos?.unique_match_count ?? 0) > 0 && (
-                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/40 font-bold num text-[10px]">
-                              ⚠️ 僅 {dos.unique_match_count} 場
-                            </span>
-                          )}
-                          {dos?.model_disagree && lockMode === 'AUTO' && (
-                            <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/40 font-bold text-[10px]">
-                              ⚠️ 實力相反
-                            </span>
-                          )}
-                          {lockMode !== 'AUTO' && (
-                            <span
-                              className={`px-1.5 py-0.5 rounded-md font-black num text-[10px] border ${
-                                lockMode === 'A'
-                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
-                                  : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
-                              }`}
-                            >
-                              🔒 試算 {lockMode}
-                            </span>
-                          )}
                           <span
                             className={`px-2 py-0.5 rounded-md font-black num text-[11px] ${
                               effRec === 'HOME'
                                 ? 'bg-emerald-500/20 text-emerald-300'
                                 : effRec === 'AWAY'
                                 ? 'bg-sky-500/20 text-sky-300'
+                                : m.league_polarity_signal?.triggered
+                                ? 'bg-sky-500/15 text-sky-200'
                                 : 'bg-slate-800 text-slate-400'
                             }`}
                           >
@@ -971,7 +956,9 @@ export const PatternMatrixView: React.FC = () => {
                               ? `買主 ${effHome}%`
                               : effRec === 'AWAY'
                               ? `買客 ${effAway}%`
-                              : `五五波 ${effWin}%`}
+                              : m.league_polarity_signal?.triggered
+                              ? `⚡買${m.league_polarity_signal.side === 'HOME' ? '主' : '客'}`
+                              : `觀望 ${effWin}%`}
                           </span>
                         </div>
                       </div>
@@ -1021,35 +1008,30 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {dos?.is_super_golden ? (
-                        <span className="px-2 py-1 rounded-xl text-xs font-black bg-amber-400/25 text-amber-200 border border-amber-400/65">
-                          ★★ 超級黃金 0.00 配對 (≥70%)
+                      {m.league_polarity_signal?.is_dual_core ? (
+                        <span className="px-2 py-1 rounded-xl text-xs font-black bg-emerald-400/25 text-emerald-200 border border-emerald-400/60">
+                          💎 雙核共振
                         </span>
-                      ) : dos?.is_same_dir_golden ? (
-                        <span className="px-2 py-1 rounded-xl text-xs font-black bg-amber-500/25 text-amber-200 border border-amber-400/55">
-                          ★★ 黃金配對＋同主客全勝
+                      ) : dos?.is_super_golden ? (
+                        <span className="px-2 py-1 rounded-xl text-xs font-black bg-amber-400/25 text-amber-200 border border-amber-400/65">
+                          ★★ 超級黃金
                         </span>
                       ) : dos?.is_golden_pair ? (
                         <span className="px-2 py-1 rounded-xl text-xs font-black bg-amber-500/20 text-amber-300 border border-amber-500/50">
-                          ★ 黃金 0.00 配對
+                          ★ 黃金配對
+                        </span>
+                      ) : m.league_polarity_signal?.triggered ? (
+                        <span className="px-2 py-1 rounded-xl text-xs font-black bg-sky-500/20 text-sky-300 border border-sky-400/50">
+                          ⚡ 聯賽×極性
                         </span>
                       ) : null}
-                      {dos?.model_disagree && lockMode === 'AUTO' && (
-                        <span className="px-2 py-1 rounded-xl text-xs font-bold bg-rose-500/15 text-rose-300 border border-rose-500/45">
-                          ⚠️ 與實力模型相反
-                        </span>
-                      )}
                       {lockMode !== 'AUTO' && (
                         <button
                           type="button"
                           onClick={() => setAskCodeLocks((prev) => ({ ...prev, [idx]: 'AUTO' }))}
-                          className={`px-2.5 py-1 rounded-xl text-xs font-black border cursor-pointer touch-manipulation ${
-                            lockMode === 'A'
-                              ? 'bg-amber-500/25 text-amber-200 border-amber-400/70'
-                              : 'bg-violet-500/25 text-violet-200 border-violet-400/70'
-                          }`}
+                          className="px-2 py-1 rounded-xl text-xs font-black bg-slate-800 text-amber-300 border border-amber-400/50 cursor-pointer"
                         >
-                          🔒 試算 {lockMode} 盤 ×
+                          🔒 {lockMode} ×
                         </button>
                       )}
                       <span
@@ -1114,26 +1096,14 @@ export const PatternMatrixView: React.FC = () => {
                     />
                   </div>
 
-                  {/* 3. Clean Direct Exact-Odds Evidence (ZERO A/B Mixing!) */}
-                  <div className="bg-[#0a0e17] border border-slate-800/80 rounded-xl p-3 space-y-1 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] mb-1">
-                      <span className="text-emerald-300 font-bold">
-                        0.00 誤差原始盤直球依據（樣本強度：{m.sample_strength}）
-                      </span>
-                      {dos && dos.exact_pair_total > 0 && (
-                        <span className="num text-[11px] font-bold text-slate-300">
-                          精確雙邊配對：主 {dos.exact_pair_home} 勝 vs 客 {dos.exact_pair_away} 勝
-                        </span>
-                      )}
+                  {/* Silent Dual-Core League×Polarity Alert (ONLY renders when triggered!) */}
+                  {m.league_polarity_signal?.triggered && m.league_polarity_signal.summary && (
+                    <div className="px-3 py-2 rounded-xl bg-sky-500/10 border border-sky-500/35 text-[11px] text-sky-200 flex items-center justify-between gap-2">
+                      <span className="font-bold">⚡ 聯賽×極性共振：{m.league_polarity_signal.summary}</span>
                     </div>
-                    {m.reasons.map((rs, i) => (
-                      <div key={`rs_${i}`} className="text-slate-300 leading-relaxed">
-                        • {rs}
-                      </div>
-                    ))}
-                  </div>
+                  )}
 
-                  {/* 3b. Expandable Raw Data Evidence Supporting This % */}
+                  {/* Expandable Raw Data Evidence Supporting This % */}
                   <RawEvidenceDrawer
                     evidence={m.raw_evidence}
                     homeLine={m.home_line}
@@ -1142,34 +1112,23 @@ export const PatternMatrixView: React.FC = () => {
                     awayOdds={m.away_odds}
                   />
 
-                  {/* 4. Independent Collapsible A/B Reference Drawer (NEVER interferes with Main %!) */}
-                  <div className="bg-[#0a0e17] border border-slate-800/90 rounded-xl overflow-hidden">
+                  {/* Quiet Optional A/B Drawer (Zero clutter unless explicitly expanded) */}
+                  <div className="pt-0.5">
                     <button
                       type="button"
                       onClick={() =>
                         setOpenAbDrawer((prev) => ({ ...prev, [idx]: !prev[idx] }))
                       }
-                      className="w-full px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left text-[11px] hover:bg-slate-800/35 cursor-pointer touch-manipulation transition"
+                      className="w-full px-1 py-1 flex items-center justify-between text-left text-[11px] text-slate-500 hover:text-slate-300 cursor-pointer touch-manipulation transition"
                     >
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <span className="font-black text-amber-300">A / B 分化參考（獨立）</span>
-                        <span className="text-slate-400 num truncate">
-                          若 A 主{m.ab_conditional.A?.home_prob_pct ?? '—'}% · 若 B 主
-                          {m.ab_conditional.B?.home_prob_pct ?? '—'}%
-                        </span>
-                        {m.odds_polarity?.is_strong && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 font-bold num text-[10px]">
-                            ⚡ 分化差 {m.odds_polarity.max_gap_pct}%
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] font-bold text-sky-400 shrink-0">
-                        {abOpen ? '收起 ▲' : '展開 / 試算 A·B ▾'}
+                      <span>進階：手動 A / B 試算與上輪盤口</span>
+                      <span className="font-semibold">
+                        {abOpen ? '收起 ▲' : '展開 ▾'}
                       </span>
                     </button>
 
                     {abOpen && (
-                      <div className="p-3 pt-2 border-t border-slate-800/80 space-y-3">
+                      <div className="mt-2 p-3 bg-[#0a0e17] rounded-xl border border-slate-800/80 space-y-3">
                         {/* Mode Switcher */}
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <span className="text-slate-400">
@@ -1315,19 +1274,23 @@ export const PatternMatrixView: React.FC = () => {
       {mode === 'pending' && (() => {
         const allPending = data?.pending_records || [];
         const recPending = allPending.filter(
-          (r) => r.suggestion && (r.suggestion.recommendation === 'HOME' || r.suggestion.recommendation === 'AWAY')
+          (r) =>
+            r.suggestion &&
+            (r.suggestion.recommendation === 'HOME' ||
+              r.suggestion.recommendation === 'AWAY' ||
+              r.suggestion.league_polarity_signal?.triggered)
         );
         const visiblePending = pendingFilter === 'recommended' ? recPending : allPending;
 
         return (
         <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-black text-slate-100 inline-flex items-center gap-2">
-                <Clock className="w-5 h-5 text-amber-400" /> 待補錄賽果清單 ({pendingCount})
+                <Clock className="w-5 h-5 text-amber-400" /> 待補錄 ({pendingCount})
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                每場已自動附上系統 0.00 盤口建議與 Raw Data 依據；完場直接撳「主勝出 ✓」或「客勝出 ✓」即可入庫（A/B 屬可選，唔使填都得）。
+                即時顯示系統建議 · 完場一撳「主勝出 ✓ / 客勝出 ✓」即入庫
               </p>
             </div>
 
@@ -1399,25 +1362,23 @@ export const PatternMatrixView: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {sug?.is_super_golden ? (
-                          <span className="px-2 py-0.5 rounded-lg bg-amber-400/25 text-amber-200 border border-amber-400/60 text-[10px] font-black">
-                            ★★ 超級黃金 ≥70%
+                        {sug?.league_polarity_signal?.is_dual_core ? (
+                          <span className="px-2 py-0.5 rounded-lg bg-emerald-400/25 text-emerald-200 border border-emerald-400/60 text-[10px] font-black">
+                            💎 雙核共振
                           </span>
-                        ) : sug?.is_same_dir_golden ? (
-                          <span className="px-2 py-0.5 rounded-lg bg-amber-500/25 text-amber-200 border border-amber-400/55 text-[10px] font-black">
-                            ★★ 黃金+同主客全勝
+                        ) : sug?.is_super_golden ? (
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-400/25 text-amber-200 border border-amber-400/60 text-[10px] font-black">
+                            ★★ 超級黃金
                           </span>
                         ) : sug?.is_golden_pair ? (
                           <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/45 text-[10px] font-black">
                             ★ 黃金配對
                           </span>
-                        ) : null}
-
-                        {sug?.is_sparse_sample && sug.unique_match_count > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10px] font-bold num">
-                            ⚠️ 僅 {sug.unique_match_count} 場
+                        ) : sug?.league_polarity_signal?.triggered ? (
+                          <span className="px-2 py-0.5 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-400/50 text-[10px] font-black">
+                            ⚡ 聯賽×極性
                           </span>
-                        )}
+                        ) : null}
 
                         {sug && (
                           <span
@@ -1426,13 +1387,17 @@ export const PatternMatrixView: React.FC = () => {
                                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
                                 : isAwayRec
                                 ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
+                                : sug.league_polarity_signal?.triggered
+                                ? 'bg-sky-500/15 text-sky-200 border-sky-400/45'
                                 : 'bg-slate-800/90 text-slate-300 border-slate-700'
                             }`}
                           >
                             {isHomeRec
-                              ? `建議買主 (${sug.home_prob_pct}%)`
+                              ? `買主 (${sug.home_prob_pct}%)`
                               : isAwayRec
-                              ? `建議買客 (${sug.away_prob_pct}%)`
+                              ? `買客 (${sug.away_prob_pct}%)`
+                              : sug.league_polarity_signal?.triggered
+                              ? `⚡ 買${sug.league_polarity_signal.side === 'HOME' ? '主' : '客'}`
                               : sug.unique_match_count < 2
                               ? sug.rec_label
                               : `觀望 (${sug.win_prob_pct}%)`}
@@ -1449,6 +1414,12 @@ export const PatternMatrixView: React.FC = () => {
                         </button>
                       </div>
                     </div>
+
+                    {sug?.league_polarity_signal?.triggered && sug.league_polarity_signal.summary && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 font-semibold">
+                        ⚡ {sug.league_polarity_signal.summary}
+                      </div>
+                    )}
 
                     {/* Home vs Away Compact Odds & Win% Boxes */}
                     <div className="grid grid-cols-2 gap-2 text-xs">
@@ -1515,7 +1486,6 @@ export const PatternMatrixView: React.FC = () => {
                     {/* 1-Tap Settle Controls (A/B neatly optional) */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
                       <div className="inline-flex items-center gap-1 text-xs">
-                        <span className="text-slate-500 text-[10px] mr-0.5">代碼(可選)：</span>
                         {(['A', 'B'] as const).map((tag) => (
                           <button
                             key={tag}
@@ -1523,12 +1493,13 @@ export const PatternMatrixView: React.FC = () => {
                             onClick={() =>
                               setPendingCode((p) => ({ ...p, [r.id]: p[r.id] === tag ? '' : tag }))
                             }
-                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold border cursor-pointer touch-manipulation ${
+                            title={`可選標記 ${tag}`}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer touch-manipulation ${
                               codeVal === tag
                                 ? tag === 'A'
                                   ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
                                   : 'bg-violet-500/25 text-violet-200 border-violet-400/60'
-                                : 'bg-slate-900/80 text-slate-500 border-slate-800'
+                                : 'bg-transparent text-slate-600 border-slate-800/80 hover:text-slate-400'
                             }`}
                           >
                             {tag}

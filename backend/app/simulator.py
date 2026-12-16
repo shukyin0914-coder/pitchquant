@@ -52,10 +52,13 @@ def create_simulation_batch(
     if not analyzed_items:
         raise ValueError("未能成功分析任何賽事")
 
-    # Sort Golden Pairs & valid recommendations first, then highest win probability & sample size
+    # Sort Dual-Core, Super Golden, Golden Pairs & League×Polarity first, then highest win% & sample size
     analyzed_items.sort(
         key=lambda x: (
+            bool(x.get("league_polarity_signal", {}).get("is_dual_core")),
+            bool(x.get("direct_odds_summary", {}).get("is_super_golden")),
             bool(x.get("direct_odds_summary", {}).get("is_golden_pair")),
+            bool(x.get("league_polarity_signal", {}).get("triggered")),
             x.get("recommendation") in ("HOME", "AWAY"),
             float(x.get("win_prob_pct", 50.0)),
             int(x.get("raw_evidence", {}).get("unique_match_count", 0)),
@@ -255,6 +258,7 @@ def get_simulator_overview() -> Dict[str, Any]:
                     "is_golden_pair": live_pred["direct_odds_summary"]["is_golden_pair"],
                     "is_same_dir_golden": live_pred["direct_odds_summary"]["is_same_dir_golden"],
                     "is_super_golden": live_pred["direct_odds_summary"]["is_super_golden"],
+                    "league_polarity_signal": live_pred.get("league_polarity_signal"),
                     "unique_match_count": live_pred["raw_evidence"]["unique_match_count"],
                     "is_sparse_sample": live_pred["raw_evidence"]["is_sparse_sample"],
                 }
