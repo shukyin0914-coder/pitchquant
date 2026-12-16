@@ -1186,10 +1186,21 @@ export const PatternMatrixView: React.FC = () => {
                     />
                   </div>
 
-                  {/* Opposite-Code Flip Note OR Universal Safety Guard (only when locked to A/B!) */}
+                  {/* Opposite-Code Flip Note, Pair-First Conflict/No-Pair Guard OR Universal Safety Guard (only when locked to A/B!) */}
                   {lockMode !== 'AUTO' && lockedCond?.flip_note && (
                     <div className="px-3 py-2 rounded-xl bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-200 font-semibold leading-relaxed">
                       {lockedCond.flip_note}
+                    </div>
+                  )}
+                  {lockMode !== 'AUTO' && lockedCond?.ab_guard_note && (
+                    <div
+                      className={`px-3 py-2 rounded-xl border text-[11px] font-semibold leading-relaxed ${
+                        lockedCond.single_side_conflict
+                          ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                          : 'bg-slate-800/80 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {lockedCond.ab_guard_note}
                     </div>
                   )}
                   {lockMode !== 'AUTO' && m.pair_ab_nature === 'UNIVERSAL' && (
@@ -1338,6 +1349,11 @@ export const PatternMatrixView: React.FC = () => {
                                   精確配對 主{z.exact_pair_home}:客{z.exact_pair_away} · 同水位 主
                                   {z.exact_home_wins}:客{z.exact_away_wins}
                                 </div>
+                                {z.single_side_conflict && (
+                                  <div className="text-[10px] text-amber-300/90 font-semibold mt-0.5">
+                                    ⚠️ 已屏蔽單邊衝突
+                                  </div>
+                                )}
                               </button>
                             );
                           })}
@@ -1564,6 +1580,17 @@ export const PatternMatrixView: React.FC = () => {
                     {cond?.flip_note && (
                       <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-200 font-semibold">
                         {cond.flip_note}
+                      </div>
+                    )}
+                    {cond?.ab_guard_note && (
+                      <div
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                          cond.single_side_conflict
+                            ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                            : 'bg-slate-800/80 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {cond.ab_guard_note}
                       </div>
                     )}
                     {lgLk && sug?.pair_ab_nature === 'UNIVERSAL' && (

@@ -806,13 +806,23 @@ def predict_fixture_with_ab_engine(
     PRIOR_K_MAIN = 5.5
     PRIOR_K_AB = 4.5
 
-    # Pass 1: Gather direct deduplicated A & B stats cleanly
+    # Pass 1: Gather direct deduplicated A & B stats cleanly (separating exact 0.00 pairs vs extra single-side!)
+    W_AB_PAIR_BASE = 1.6
+    W_AB_PAIR_SAME_LG = 1.9
+    W_AB_EXTRA_BASE = 0.25
+    W_AB_EXTRA_SAME_LG = 0.35
+    AB_EXTRA_CAP = 1.2
+
     raw_ab: Dict[str, Dict[str, Any]] = {}
     for code_tag in ("A", "B"):
-        eff_h_c = 0.0
-        eff_a_c = 0.0
+        p_eff_h = 0.0
+        p_eff_a = 0.0
+        ex_eff_h = 0.0
+        ex_eff_a = 0.0
         p_hw_c = p_aw_c = 0
         ex_hw_c = ex_aw_c = 0
+        eh_pass = eh_fail = 0
+        ea_pass = ea_fail = 0
         lg_hw_c = lg_aw_c = 0
         code_unique_ids: set[int] = set()
 
@@ -821,15 +831,15 @@ def predict_fixture_with_ab_engine(
                 continue
             code_unique_ids.add(int(m.get("id", 0)))
             same_lg = m["league"] == league
-            w = W_PAIR_SAME_LG if same_lg else W_PAIR_BASE
+            w = W_AB_PAIR_SAME_LG if same_lg else W_AB_PAIR_BASE
             if m["mapped_side_won"] == "主":
                 p_hw_c += 1
-                eff_h_c += w
+                p_eff_h += w
                 if same_lg:
                     lg_hw_c += 1
             else:
                 p_aw_c += 1
-                eff_a_c += w
+                p_eff_a += w
                 if same_lg:
                     lg_aw_c += 1
 
@@ -838,15 +848,17 @@ def predict_fixture_with_ab_engine(
                 continue
             code_unique_ids.add(int(m.get("id", 0)))
             same_lg = m["league"] == league
-            w = W_EXTRA_SAME_LG if same_lg else W_EXTRA_BASE
+            w = W_AB_EXTRA_SAME_LG if same_lg else W_AB_EXTRA_BASE
             if m["matched_side_won"]:
+                eh_pass += 1
                 ex_hw_c += 1
-                eff_h_c += w
+                ex_eff_h += w
                 if same_lg:
                     lg_hw_c += 1
             else:
+                eh_fail += 1
                 ex_aw_c += 1
-                eff_a_c += w
+                ex_eff_a += w
                 if same_lg:
                     lg_aw_c += 1
 
@@ -855,25 +867,35 @@ def predict_fixture_with_ab_engine(
                 continue
             code_unique_ids.add(int(m.get("id", 0)))
             same_lg = m["league"] == league
-            w = W_EXTRA_SAME_LG if same_lg else W_EXTRA_BASE
+            w = W_AB_EXTRA_SAME_LG if same_lg else W_AB_EXTRA_BASE
             if m["matched_side_won"]:
+                ea_pass += 1
                 ex_aw_c += 1
-                eff_a_c += w
+                ex_eff_a += w
                 if same_lg:
                     lg_aw_c += 1
             else:
+                ea_fail += 1
                 ex_hw_c += 1
-                eff_h_c += w
+                ex_eff_h += w
                 if same_lg:
                     lg_hw_c += 1
 
         raw_ab[code_tag] = {
-            "eff_h": eff_h_c,
-            "eff_a": eff_a_c,
+            "p_eff_h": p_eff_h,
+            "p_eff_a": p_eff_a,
+            "ex_eff_h": min(AB_EXTRA_CAP, ex_eff_h),
+            "ex_eff_a": min(AB_EXTRA_CAP, ex_eff_a),
+            "eff_h": p_eff_h + min(AB_EXTRA_CAP, ex_eff_h),
+            "eff_a": p_eff_a + min(AB_EXTRA_CAP, ex_eff_a),
             "p_hw": p_hw_c,
             "p_aw": p_aw_c,
             "ex_hw": ex_hw_c,
             "ex_aw": ex_aw_c,
+            "eh_pass": eh_pass,
+            "eh_fail": eh_fail,
+            "ea_pass": ea_pass,
+            "ea_fail": ea_fail,
             "lg_hw": lg_hw_c,
             "lg_aw": lg_aw_c,
             "unique_n": len(code_unique_ids),
@@ -883,10 +905,6 @@ def predict_fixture_with_ab_engine(
     pa_tot_p = pair_a_hw + pair_a_aw
     pb_tot_p = pair_b_hw + pair_b_aw
     tot_pair_all = pair_h_wins + pair_a_wins
-    a_tot_eff = raw_ab["A"]["eff_h"] + raw_ab["A"]["eff_a"]
-    b_tot_eff = raw_ab["B"]["eff_h"] + raw_ab["B"]["eff_a"]
-    a_h_rate = raw_ab["A"]["eff_h"] / a_tot_eff if a_tot_eff > 0 else 0.5
-    b_h_rate = raw_ab["B"]["eff_h"] / b_tot_eff if b_tot_eff > 0 else 0.5
 
     is_universal_golden = bool(
         tot_pair_all >= 3
@@ -904,12 +922,7 @@ def predict_fixture_with_ab_engine(
     if is_universal_golden:
         pair_ab_nature = "UNIVERSAL"
         pair_ab_nature_label = "★ 黃金通殺盤（A/B 皆過同一邊 · 切勿反買）"
-    elif pair_opposite_sides or (
-        raw_ab["A"]["unique_n"] >= 3
-        and raw_ab["B"]["unique_n"] >= 3
-        and ((a_h_rate > 0.55 and b_h_rate < 0.45) or (a_h_rate < 0.45 and b_h_rate > 0.55))
-        and abs(a_h_rate - b_h_rate) >= 0.35
-    ):
+    elif pair_opposite_sides:
         pair_ab_nature = "FLIP"
         pair_ab_nature_label = "🔄 A/B 開關反轉盤（A 盤同 B 盤買對面）"
     elif (pa_tot_p >= 3 and max(pair_a_hw, pair_a_aw) / pa_tot_p >= 0.75) or (
@@ -921,47 +934,57 @@ def predict_fixture_with_ab_engine(
         pair_ab_nature = "NEUTRAL"
         pair_ab_nature_label = None
 
-    # Pass 2: Build A/B conditional predictions (with Smart Opposite-Code Flip when direct target code is sparse!)
+    # Pass 2: Build Pair-First A/B conditional predictions with Single-Side Conflict Guard & Opposite-Code Flip
     ab_conditional: Dict[str, Any] = {}
     cond_prob_h: Dict[str, float] = {}
     for code_tag in ("A", "B"):
         opp_tag = "B" if code_tag == "A" else "A"
         cur = raw_ab[code_tag]
         opp = raw_ab[opp_tag]
-        eff_h_c = cur["eff_h"]
-        eff_a_c = cur["eff_a"]
+
+        eh_tot = cur["eh_pass"] + cur["eh_fail"]
+        ea_tot = cur["ea_pass"] + cur["ea_fail"]
+        eh_rate = (cur["eh_pass"] / eh_tot) if eh_tot > 0 else None
+        ea_rate = (cur["ea_pass"] / ea_tot) if ea_tot > 0 else None
+
+        # Detect single-side conflict (e.g. BOTH sides win >=65% under the same code -> e.g. 1.92 vs 1.88 under B!)
+        single_side_conflict = bool(
+            eh_tot >= 2
+            and ea_tot >= 2
+            and eh_rate is not None
+            and ea_rate is not None
+            and ((eh_rate >= 0.65 and ea_rate >= 0.65) or (eh_rate <= 0.35 and ea_rate <= 0.35))
+        )
+        both_single_agree = bool(
+            eh_tot >= 2
+            and ea_tot >= 2
+            and eh_rate is not None
+            and ea_rate is not None
+            and ((eh_rate >= 0.65 and ea_rate <= 0.35) or (ea_rate >= 0.65 and eh_rate <= 0.35))
+        )
+
+        # Pair-First scoring: Exact 0.00 pair is authoritative; extra single-side is capped & muted on conflict!
+        eff_h_c = cur["p_eff_h"] + (0.0 if single_side_conflict else cur["ex_eff_h"])
+        eff_a_c = cur["p_eff_a"] + (0.0 if single_side_conflict else cur["ex_eff_a"])
+
         used_opposite_flip = False
         flip_note: Optional[str] = None
+        ab_guard_note: Optional[str] = None
 
         cur_p_tot = cur["p_hw"] + cur["p_aw"]
         opp_p_tot = opp["p_hw"] + opp["p_aw"]
         opp_p_dom = (max(opp["p_hw"], opp["p_aw"]) / opp_p_tot) if opp_p_tot > 0 else 0.5
-        opp_tot = opp["eff_h"] + opp["eff_a"]
-        opp_dom_ratio = (max(opp["eff_h"], opp["eff_a"]) / opp_tot) if opp_tot > 0 else 0.5
 
-        # Friend's Opposite-Code Flip Law:
-        # Never flip a UNIVERSAL golden pair!
-        # Activate cleanly when:
-        #  (a) Direct target exact pair is sparse (<3) AND opposite code has a dominant exact pair (>=3 & >=75%), OR
-        #  (b) Direct target total matches are sparse (<3) AND opposite code has strong total dominance (>=3 & >=75%)!
+        # Friend's Opposite-Code Flip Law (STRICTLY from opposite exact 0.00 pair — never noisy non-pair single sides!)
         pair_flip_trigger = bool(cur_p_tot < 3 and opp_p_tot >= 3 and opp_p_dom >= 0.75)
-        side_flip_trigger = bool(cur["unique_n"] < 3 and opp["unique_n"] >= 3 and opp_dom_ratio >= 0.75)
 
-        if pair_ab_nature != "UNIVERSAL" and (pair_flip_trigger or side_flip_trigger):
-            if pair_flip_trigger:
-                W_FLIP_PAIR = 0.85
-                # Opposite code exact pair won AWAY -> target flips to BUY HOME; won HOME -> target flips to BUY AWAY
-                eff_h_c += opp["p_aw"] * W_FLIP_PAIR
-                eff_a_c += opp["p_hw"] * W_FLIP_PAIR
-                opp_won_home = opp["p_hw"] >= opp["p_aw"]
-                opp_stat = f"配對 {max(opp['p_hw'], opp['p_aw'])}/{opp_p_tot}"
-            else:
-                W_FLIP = 0.55
-                eff_h_c += opp["eff_a"] * W_FLIP
-                eff_a_c += opp["eff_h"] * W_FLIP
-                opp_won_home = opp["eff_h"] >= opp["eff_a"]
-                opp_stat = f"{opp['unique_n']} 場紀錄"
+        if pair_ab_nature != "UNIVERSAL" and pair_flip_trigger:
+            W_FLIP_PAIR = 0.90
+            eff_h_c += opp["p_aw"] * W_FLIP_PAIR
+            eff_a_c += opp["p_hw"] * W_FLIP_PAIR
             used_opposite_flip = True
+            opp_won_home = opp["p_hw"] >= opp["p_aw"]
+            opp_stat = f"配對 {max(opp['p_hw'], opp['p_aw'])}/{opp_p_tot}"
             opp_side_txt = f"[{home_line}]@{home_odds:.2f}" if opp_won_home else f"[{away_line}]@{away_odds:.2f}"
             buy_side_txt = f"[{away_line}]@{away_odds:.2f}" if opp_won_home else f"[{home_line}]@{home_odds:.2f}"
             flip_note = f"🔄 異盤反買推算：{opp_tag} 盤強過 {opp_side_txt}（{opp_stat}）→ 鎖定 {code_tag} 盤傾向反買對面 {buy_side_txt}"
@@ -977,9 +1000,17 @@ def predict_fixture_with_ab_engine(
         hp_c = round(p_h_c * 100.0, 1)
         ap_c = round(100.0 - hp_c, 1)
 
-        eff_samples_c = cur["unique_n"] + (opp["unique_n"] if used_opposite_flip else 0)
-        if eff_samples_c < 2:
-            rec_c, lbl_c = "NEUTRAL", (f"樣本不足（僅 {eff_samples_c} 場）" if eff_samples_c == 1 else "暫無足夠樣本")
+        has_pair_support = (cur_p_tot >= 1) or used_opposite_flip
+        if single_side_conflict:
+            ab_guard_note = (
+                f"⚠️ 單邊衝突保護：{code_tag} 盤主單邊 ({cur['eh_pass']}/{eh_tot}) 與客單邊 ({cur['ea_pass']}/{ea_tot}) 互相衝突，已自動屏蔽非配對單邊干擾"
+            )
+
+        if not has_pair_support and not both_single_agree:
+            rec_c = "NEUTRAL"
+            lbl_c = "無雙邊配對（建議觀望）"
+            if not ab_guard_note:
+                ab_guard_note = f"⚠️ 此盤口於 {code_tag} 盤暫無 0.00 雙邊配對（純單邊硬推準度偏低），建議觀望"
         elif hp_c >= 55.0:
             rec_c, lbl_c = "HOME", f"買主 {home_team} [{home_line}]"
         elif ap_c >= 55.0:
@@ -999,7 +1030,10 @@ def predict_fixture_with_ab_engine(
             "team_code_samples": tm_n,
             "unique_matches": cur["unique_n"],
             "used_opposite_flip": used_opposite_flip,
+            "single_side_conflict": single_side_conflict,
+            "has_pair_support": has_pair_support,
             "flip_note": flip_note,
+            "ab_guard_note": ab_guard_note,
             "home_prob_pct": hp_c,
             "away_prob_pct": ap_c,
             "recommendation": rec_c,

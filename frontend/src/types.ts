@@ -513,6 +513,9 @@ export interface AbConditionalBranch {
   unique_matches?: number;
   used_opposite_flip?: boolean;
   flip_note?: string | null;
+  single_side_conflict?: boolean;
+  has_pair_support?: boolean;
+  ab_guard_note?: string | null;
   home_prob_pct: number;
   away_prob_pct: number;
   recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
