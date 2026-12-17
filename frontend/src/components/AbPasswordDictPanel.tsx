@@ -81,6 +81,7 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [showFlipTable, setShowFlipTable] = useState(true);
   const [showLeagueRegime, setShowLeagueRegime] = useState(true);
+  const [leagueSearch, setLeagueSearch] = useState('');
 
   // Normalize user odds input (e.g. "1.9" -> "1.90")
   const normScoutOdds = useMemo(() => {
@@ -731,8 +732,25 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
           </button>
 
           {showLeagueRegime && (
-            <div className="px-4 pb-4 pt-2 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-80 overflow-y-auto">
-              {leagueRegimes.map((lg) => {
+            <div className="px-4 pb-4 pt-2 border-t border-slate-800/80 space-y-2.5">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={leagueSearch}
+                  onChange={(e) => setLeagueSearch(e.target.value)}
+                  placeholder="搜尋任何聯賽或盃賽（例如：西班牙盃、英超、荷蘭盃 · 含僅 1 場紀錄）"
+                  className="w-full bg-[#121826] border border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-80 overflow-y-auto">
+              {leagueRegimes
+                .filter((lg) =>
+                  !leagueSearch.trim()
+                    ? true
+                    : lg.league.toLowerCase().includes(leagueSearch.trim().toLowerCase())
+                )
+                .map((lg) => {
                 const locked = leagueCodeLocks[lg.league];
                 return (
                   <div
@@ -806,6 +824,7 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </div>

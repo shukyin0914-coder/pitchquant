@@ -183,12 +183,13 @@ def _infer_code_from_dictionaries(
     result: str,
     side_exact_all: Dict[Tuple[str, str], Dict[str, Any]],
     pair_index: Dict[Tuple[str, str, str, str], Dict[str, Any]],
+    allow_tier2: bool = False,
 ) -> Tuple[Optional[str], str, Optional[str]]:
     """
-    High-purity dictionary-based Step-3 inference (100% side-invariant):
-    Only classifies A or B when BOTH A and B have been proven on the exact 0.00 flip pair
-    or the 4-column [line]@odds table (A>=2 & B>=2, >=70% vs <=30%, gap>=50%).
-    Prevents self-poisoning the dictionary with unverified single-code or universal odds!
+    Dictionary-based Step-3 inference (100% side-invariant):
+    - Tier-1 (EXACT_PAIR / PROVEN_4COL, ~87% pure): safe to permanently auto-save to DB `zheng_fan`.
+    - Tier-2 (allow_tier2=True, standard 4-col A_BELONG/B_BELONG, ~84% pure): used for live league
+      cycle tracking & brand-new 1-match leagues without polluting permanent dictionary counts.
     Returns (inferred_code, method, reason_text).
     """
     if result not in ("HOME_WIN", "AWAY_WIN"):
@@ -223,7 +224,7 @@ def _infer_code_from_dictionaries(
                 f"0.00 開關反轉配對命中：贏盤 {win_tag} 符合 {inferred} 盤過關方向",
             )
 
-    # 2. High-purity 4-Column single-side proof (strictly requires BOTH A>=2 and B>=2!)
+    # 2. High-purity Tier-1 4-Column single-side proof (strictly requires BOTH A>=2 and B>=2!)
     def _strict_proven(rec: Dict[str, Any]) -> str:
         at = rec["a_pass"] + rec["a_fail"]
         bt = rec["b_pass"] + rec["b_fail"]
@@ -246,6 +247,7 @@ def _infer_code_from_dictionaries(
     l_cls = _strict_proven(l_rec)
 
     w_tag = f"[{win_key[0]}]@{win_key[1]}"
+    l_tag = f"[{lose_key[0]}]@{lose_key[1]}"
     if w_cls == "UNIVERSAL":
         return None, "UNIVERSAL", f"贏盤 {w_tag} 屬 A/B 通殺倍率，不強制改判 A/B"
 
@@ -262,7 +264,107 @@ def _infer_code_from_dictionaries(
             f"贏盤 {w_tag} 屬高純度 B 盤倍率（B {w_rec['b_pass']}過/{w_rec['b_fail']}唔過 · A {w_rec['a_pass']}過/{w_rec['a_fail']}唔過）",
         )
 
+    # 3. Tier-2 standard 4-column classification (for live league cycle tracking & new 1-match leagues!)
+    if allow_tier2:
+        w_4c = classify_side_ab_4col(w_rec["a_pass"], w_rec["a_fail"], w_rec["b_pass"], w_rec["b_fail"])
+        l_4c = classify_side_ab_4col(l_rec["a_pass"], l_rec["a_fail"], l_rec["b_pass"], l_rec["b_fail"])
+        if w_4c["ab_class"] == "UNIVERSAL":
+            return None, "UNIVERSAL", f"贏盤 {w_tag} 屬 A/B 通殺倍率，不強制改判 A/B"
+        if w_4c["ab_class"] == "A_BELONG" and l_4c["ab_class"] != "A_BELONG":
+            return (
+                "A",
+                "TIER2_4COL",
+                f"贏盤 {w_tag} 屬 A 盤倍率（A {w_4c['a_pass']}過/{w_4c['a_fail']}唔過 · B {w_4c['b_pass']}過/{w_4c['b_fail']}唔過）",
+            )
+        if w_4c["ab_class"] == "B_BELONG" and l_4c["ab_class"] != "B_BELONG":
+            return (
+                "B",
+                "TIER2_4COL",
+                f"贏盤 {w_tag} 屬 B 盤倍率（B {w_4c['b_pass']}過/{w_4c['b_fail']}唔過 · A {w_4c['a_pass']}過/{w_4c['a_fail']}唔過）",
+            )
+        if l_4c["ab_class"] == "B_BELONG" and w_4c["ab_class"] not in ("B_BELONG", "UNIVERSAL"):
+            return (
+                "A",
+                "TIER2_OPP_FAIL",
+                f"對面 {l_tag}（B 盤倍率）未能過關 → 判定此場屬 A 盤",
+            )
+        if l_4c["ab_class"] == "A_BELONG" and w_4c["ab_class"] not in ("A_BELONG", "UNIVERSAL"):
+            return (
+                "B",
+                "TIER2_OPP_FAIL",
+                f"對面 {l_tag}（A 盤倍率）未能過關 → 判定此場屬 B 盤",
+            )
+
     return None, "NONE", None
+
+
+def _quick_step2_pick(
+    hl: str,
+    ho_s: str,
+    al: str,
+    ao_s: str,
+    code_tag: str,
+    side_exact_all: Dict[Tuple[str, str], Dict[str, Any]],
+    pair_index: Dict[Tuple[str, str, str, str], Dict[str, Any]],
+) -> Optional[str]:
+    """
+    Lightweight, side-invariant Step-2 P1/P2 pick evaluator for chronological Step-3
+    stay/switch tracking inside `_build_league_cycle_states`.
+    """
+    p_dir = pair_index.get((hl, ho_s, al, ao_s))
+    p_mir = pair_index.get((al, ao_s, hl, ho_s))
+    pa_hw = (p_dir["a_home_wins"] if p_dir else 0) + (p_mir["a_away_wins"] if p_mir else 0)
+    pa_aw = (p_dir["a_away_wins"] if p_dir else 0) + (p_mir["a_home_wins"] if p_mir else 0)
+    pb_hw = (p_dir["b_home_wins"] if p_dir else 0) + (p_mir["b_away_wins"] if p_mir else 0)
+    pb_aw = (p_dir["b_away_wins"] if p_dir else 0) + (p_mir["b_home_wins"] if p_mir else 0)
+    pa_tot = pa_hw + pa_aw
+    pb_tot = pb_hw + pb_aw
+    tot_all = pa_tot + pb_tot
+
+    # Exclude universal golden pairs (cannot distinguish A vs B)
+    if tot_all >= 3 and pa_tot >= 2 and pb_tot >= 2:
+        all_hw = pa_hw + pb_hw
+        all_aw = pa_aw + pb_aw
+        if (max(all_hw, all_aw) / tot_all) >= 0.75 and (
+            (pa_hw > pa_aw and pb_hw > pb_aw) or (pa_aw > pa_hw and pb_aw > pb_hw)
+        ):
+            return None
+
+    c_hw, c_aw = (pa_hw, pa_aw) if code_tag == "A" else (pb_hw, pb_aw)
+    c_p_tot = c_hw + c_aw
+    if c_p_tot >= 2:
+        if c_hw / c_p_tot >= 0.75:
+            return "HOME"
+        if c_aw / c_p_tot >= 0.75:
+            return "AWAY"
+
+    h_rec = side_exact_all.get((hl, ho_s), {"a_pass": 0, "a_fail": 0, "b_pass": 0, "b_fail": 0})
+    a_rec = side_exact_all.get((al, ao_s), {"a_pass": 0, "a_fail": 0, "b_pass": 0, "b_fail": 0})
+    h_4c = classify_side_ab_4col(h_rec["a_pass"], h_rec["a_fail"], h_rec["b_pass"], h_rec["b_fail"])
+    a_4c = classify_side_ab_4col(a_rec["a_pass"], a_rec["a_fail"], a_rec["b_pass"], a_rec["b_fail"])
+    c_k = "a" if code_tag == "A" else "b"
+    o_k = "b" if code_tag == "A" else "a"
+
+    # P1 single-side pass
+    h_ct, h_cp = h_4c[f"{c_k}_total"], h_4c[f"{c_k}_pass"]
+    a_ct, a_cp = a_4c[f"{c_k}_total"], a_4c[f"{c_k}_pass"]
+    h_p1 = h_ct >= 3 and (h_cp / h_ct) >= 0.70 and not (c_p_tot >= 2 and c_aw > c_hw)
+    a_p1 = a_ct >= 3 and (a_cp / a_ct) >= 0.70 and not (c_p_tot >= 2 and c_hw > c_aw)
+    if h_p1 and not a_p1:
+        return "HOME"
+    if a_p1 and not h_p1:
+        return "AWAY"
+
+    # P2 opposite-code fail
+    h_ot, h_of = h_4c[f"{o_k}_total"], h_4c[f"{o_k}_fail"]
+    a_ot, a_of = a_4c[f"{o_k}_total"], a_4c[f"{o_k}_fail"]
+    h_p2 = h_ot >= 3 and (h_of / h_ot) >= 0.70 and h_4c["ab_class"] != "COLD" and a_4c["ab_class"] != "UNIVERSAL"
+    a_p2 = a_ot >= 3 and (a_of / a_ot) >= 0.70 and a_4c["ab_class"] != "COLD" and h_4c["ab_class"] != "UNIVERSAL"
+    if h_p2 and not a_p2:
+        return "HOME"
+    if a_p2 and not h_p2:
+        return "AWAY"
+    return None
 
 
 def _build_league_cycle_states(
@@ -272,7 +374,10 @@ def _build_league_cycle_states(
 ) -> Dict[str, Dict[str, Any]]:
     """
     Build per-league live A/B Cycle States chronologically (Step 2 & Step 3 tracker).
-    Uses explicit A/B labels first, and auto-infers unlabeled settled matches from the 4-column dictionary.
+    1. Uses explicit A/B labels first.
+    2. For unlabeled matches (including brand-new 1-match leagues!), uses 4-column dictionary (Tier 1+2).
+    3. For remaining unlabeled matches in an active league, runs Step 3 stay/switch check
+       (if Step-2 P1/P2 pick passed -> STAY; if failed -> SWITCH to opposite code!).
     """
     by_league: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for r in ordered:
@@ -289,20 +394,39 @@ def _build_league_cycle_states(
             res = r.get("result")
             if res not in ("HOME_WIN", "AWAY_WIN"):
                 continue
+            hl, al = str(r.get("home_line", "")).strip(), str(r.get("away_line", "")).strip()
+            ho_s, ao_s = f"{round(float(r['home_odds']), 2):.2f}", f"{round(float(r['away_odds']), 2):.2f}"
             code = normalize_ab_code(r.get("zheng_fan"))
             source = "RECORDED"
             reason = None
+            prev_c = events[-1]["code"] if events else None
+
             if code not in ("A", "B"):
                 code, method, reason = _infer_code_from_dictionaries(
-                    str(r.get("home_line", "")),
+                    hl,
                     float(r["home_odds"]),
-                    str(r.get("away_line", "")),
+                    al,
                     float(r["away_odds"]),
                     res,
                     side_exact_all,
                     pair_index,
+                    allow_tier2=True,
                 )
                 source = "AUTO" if code in ("A", "B") else "NONE"
+                # Step 3 persistent Stay / Switch check when league already has an active code!
+                if code not in ("A", "B") and prev_c in ("A", "B") and method != "UNIVERSAL":
+                    step2_side = _quick_step2_pick(hl, ho_s, al, ao_s, prev_c, side_exact_all, pair_index)
+                    if step2_side in ("HOME", "AWAY"):
+                        win_side = "HOME" if res == "HOME_WIN" else "AWAY"
+                        if win_side == step2_side:
+                            code = prev_c
+                            source = "CYCLE_PASS"
+                            reason = f"按 {prev_c} 盤方向成功過關 → 維持 {prev_c} 盤"
+                        else:
+                            code = "B" if prev_c == "A" else "A"
+                            source = "CYCLE_SWITCH"
+                            reason = f"按 {prev_c} 盤方向未過 → 偵測轉為 {code} 盤"
+
             if code not in ("A", "B"):
                 continue
             if code == "A":
@@ -310,7 +434,6 @@ def _build_league_cycle_states(
             else:
                 b_cnt += 1
             home_won = (res == "HOME_WIN")
-            prev_c = events[-1]["code"] if events else None
             events.append(
                 {
                     "date": str(r.get("match_date", "")),
@@ -1771,9 +1894,9 @@ def infer_settled_match_code(
             "message": "已還原為待補錄狀態",
         }
 
-    # 1. Primary: Objective 4-column / exact-pair classification of winning & losing odds
+    # 1. Primary: Objective 4-column / exact-pair classification (Tier-1 saves to DB, Tier-2 updates league cycle!)
     inferred, method, reason = _infer_code_from_dictionaries(
-        hl, ho, al, ao, res, ctx["side_exact_all"], ctx["pair_index"]
+        hl, ho, al, ao, res, ctx["side_exact_all"], ctx["pair_index"], allow_tier2=True
     )
 
     # 2. Secondary (Step 3 check against league's current active code):
@@ -2564,12 +2687,12 @@ def compute_golden_pairs_board(
         )
     )
 
-    # 4. League Live Cycle State (includes both recorded & Step-3 auto-inferred codes + switch alerts!)
+    # 4. League Live Cycle State (ALL leagues including 1-match & newly seen leagues!)
     full_ctx_for_cycle = fit_ab_intelligence_context(decided)
     cycle_map = full_ctx_for_cycle.get("league_cycle_states", {})
     league_recent_regime: List[Dict[str, Any]] = []
     for lg_name, st in cycle_map.items():
-        if st["total_matches"] < 2:
+        if st["total_matches"] < 1:
             continue
         league_recent_regime.append(
             {

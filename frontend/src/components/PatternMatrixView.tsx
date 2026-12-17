@@ -102,6 +102,23 @@ export const PatternMatrixView: React.FC = () => {
   const [openAbDrawer, setOpenAbDrawer] = useState<Record<number, boolean>>({});
   const [saveAsPending, setSaveAsPending] = useState(true);
   const [goldenSubTab, setGoldenSubTab] = useState<'pairs' | 'dict'>('pairs');
+  const [autoCycleMode, setAutoCycleMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('pq_auto_cycle_mode');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const toggleAutoCycleMode = (next: boolean) => {
+    setAutoCycleMode(next);
+    setAskCodeLocks({});
+    try {
+      localStorage.setItem('pq_auto_cycle_mode', next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
   const [leagueCodeLocks, setLeagueCodeLocks] = useState<Record<string, 'A' | 'B'>>(() => {
     try {
       const raw = localStorage.getItem('pq_league_ab_locks');
@@ -970,39 +987,90 @@ export const PatternMatrixView: React.FC = () => {
                       <Trophy className="w-4 h-4" /> 今批 {askResult.fixtures_analyzed} 場篩選排行
                     </h3>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      資料庫 {askResult.db_settled_matches.toLocaleString()} 場 · 雙核優先排序
+                      資料庫 {askResult.db_settled_matches.toLocaleString()} 場 ·{' '}
+                      {autoCycleMode
+                        ? '🔄 已開啟聯賽自動循環（自動跟各聯賽上輪 A/B → ①優先同盤成功 → ②次選異盤唔過）'
+                        : '🎯 純直球盤口模式'}
                     </div>
                   </div>
-                  {askResult.saved_pending > 0 && (
-                    <button
-                      onClick={() => setMode('pending')}
-                      className="text-xs font-bold text-emerald-400 underline cursor-pointer"
-                    >
-                      已入待補錄 ({askResult.saved_pending}) →
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
+                      <button
+                        type="button"
+                        onClick={() => toggleAutoCycleMode(true)}
+                        className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                          autoCycleMode
+                            ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        🔄 聯賽自動循環
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleAutoCycleMode(false)}
+                        className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                          !autoCycleMode
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/45'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        🎯 純直球
+                      </button>
+                    </div>
+                    {askResult.saved_pending > 0 && (
+                      <button
+                        onClick={() => setMode('pending')}
+                        className="text-xs font-bold text-emerald-400 underline cursor-pointer"
+                      >
+                        已入待補錄 ({askResult.saved_pending}) →
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">
                   {askResult.results.map((m, idx) => {
                     const lgLock = leagueCodeLocks[m.league];
+                    const autoCycleCode = autoCycleMode ? m.league_cycle_state?.current_code : undefined;
                     const lockMode: 'AUTO' | 'A' | 'B' =
-                      askCodeLocks[idx] !== undefined ? askCodeLocks[idx] : lgLock || 'AUTO';
-                    const isFromLeagueLock = askCodeLocks[idx] === undefined && !!lgLock;
+                      askCodeLocks[idx] !== undefined
+                        ? askCodeLocks[idx]
+                        : lgLock || autoCycleCode || 'AUTO';
+                    const lockSource: 'MANUAL' | 'LEAGUE_LOCK' | 'AUTO_CYCLE' | 'NONE' =
+                      askCodeLocks[idx] !== undefined
+                        ? askCodeLocks[idx] === 'AUTO'
+                          ? 'NONE'
+                          : 'MANUAL'
+                        : lgLock
+                        ? 'LEAGUE_LOCK'
+                        : autoCycleCode
+                        ? 'AUTO_CYCLE'
+                        : 'NONE';
                     const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
+                    const activeTier = lockMode !== 'AUTO' ? m.loop_tiers?.[lockMode] : null;
+                    const hasTierPick = !!(
+                      activeTier &&
+                      activeTier.tier !== 'NONE' &&
+                      (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
+                    );
                     const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
                     const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
                     const effWin = Math.max(effHome, effAway);
-                    const effRec = lockedCond ? lockedCond.recommendation : m.recommendation;
+                    const effRec = hasTierPick
+                      ? activeTier!.side!
+                      : lockedCond
+                      ? lockedCond.recommendation
+                      : m.recommendation;
                     const dos = m.direct_odds_summary;
                     return (
                       <div
                         key={`rank_${idx}`}
                         className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                          isFromLeagueLock
+                          lockMode !== 'AUTO'
                             ? lockMode === 'A'
-                              ? 'bg-amber-500/12 border-amber-400/50'
-                              : 'bg-violet-500/12 border-violet-400/50'
+                              ? 'bg-amber-500/10 border-amber-400/45'
+                              : 'bg-violet-500/10 border-violet-400/45'
                             : dos?.is_golden_pair
                             ? 'bg-emerald-500/15 border-emerald-500/50'
                             : idx === 0
@@ -1040,7 +1108,16 @@ export const PatternMatrixView: React.FC = () => {
                                   : 'bg-violet-500/20 text-violet-200 border-violet-400/55'
                               }`}
                             >
-                              🔒 {isFromLeagueLock ? '探路鎖' : '試算'} {lockMode} 盤
+                              {lockSource === 'AUTO_CYCLE'
+                                ? `🔄 循環 ${lockMode}`
+                                : lockSource === 'LEAGUE_LOCK'
+                                ? `🔒 探路鎖 ${lockMode}`
+                                : `🔒 試算 ${lockMode}`}
+                              {hasTierPick && activeTier?.tier === 'P1'
+                                ? ' · ①優先'
+                                : hasTierPick && activeTier?.tier === 'P2'
+                                ? ' · ②次選'
+                                : ''}
                             </span>
                           ) : m.league_polarity_signal?.is_dual_core ? (
                             <span className="px-1.5 py-0.5 rounded-md bg-emerald-400/25 text-emerald-200 border border-emerald-400/60 font-black text-[10px]">
@@ -1085,18 +1162,42 @@ export const PatternMatrixView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Clean Match Cards: Direct Exact-Odds Score on Top + Optional League A/B Scout Lock */}
+              {/* Clean Match Cards: Auto-Cycle League Regime OR Direct Exact-Odds Score */}
               {askResult.results.map((m, idx) => {
                 const lgLock = leagueCodeLocks[m.league];
+                const autoCycleCode = autoCycleMode ? m.league_cycle_state?.current_code : undefined;
                 const lockMode: 'AUTO' | 'A' | 'B' =
-                  askCodeLocks[idx] !== undefined ? askCodeLocks[idx] : lgLock || 'AUTO';
-                const isFromLeagueLock = askCodeLocks[idx] === undefined && !!lgLock;
+                  askCodeLocks[idx] !== undefined
+                    ? askCodeLocks[idx]
+                    : lgLock || autoCycleCode || 'AUTO';
+                const lockSource: 'MANUAL' | 'LEAGUE_LOCK' | 'AUTO_CYCLE' | 'NONE' =
+                  askCodeLocks[idx] !== undefined
+                    ? askCodeLocks[idx] === 'AUTO'
+                      ? 'NONE'
+                      : 'MANUAL'
+                    : lgLock
+                    ? 'LEAGUE_LOCK'
+                    : autoCycleCode
+                    ? 'AUTO_CYCLE'
+                    : 'NONE';
                 const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
+                const activeTier = lockMode !== 'AUTO' ? m.loop_tiers?.[lockMode] : null;
+                const hasTierPick = !!(
+                  activeTier &&
+                  activeTier.tier !== 'NONE' &&
+                  (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
+                );
                 const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
                 const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
                 const effWin = Math.max(effHome, effAway);
-                const effRec = lockedCond ? lockedCond.recommendation : m.recommendation;
-                const effRecLabel = lockedCond
+                const effRec = hasTierPick
+                  ? activeTier!.side!
+                  : lockedCond
+                  ? lockedCond.recommendation
+                  : m.recommendation;
+                const effRecLabel = hasTierPick
+                  ? activeTier!.side_label || (effRec === 'HOME' ? `買主：${m.home_team}` : `買客：${m.away_team}`)
+                  : lockedCond
                   ? effRec === 'HOME'
                     ? `買主：${m.home_team} [${m.home_line}]`
                     : effRec === 'AWAY'
@@ -1105,6 +1206,7 @@ export const PatternMatrixView: React.FC = () => {
                   : m.rec_label;
                 const dos = m.direct_odds_summary;
                 const abOpen = !!openAbDrawer[idx];
+                const cs = m.league_cycle_state;
 
                 return (
                 <div
@@ -1119,24 +1221,24 @@ export const PatternMatrixView: React.FC = () => {
                           #{m.rank_in_batch || idx + 1}
                         </span>
                         <span className="font-semibold text-slate-300">{m.league}</span>
-                        {m.league_cycle_state && lockMode === 'AUTO' && (
+                        {cs && lockMode === 'AUTO' && (
                           <button
                             type="button"
                             onClick={() =>
                               setAskCodeLocks((prev) => ({
                                 ...prev,
-                                [idx]: m.league_cycle_state!.current_code,
+                                [idx]: cs.current_code,
                               }))
                             }
                             title="撳一下即時跟呢個聯賽最新循環盤口（①優先同盤過關 → ②次選異盤唔過）"
                             className={`px-1.5 py-0.5 rounded text-[10px] font-black border cursor-pointer touch-manipulation ${
-                              m.league_cycle_state.current_code === 'A'
+                              cs.current_code === 'A'
                                 ? 'bg-amber-500/12 text-amber-300 border-amber-500/35 hover:bg-amber-500/25'
                                 : 'bg-violet-500/12 text-violet-300 border-violet-500/35 hover:bg-violet-500/25'
                             }`}
                           >
-                            上輪 {m.league_cycle_state.current_code} 盤
-                            {m.league_cycle_state.just_switched ? ' 🔄剛轉' : ''} · 套用
+                            上輪 {cs.current_code} 盤
+                            {cs.just_switched ? ' 🔄剛轉' : ''} · 套用
                           </button>
                         )}
                         <span className="num">
@@ -1170,13 +1272,18 @@ export const PatternMatrixView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setAskCodeLocks((prev) => ({ ...prev, [idx]: 'AUTO' }))}
+                          title="撳一下切返純直球盤口"
                           className={`px-2 py-1 rounded-xl text-xs font-black border cursor-pointer ${
                             lockMode === 'A'
                               ? 'bg-amber-500/20 text-amber-200 border-amber-400/55'
                               : 'bg-violet-500/20 text-violet-200 border-violet-400/55'
                           }`}
                         >
-                          🔒 {isFromLeagueLock ? '探路鎖' : '試算'} {lockMode} 盤 ×
+                          {lockSource === 'AUTO_CYCLE'
+                            ? `🔄 自動跟上輪 ${lockMode} 盤 ×`
+                            : lockSource === 'LEAGUE_LOCK'
+                            ? `🔒 探路鎖 ${lockMode} 盤 ×`
+                            : `🔒 試算 ${lockMode} 盤 ×`}
                         </button>
                       )}
                       <span
@@ -1188,10 +1295,31 @@ export const PatternMatrixView: React.FC = () => {
                             : 'bg-slate-800 text-slate-300 border-slate-700'
                         }`}
                       >
-                        {effRecLabel} ({effWin}%)
+                        {effRecLabel} {hasTierPick ? '' : `(${effWin}%)`}
                       </span>
                     </div>
                   </div>
+
+                  {/* Historical League Cycle Basis Strip (e.g. Spanish Cup last known B-code -> auto-follow!) */}
+                  {autoCycleMode && (
+                    cs?.last_match ? (
+                      <div className="px-3 py-1.5 rounded-xl bg-[#0a0e17] border border-slate-800/90 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="num">
+                          🔄 <strong className="text-slate-100">{m.league}</strong> 上輪 ({cs.last_match.date})：
+                          {cs.last_match.win_team} [{cs.last_match.win_line}]@{cs.last_match.win_odds} 過關 →{' '}
+                          <strong className={cs.current_code === 'A' ? 'text-amber-300' : 'text-violet-300'}>
+                            呢期行緊 {cs.current_code} 盤
+                          </strong>
+                          {cs.streak >= 2 ? `（連 ${cs.streak} 場）` : ''}
+                          {cs.just_switched ? ' · 🔄 剛轉盤' : ''}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="px-3 py-1.5 rounded-xl bg-sky-500/8 border border-sky-500/25 text-[11px] text-sky-200/90">
+                        🆕 資料庫未見過「<strong>{m.league}</strong>」：完場去「待補錄」一撳主/客勝，系統即自動界定佢呢期開 A 定 B 盤！
+                      </div>
+                    )
+                  )}
 
                   {/* 2. Single Clean Win Probability Boxes */}
                   <div className="grid grid-cols-2 gap-2.5">
@@ -1470,7 +1598,10 @@ export const PatternMatrixView: React.FC = () => {
           const s = r.suggestion;
           if (!s) return false;
           const lgLk = leagueCodeLocks[r.league];
-          const cond = lgLk && s.ab_conditional ? s.ab_conditional[lgLk] : null;
+          const effCode = lgLk || (autoCycleMode ? s.league_cycle_state?.current_code : undefined);
+          const lt = effCode ? s.loop_tiers?.[effCode] : null;
+          if (lt && lt.tier !== 'NONE' && (lt.side === 'HOME' || lt.side === 'AWAY')) return true;
+          const cond = effCode && s.ab_conditional ? s.ab_conditional[effCode] : null;
           const effR = cond ? cond.recommendation : s.recommendation;
           return effR === 'HOME' || effR === 'AWAY' || s.league_polarity_signal?.triggered;
         });
@@ -1484,36 +1615,64 @@ export const PatternMatrixView: React.FC = () => {
                 <Clock className="w-5 h-5 text-amber-400" /> 待補錄 ({pendingCount})
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                即時顯示系統建議（同步早場探路鎖定）· 完場一撳「主勝出 ✓ / 客勝出 ✓」即入庫
+                {autoCycleMode
+                  ? '🔄 自動跟隨各聯賽上輪 A/B 盤推薦 · 完場直接撳「主/客勝出」免標 A/B 自動判盤＆偵測轉盤'
+                  : '🎯 純直球盤口模式 · 完場一撳「主勝出 ✓ / 客勝出 ✓」即入庫'}
               </p>
             </div>
 
-            {allPending.length > 0 && (
-              <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-1 rounded-xl border border-slate-800 text-[11px] font-bold">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-1 rounded-xl border border-slate-800 text-[11px] font-black">
                 <button
                   type="button"
-                  onClick={() => setPendingFilter('all')}
-                  className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
-                    pendingFilter === 'all'
-                      ? 'bg-slate-800 text-slate-100'
+                  onClick={() => toggleAutoCycleMode(true)}
+                  className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                    autoCycleMode
+                      ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  全部 ({allPending.length})
+                  🔄 聯賽循環
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPendingFilter('recommended')}
-                  className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
-                    pendingFilter === 'recommended'
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  onClick={() => toggleAutoCycleMode(false)}
+                  className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                    !autoCycleMode
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/45'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  ★ 只睇有建議 ({recPending.length})
+                  🎯 直球
                 </button>
               </div>
-            )}
+              {allPending.length > 0 && (
+                <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-1 rounded-xl border border-slate-800 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setPendingFilter('all')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                      pendingFilter === 'all'
+                        ? 'bg-slate-800 text-slate-100'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    全部 ({allPending.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingFilter('recommended')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                      pendingFilter === 'recommended'
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    ★ 只睇有建議 ({recPending.length})
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {cycleFeedback && (
@@ -1569,12 +1728,24 @@ export const PatternMatrixView: React.FC = () => {
               {visiblePending.map((r) => {
                 const codeVal = pendingCode[r.id] || '';
                 const sug = r.suggestion;
+                const cs = sug?.league_cycle_state;
                 const lgLk = leagueCodeLocks[r.league];
-                const cond = lgLk && sug?.ab_conditional ? sug.ab_conditional[lgLk] : null;
+                const effCode = lgLk || (autoCycleMode ? cs?.current_code : undefined);
+                const cond = effCode && sug?.ab_conditional ? sug.ab_conditional[effCode] : null;
+                const activeTier = effCode ? sug?.loop_tiers?.[effCode] : null;
+                const hasTierPick = !!(
+                  activeTier &&
+                  activeTier.tier !== 'NONE' &&
+                  (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
+                );
                 const effHome = cond ? cond.home_prob_pct : sug?.home_prob_pct;
                 const effAway = cond ? cond.away_prob_pct : sug?.away_prob_pct;
                 const effWin = cond ? Math.max(cond.home_prob_pct, cond.away_prob_pct) : sug?.win_prob_pct;
-                const effRec = cond ? cond.recommendation : sug?.recommendation;
+                const effRec = hasTierPick
+                  ? activeTier!.side!
+                  : cond
+                  ? cond.recommendation
+                  : sug?.recommendation;
                 const isHomeRec = effRec === 'HOME';
                 const isAwayRec = effRec === 'AWAY';
 
@@ -1582,10 +1753,10 @@ export const PatternMatrixView: React.FC = () => {
                   <div
                     key={r.id}
                     className={`bg-[#0a0e17] border rounded-xl p-3.5 space-y-3 ${
-                      lgLk
-                        ? lgLk === 'A'
-                          ? 'border-amber-400/50'
-                          : 'border-violet-400/50'
+                      effCode
+                        ? effCode === 'A'
+                          ? 'border-amber-400/45'
+                          : 'border-violet-400/45'
                         : sug?.is_super_golden || sug?.is_same_dir_golden
                         ? 'border-amber-400/50'
                         : sug?.is_golden_pair
@@ -1598,21 +1769,19 @@ export const PatternMatrixView: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
                           <span className="font-semibold text-slate-300">{r.league}</span>
-                          {sug?.league_cycle_state && !lgLk && (
+                          {cs && !effCode && (
                             <button
                               type="button"
-                              onClick={() =>
-                                handleLockLeagueCode(r.league, sug.league_cycle_state!.current_code)
-                              }
+                              onClick={() => handleLockLeagueCode(r.league, cs.current_code)}
                               title="撳一下鎖定呢個聯賽按最新循環盤口篩選"
                               className={`px-1.5 py-0.5 rounded text-[10px] font-black border cursor-pointer touch-manipulation ${
-                                sug.league_cycle_state.current_code === 'A'
+                                cs.current_code === 'A'
                                   ? 'bg-amber-500/12 text-amber-300 border-amber-500/35 hover:bg-amber-500/25'
                                   : 'bg-violet-500/12 text-violet-300 border-violet-500/35 hover:bg-violet-500/25'
                               }`}
                             >
-                              目前 {sug.league_cycle_state.current_code} 盤
-                              {sug.league_cycle_state.just_switched ? ' 🔄剛轉' : ''} · 鎖定
+                              目前 {cs.current_code} 盤
+                              {cs.just_switched ? ' 🔄剛轉' : ''} · 鎖定
                             </button>
                           )}
                           <span className="num">
@@ -1622,18 +1791,33 @@ export const PatternMatrixView: React.FC = () => {
                         <div className="text-sm font-black text-slate-100 mt-0.5">
                           {r.home_team} <span className="text-slate-500 font-normal text-xs">vs</span> {r.away_team}
                         </div>
+                        {autoCycleMode && (
+                          cs?.last_match ? (
+                            <div className="text-[10.5px] text-slate-400 num mt-0.5">
+                              🔄 上輪 ({cs.last_match.date}) {cs.last_match.win_team} [{cs.last_match.win_line}]@{cs.last_match.win_odds} 過關 → 呢期{' '}
+                              <strong className={cs.current_code === 'A' ? 'text-amber-300' : 'text-violet-300'}>
+                                {cs.current_code} 盤
+                              </strong>
+                              {cs.just_switched ? ' · 🔄剛轉' : ''}
+                            </div>
+                          ) : (
+                            <div className="text-[10.5px] text-sky-300/85 mt-0.5">
+                              🆕 新聯賽：完場一撳主/客勝即自動界定 A/B 盤
+                            </div>
+                          )
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {lgLk ? (
+                        {effCode ? (
                           <span
                             className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${
-                              lgLk === 'A'
+                              effCode === 'A'
                                 ? 'bg-amber-500/20 text-amber-200 border-amber-400/55'
                                 : 'bg-violet-500/20 text-violet-200 border-violet-400/55'
                             }`}
                           >
-                            🔒 探路鎖 {lgLk} 盤
+                            {lgLk ? `🔒 探路鎖 ${effCode} 盤` : `🔄 自動循環 ${effCode} 盤`}
                           </span>
                         ) : sug?.league_polarity_signal?.is_dual_core ? (
                           <span className="px-2 py-0.5 rounded-lg bg-emerald-400/25 text-emerald-200 border border-emerald-400/60 text-[10px] font-black">
@@ -1690,21 +1874,21 @@ export const PatternMatrixView: React.FC = () => {
                       </div>
                     </div>
 
-                    {lgLk && sug?.loop_tiers?.[lgLk] && sug.loop_tiers[lgLk].tier !== 'NONE' && (
+                    {effCode && activeTier && activeTier.tier !== 'NONE' && (
                       <div
                         className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
-                          sug.loop_tiers[lgLk].tier === 'P1'
+                          activeTier.tier === 'P1'
                             ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200'
-                            : sug.loop_tiers[lgLk].tier === 'P2'
+                            : activeTier.tier === 'P2'
                             ? 'bg-sky-500/12 border-sky-500/35 text-sky-200'
                             : 'bg-amber-500/12 border-amber-500/35 text-amber-200'
                         }`}
                       >
                         <span className="font-black mr-1">
-                          {sug.loop_tiers[lgLk].tier_label} → {sug.loop_tiers[lgLk].side_label}
+                          {activeTier.tier_label} → {activeTier.side_label}
                         </span>
-                        {sug.loop_tiers[lgLk].reason && (
-                          <span className="opacity-85 num">（{sug.loop_tiers[lgLk].reason}）</span>
+                        {activeTier.reason && (
+                          <span className="opacity-85 num">（{activeTier.reason}）</span>
                         )}
                       </div>
                     )}
@@ -1724,12 +1908,12 @@ export const PatternMatrixView: React.FC = () => {
                         {cond.ab_guard_note}
                       </div>
                     )}
-                    {lgLk && sug?.pair_ab_nature === 'UNIVERSAL' && (
+                    {effCode && sug?.pair_ab_nature === 'UNIVERSAL' && (
                       <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/12 border border-emerald-500/35 text-[11px] text-emerald-200 font-semibold">
                         ★ 黃金通殺盤：A / B 兩盤皆過同一邊（切勿反買）
                       </div>
                     )}
-                    {!lgLk && sug?.league_polarity_signal?.triggered && sug.league_polarity_signal.summary && (
+                    {!effCode && sug?.league_polarity_signal?.triggered && sug.league_polarity_signal.summary && (
                       <div className="px-2.5 py-1.5 rounded-lg bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 font-semibold">
                         ⚡ {sug.league_polarity_signal.summary}
                       </div>
