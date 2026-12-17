@@ -522,6 +522,74 @@ export interface AbConditionalBranch {
   rec_label: string;
 }
 
+export interface Side4ColStats {
+  a_pass: number;
+  a_fail: number;
+  a_total: number;
+  a_win_pct: number | null;
+  a_fail_pct: number | null;
+  b_pass: number;
+  b_fail: number;
+  b_total: number;
+  b_win_pct: number | null;
+  b_fail_pct: number | null;
+  ab_class: 'A_BELONG' | 'B_BELONG' | 'UNIVERSAL' | 'COLD' | 'MIXED';
+  ab_class_label: string;
+}
+
+export interface LoopTierBranch {
+  code: 'A' | 'B';
+  tier: 'P1' | 'P2' | 'UNIVERSAL' | 'NONE';
+  tier_label: string;
+  side: 'HOME' | 'AWAY' | null;
+  side_label: string | null;
+  target_odds_tag: string | null;
+  reason: string | null;
+  home_4col: Side4ColStats;
+  away_4col: Side4ColStats;
+}
+
+export interface LeagueCycleLastMatch {
+  date: string;
+  home_team: string;
+  away_team: string;
+  win_team: string;
+  win_side: string;
+  win_line: string;
+  win_odds: string;
+  code: 'A' | 'B';
+  source: string;
+  switched?: boolean;
+}
+
+export interface LeagueCycleState {
+  league: string;
+  current_code: 'A' | 'B';
+  prev_code: 'A' | 'B' | null;
+  just_switched: boolean;
+  streak: number;
+  total_matches: number;
+  a_count: number;
+  b_count: number;
+  dominant_code: 'A' | 'B';
+  dominant_pct: number;
+  latest_date: string;
+  last_match?: LeagueCycleLastMatch | null;
+  recent_codes: ('A' | 'B')[];
+}
+
+export interface CycleFeedback {
+  inferred_code: 'A' | 'B' | null;
+  auto_save_to_db?: boolean;
+  method: string;
+  cycle_status: 'STAY' | 'SWITCHED' | 'INIT' | 'UNCLASSIFIED' | 'PENDING';
+  league: string;
+  prev_league_code: 'A' | 'B' | null;
+  new_league_code: 'A' | 'B' | null;
+  reason?: string | null;
+  message: string;
+}
+
 export interface PendingRecordSuggestion {
   home_prob_pct: number;
   away_prob_pct: number;
@@ -536,6 +604,8 @@ export interface PendingRecordSuggestion {
   is_sparse_sample: boolean;
   pair_ab_nature?: 'UNIVERSAL' | 'FLIP' | 'ONE_SIDE' | 'NEUTRAL';
   pair_ab_nature_label?: string | null;
+  loop_tiers?: Record<'A' | 'B', LoopTierBranch>;
+  league_cycle_state?: LeagueCycleState | null;
   ab_conditional?: Record<'A' | 'B', AbConditionalBranch>;
   league_polarity_signal?: LeaguePolaritySignal | null;
   raw_evidence?: RawEvidenceData | null;
@@ -730,6 +800,8 @@ export interface UpcomingAnalysisMatch {
   ab_flip_alert?: boolean;
   pair_ab_nature?: 'UNIVERSAL' | 'FLIP' | 'ONE_SIDE' | 'NEUTRAL';
   pair_ab_nature_label?: string | null;
+  loop_tiers?: Record<'A' | 'B', LoopTierBranch>;
+  league_cycle_state?: LeagueCycleState | null;
   home_prev_match?: TeamPrevOpeningMatch | null;
   away_prev_match?: TeamPrevOpeningMatch | null;
   league_polarity_signal?: LeaguePolaritySignal | null;
@@ -1097,15 +1169,22 @@ export interface AbPassDictEntry {
   line: string;
   odds_str: string;
   a_pass: number;
+  a_fail?: number;
   b_pass: number;
+  b_fail?: number;
   ab_pass_total: number;
+  ab_total?: number;
   a_pass_share_pct: number;
   b_pass_share_pct: number;
   a_total: number;
   a_win_pct: number | null;
+  a_fail_pct?: number | null;
   b_total: number;
   b_win_pct: number | null;
+  b_fail_pct?: number | null;
   ab_gap_pct: number;
+  ab_class?: 'A_BELONG' | 'B_BELONG' | 'UNIVERSAL' | 'COLD' | 'MIXED';
+  ab_class_label?: string;
   dict_side: 'A' | 'B' | 'MIXED';
   is_strong: boolean;
   is_universal_side?: boolean;
@@ -1136,7 +1215,11 @@ export interface LeagueRegimeRow {
   dominant_code: 'A' | 'B';
   dominant_pct: number;
   latest_code: 'A' | 'B';
+  prev_code?: 'A' | 'B' | null;
+  just_switched?: boolean;
+  streak?: number;
   latest_date: string;
+  last_match?: LeagueCycleLastMatch | null;
   recent_codes: ('A' | 'B')[];
 }
 

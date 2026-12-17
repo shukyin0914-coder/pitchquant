@@ -18,6 +18,7 @@ import { extractOcrAndColorGridInBrowser } from '../browserOcr';
 import type {
   LeagueOddsEntry,
   LeagueSideLineGroup,
+  CycleFeedback,
   PatternLookupResponse,
   PatternMatchRef,
   PatternMatrixResponse,
@@ -127,9 +128,10 @@ export const PatternMatrixView: React.FC = () => {
     });
   };
 
-  // Mode 2: Pending Settle A/B selection + filter
+  // Mode 2: Pending Settle A/B selection + filter + Step-3 auto-cycle feedback
   const [pendingCode, setPendingCode] = useState<Record<number, string>>({});
   const [pendingFilter, setPendingFilter] = useState<'all' | 'recommended'>('all');
+  const [cycleFeedback, setCycleFeedback] = useState<CycleFeedback | null>(null);
 
   // Mode 4: Batch Upload Annotated Screenshots
   const [uploading, setUploading] = useState(false);
@@ -263,7 +265,19 @@ export const PatternMatrixView: React.FC = () => {
       };
     });
     try {
-      await api.settlePatternRecord(recordId, result, codeVal);
+      const res = await api.settlePatternRecord(recordId, result, codeVal);
+      const fb = (res as { cycle_feedback?: CycleFeedback })?.cycle_feedback;
+      if (fb) {
+        setCycleFeedback(fb);
+        // Step 3 Auto-Close Loop: if league was locked and system detected a regime switch, auto-flip lock!
+        if (
+          fb.cycle_status === 'SWITCHED' &&
+          fb.new_league_code &&
+          leagueCodeLocks[fb.league]
+        ) {
+          handleLockLeagueCode(fb.league, fb.new_league_code);
+        }
+      }
     } finally {
       loadMatrix();
     }
@@ -840,7 +854,28 @@ export const PatternMatrixView: React.FC = () => {
               </button>
             </div>
 
-            {Object.keys(leagueCodeLocks).length > 0 && (
+            {cycleFeedback && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+                cycleFeedback.cycle_status === 'SWITCHED'
+                  ? 'bg-amber-500/15 border-amber-400/55 text-amber-100'
+                  : cycleFeedback.cycle_status === 'STAY'
+                  ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-100'
+                  : 'bg-slate-800/80 border-slate-700 text-slate-200'
+              }`}
+            >
+              <span className="leading-relaxed">{cycleFeedback.message}</span>
+              <button
+                type="button"
+                onClick={() => setCycleFeedback(null)}
+                className="shrink-0 px-2 py-0.5 rounded-lg bg-slate-900/60 text-slate-300 hover:text-white text-[11px] cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {Object.keys(leagueCodeLocks).length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0a0e17] border border-amber-500/35 text-xs">
                 <span className="text-[11px] text-amber-200 font-bold">早場探路已鎖定：</span>
                 {Object.entries(leagueCodeLocks).map(([lg, cd]) => (
@@ -1084,6 +1119,26 @@ export const PatternMatrixView: React.FC = () => {
                           #{m.rank_in_batch || idx + 1}
                         </span>
                         <span className="font-semibold text-slate-300">{m.league}</span>
+                        {m.league_cycle_state && lockMode === 'AUTO' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAskCodeLocks((prev) => ({
+                                ...prev,
+                                [idx]: m.league_cycle_state!.current_code,
+                              }))
+                            }
+                            title="撳一下即時跟呢個聯賽最新循環盤口（①優先同盤過關 → ②次選異盤唔過）"
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-black border cursor-pointer touch-manipulation ${
+                              m.league_cycle_state.current_code === 'A'
+                                ? 'bg-amber-500/12 text-amber-300 border-amber-500/35 hover:bg-amber-500/25'
+                                : 'bg-violet-500/12 text-violet-300 border-violet-500/35 hover:bg-violet-500/25'
+                            }`}
+                          >
+                            上輪 {m.league_cycle_state.current_code} 盤
+                            {m.league_cycle_state.just_switched ? ' 🔄剛轉' : ''} · 套用
+                          </button>
+                        )}
                         <span className="num">
                           · {m.match_date} {m.kickoff_time || ''}
                         </span>
@@ -1185,6 +1240,26 @@ export const PatternMatrixView: React.FC = () => {
                       style={{ width: `${effAway}%` }}
                     />
                   </div>
+
+                  {/* Step 2 Two-Tier Priority Banner (① 優先同盤成功 → ② 次選異盤唔過) when locked to A/B */}
+                  {lockMode !== 'AUTO' && m.loop_tiers?.[lockMode] && m.loop_tiers[lockMode].tier !== 'NONE' && (
+                    <div
+                      className={`px-3 py-2 rounded-xl border text-[11px] font-semibold leading-relaxed ${
+                        m.loop_tiers[lockMode].tier === 'P1'
+                          ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-200'
+                          : m.loop_tiers[lockMode].tier === 'P2'
+                          ? 'bg-sky-500/12 border-sky-500/40 text-sky-200'
+                          : 'bg-amber-500/12 border-amber-500/40 text-amber-200'
+                      }`}
+                    >
+                      <span className="font-black mr-1.5">
+                        {m.loop_tiers[lockMode].tier_label} → {m.loop_tiers[lockMode].side_label}
+                      </span>
+                      {m.loop_tiers[lockMode].reason && (
+                        <span className="opacity-85 num">（{m.loop_tiers[lockMode].reason}）</span>
+                      )}
+                    </div>
+                  )}
 
                   {/* Opposite-Code Flip Note, Pair-First Conflict/No-Pair Guard OR Universal Safety Guard (only when locked to A/B!) */}
                   {lockMode !== 'AUTO' && lockedCond?.flip_note && (
@@ -1441,6 +1516,27 @@ export const PatternMatrixView: React.FC = () => {
             )}
           </div>
 
+          {cycleFeedback && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+                cycleFeedback.cycle_status === 'SWITCHED'
+                  ? 'bg-amber-500/15 border-amber-400/55 text-amber-100'
+                  : cycleFeedback.cycle_status === 'STAY'
+                  ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-100'
+                  : 'bg-slate-800/80 border-slate-700 text-slate-200'
+              }`}
+            >
+              <span className="leading-relaxed">{cycleFeedback.message}</span>
+              <button
+                type="button"
+                onClick={() => setCycleFeedback(null)}
+                className="shrink-0 px-2 py-0.5 rounded-lg bg-slate-900/60 text-slate-300 hover:text-white text-[11px] cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
           {Object.keys(leagueCodeLocks).length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0a0e17] border border-amber-500/35 text-xs">
               <span className="text-[11px] text-amber-200 font-bold">早場探路已同步鎖定：</span>
@@ -1502,6 +1598,23 @@ export const PatternMatrixView: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
                           <span className="font-semibold text-slate-300">{r.league}</span>
+                          {sug?.league_cycle_state && !lgLk && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleLockLeagueCode(r.league, sug.league_cycle_state!.current_code)
+                              }
+                              title="撳一下鎖定呢個聯賽按最新循環盤口篩選"
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-black border cursor-pointer touch-manipulation ${
+                                sug.league_cycle_state.current_code === 'A'
+                                  ? 'bg-amber-500/12 text-amber-300 border-amber-500/35 hover:bg-amber-500/25'
+                                  : 'bg-violet-500/12 text-violet-300 border-violet-500/35 hover:bg-violet-500/25'
+                              }`}
+                            >
+                              目前 {sug.league_cycle_state.current_code} 盤
+                              {sug.league_cycle_state.just_switched ? ' 🔄剛轉' : ''} · 鎖定
+                            </button>
+                          )}
                           <span className="num">
                             · {r.match_date} {r.kickoff_time || ''}
                           </span>
@@ -1577,6 +1690,24 @@ export const PatternMatrixView: React.FC = () => {
                       </div>
                     </div>
 
+                    {lgLk && sug?.loop_tiers?.[lgLk] && sug.loop_tiers[lgLk].tier !== 'NONE' && (
+                      <div
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                          sug.loop_tiers[lgLk].tier === 'P1'
+                            ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200'
+                            : sug.loop_tiers[lgLk].tier === 'P2'
+                            ? 'bg-sky-500/12 border-sky-500/35 text-sky-200'
+                            : 'bg-amber-500/12 border-amber-500/35 text-amber-200'
+                        }`}
+                      >
+                        <span className="font-black mr-1">
+                          {sug.loop_tiers[lgLk].tier_label} → {sug.loop_tiers[lgLk].side_label}
+                        </span>
+                        {sug.loop_tiers[lgLk].reason && (
+                          <span className="opacity-85 num">（{sug.loop_tiers[lgLk].reason}）</span>
+                        )}
+                      </div>
+                    )}
                     {cond?.flip_note && (
                       <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-200 font-semibold">
                         {cond.flip_note}
@@ -1676,7 +1807,7 @@ export const PatternMatrixView: React.FC = () => {
                             onClick={() =>
                               setPendingCode((p) => ({ ...p, [r.id]: p[r.id] === tag ? '' : tag }))
                             }
-                            title={`可選標記 ${tag}`}
+                            title={`可選手動覆蓋標記 ${tag}`}
                             className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer touch-manipulation ${
                               codeVal === tag
                                 ? tag === 'A'
@@ -1688,6 +1819,9 @@ export const PatternMatrixView: React.FC = () => {
                             {tag}
                           </button>
                         ))}
+                        <span className="text-[10px] text-slate-500 ml-1">
+                          {codeVal ? `手動 ${codeVal} 盤` : '免標 · 自動判盤'}
+                        </span>
                       </div>
 
                       <div className="flex items-center gap-2">

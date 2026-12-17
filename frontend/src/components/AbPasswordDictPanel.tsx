@@ -80,7 +80,7 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
   const [mobileSide, setMobileSide] = useState<MobileSideFilter>('BOTH');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [showFlipTable, setShowFlipTable] = useState(true);
-  const [showLeagueRegime, setShowLeagueRegime] = useState(false);
+  const [showLeagueRegime, setShowLeagueRegime] = useState(true);
 
   // Normalize user odds input (e.g. "1.9" -> "1.90")
   const normScoutOdds = useMemo(() => {
@@ -200,19 +200,38 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
             />
           </div>
 
-          {/* Win Rate Under A vs Under B + Direct vs Opposite-Flip Action Hint */}
-          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] num text-slate-400">
-            <span>
-              鎖 A{' '}
-              <strong className={isA ? 'text-emerald-300' : 'text-slate-300'}>
-                {d.a_total > 0 ? `${d.a_pass}/${d.a_total} (${d.a_win_pct}%)` : '—'}
-              </strong>
-              <span className="mx-1.5 text-slate-600">·</span>
-              鎖 B{' '}
-              <strong className={!isA ? 'text-emerald-300' : 'text-slate-300'}>
-                {d.b_total > 0 ? `${d.b_pass}/${d.b_total} (${d.b_win_pct}%)` : '—'}
-              </strong>
-            </span>
+          {/* Full 4-Column A/B Pass vs Fail Breakdown (Step 1 Definition!) */}
+          <div className="grid grid-cols-2 gap-1.5 text-[11px] num">
+            <div
+              className={`px-2 py-1 rounded-lg border ${
+                isA
+                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-100'
+                  : 'bg-[#121826] border-slate-800 text-slate-300'
+              }`}
+            >
+              <span className="text-[10px] text-amber-300 font-black mr-1">A盤</span>
+              <strong className="text-emerald-300">{d.a_pass}過</strong>
+              <span className="text-slate-500"> / </span>
+              <strong className="text-rose-300">{d.a_fail ?? Math.max(0, d.a_total - d.a_pass)}唔過</strong>
+              {d.a_win_pct !== null && (
+                <span className="text-[10px] text-slate-400 ml-1">({d.a_win_pct}%)</span>
+              )}
+            </div>
+            <div
+              className={`px-2 py-1 rounded-lg border ${
+                !isA
+                  ? 'bg-violet-500/10 border-violet-500/30 text-violet-100'
+                  : 'bg-[#121826] border-slate-800 text-slate-300'
+              }`}
+            >
+              <span className="text-[10px] text-violet-300 font-black mr-1">B盤</span>
+              <strong className="text-emerald-300">{d.b_pass}過</strong>
+              <span className="text-slate-500"> / </span>
+              <strong className="text-rose-300">{d.b_fail ?? Math.max(0, d.b_total - d.b_pass)}唔過</strong>
+              {d.b_win_pct !== null && (
+                <span className="text-[10px] text-slate-400 ml-1">({d.b_win_pct}%)</span>
+              )}
+            </div>
           </div>
 
           {d.opp_action && (
@@ -692,7 +711,10 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
           >
             <div>
               <div className="text-xs font-black text-slate-200">
-                📊 各聯賽近期 A / B 走勢一覽（{leagueRegimes.length} 個聯賽 · 可一鍵鎖定尾場）
+                🔄 第 2/3 步：各聯賽自動循環狀態燈（{leagueRegimes.length} 個聯賽 · 自動追蹤上輪開盤＆剛轉盤提示）
+              </div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                完場免人手標記，系統按 4 欄定性自動判定維持原盤定轉盤；一撳「鎖A/鎖B」即套用到問圖＆待補錄
               </div>
             </div>
             <span className="text-xs font-bold text-sky-400 inline-flex items-center gap-0.5">
@@ -718,17 +740,31 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
                     className="p-2.5 rounded-xl bg-[#121826] border border-slate-800 flex items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0">
-                      <div className="font-bold text-slate-100 truncate">{lg.league}</div>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] num">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-slate-100 truncate">{lg.league}</span>
                         <span
-                          className={`font-black ${
-                            lg.dominant_code === 'A' ? 'text-amber-300' : 'text-violet-300'
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-black border ${
+                            lg.latest_code === 'A'
+                              ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                              : 'bg-violet-500/20 text-violet-200 border-violet-400/50'
                           }`}
                         >
-                          {lg.dominant_pct}% 偏 {lg.dominant_code}
+                          目前 {lg.latest_code} 盤{lg.streak && lg.streak >= 2 ? ` · 連${lg.streak}` : ''}
                         </span>
+                        {lg.just_switched && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-rose-500/20 text-rose-200 border border-rose-400/45">
+                            🔄 剛轉盤
+                          </span>
+                        )}
+                      </div>
+                      {lg.last_match && (
+                        <div className="text-[10px] text-slate-400 num truncate mt-0.5">
+                          上輪 {lg.last_match.date}：{lg.last_match.win_team} [{lg.last_match.win_line}]@{lg.last_match.win_odds} 過關
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] num">
                         <span className="text-slate-500">
-                          (A{lg.a_count}:B{lg.b_count})
+                          A{lg.a_count}:B{lg.b_count}
                         </span>
                         <span className="inline-flex items-center gap-0.5">
                           {lg.recent_codes.map((c, idx) => (

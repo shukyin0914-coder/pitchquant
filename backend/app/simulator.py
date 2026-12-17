@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from .ab_engine import (
     fit_ab_intelligence_context,
+    infer_settled_match_code,
     normalize_ab_code,
     predict_fixture_with_ab_engine,
     run_historical_ab_validation,
@@ -147,12 +148,26 @@ def verify_simulation_pick(
     if res not in {"HOME_WIN", "AWAY_WIN", "PENDING"}:
         raise ValueError("賽果只接受主勝 (HOME_WIN) 或客勝 (AWAY_WIN)")
     code = normalize_ab_code(actual_code)
+    cycle_feedback: Optional[Dict[str, Any]] = None
 
     with db_session() as conn:
         row = conn.execute("SELECT * FROM simulation_picks WHERE id = ?", (pick_id,)).fetchone()
         if not row:
             raise ValueError("搵唔到呢筆模擬場次")
         p = dict(row)
+
+        # Step 3 Auto-Inference if user settles result without manually tagging A/B
+        if res in ("HOME_WIN", "AWAY_WIN") and code is None and not normalize_ab_code(p.get("actual_code")):
+            prior_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
+                ).fetchall()
+            ]
+            ctx = fit_ab_intelligence_context(prior_rows)
+            cycle_feedback = infer_settled_match_code(p, res, ctx)
+            if cycle_feedback.get("auto_save_to_db") and cycle_feedback.get("inferred_code") in ("A", "B"):
+                code = cycle_feedback["inferred_code"]
 
         is_win_hit: Optional[int] = None
         if res in ("HOME_WIN", "AWAY_WIN") and p["predicted_side"] in ("HOME", "AWAY"):
@@ -200,6 +215,8 @@ def verify_simulation_pick(
             ]
         )
 
+    if cycle_feedback:
+        updated["cycle_feedback"] = cycle_feedback
     return updated
 
 

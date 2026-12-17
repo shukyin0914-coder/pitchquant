@@ -14,6 +14,7 @@ from scipy.stats import binomtest
 
 from .ab_engine import (
     fit_ab_intelligence_context,
+    infer_settled_match_code,
     normalize_ab_code,
     predict_fixture_with_ab_engine,
 )
@@ -294,6 +295,8 @@ def compute_pattern_matrix(
                     "is_sparse_sample": pred["raw_evidence"]["is_sparse_sample"],
                     "pair_ab_nature": pred.get("pair_ab_nature"),
                     "pair_ab_nature_label": pred.get("pair_ab_nature_label"),
+                    "loop_tiers": pred.get("loop_tiers"),
+                    "league_cycle_state": pred.get("league_cycle_state"),
                     "ab_conditional": pred.get("ab_conditional"),
                     "league_polarity_signal": pred.get("league_polarity_signal"),
                     "raw_evidence": pred["raw_evidence"],
@@ -954,22 +957,79 @@ def settle_pattern_record(
         raise ValueError("Invalid result status (only HOME_WIN / AWAY_WIN / PENDING)")
     clear_zf = zheng_fan is not None and zheng_fan.strip().upper() in {"", "CLEAR", "NONE"}
     zf = normalize_ab_code(zheng_fan) if not clear_zf else None
+    cycle_feedback: Optional[Dict[str, Any]] = None
+
     with db_session() as conn:
+        existing_row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
+        if not existing_row:
+            raise ValueError("Record not found")
+        existing = dict(existing_row)
+        existing_zf = normalize_ab_code(existing.get("zheng_fan"))
+
+        # Step 3 Closed-Loop Auto-Classification:
+        # When settling HOME_WIN / AWAY_WIN without manual A/B, automatically infer A/B & detect league switch!
+        if res in ("HOME_WIN", "AWAY_WIN") and not clear_zf:
+            prior_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') AND id != ? ORDER BY match_date ASC, id ASC",
+                    (record_id,),
+                ).fetchall()
+            ]
+            ctx = fit_ab_intelligence_context(prior_rows)
+            lg = str(existing.get("league", "")).strip()
+            lg_state = ctx.get("league_cycle_states", {}).get(lg)
+            prev_lg_code = lg_state["current_code"] if lg_state else None
+
+            if zf is None and existing_zf is None:
+                cycle_feedback = infer_settled_match_code(existing, res, ctx, prev_league_code=prev_lg_code)
+                if cycle_feedback.get("auto_save_to_db") and cycle_feedback.get("inferred_code") in ("A", "B"):
+                    zf = cycle_feedback["inferred_code"]
+            else:
+                final_manual = zf or existing_zf
+                if final_manual in ("A", "B"):
+                    if prev_lg_code in ("A", "B"):
+                        switched = final_manual != prev_lg_code
+                        cycle_feedback = {
+                            "inferred_code": final_manual,
+                            "method": "MANUAL",
+                            "cycle_status": "SWITCHED" if switched else "STAY",
+                            "league": lg,
+                            "prev_league_code": prev_lg_code,
+                            "new_league_code": final_manual,
+                            "message": (
+                                f"🔄 已標記 {final_manual} 盤：{lg} 由 {prev_lg_code} 盤轉為 {final_manual} 盤"
+                                if switched
+                                else f"✅ 已標記 {final_manual} 盤：{lg} 繼續維持 {final_manual} 盤"
+                            ),
+                        }
+                    else:
+                        cycle_feedback = {
+                            "inferred_code": final_manual,
+                            "method": "MANUAL",
+                            "cycle_status": "INIT",
+                            "league": lg,
+                            "prev_league_code": None,
+                            "new_league_code": final_manual,
+                            "message": f"📌 已入庫 {final_manual} 盤（{lg} 目前狀態：{final_manual} 盤）",
+                        }
+
         if clear_zf:
-            cur = conn.execute(
+            conn.execute(
                 "UPDATE hkjc_pattern_records SET result = ?, zheng_fan = NULL WHERE id = ?",
                 (res, record_id),
             )
         else:
-            cur = conn.execute(
+            conn.execute(
                 "UPDATE hkjc_pattern_records SET result = ?, zheng_fan = COALESCE(?, zheng_fan) WHERE id = ?",
                 (res, zf, record_id),
             )
-        if cur.rowcount == 0:
-            raise ValueError("Record not found")
         row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
+
     d = dict(row)
     d["zheng_fan"] = normalize_ab_code(d.get("zheng_fan"))
+    if cycle_feedback:
+        d["cycle_feedback"] = cycle_feedback
     return d
 
 

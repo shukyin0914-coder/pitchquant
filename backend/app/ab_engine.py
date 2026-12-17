@@ -117,6 +117,246 @@ def _describe_line_shift(prev_line: Optional[str], curr_line: Optional[str]) -> 
     return f"讓球變淺/受讓 +{diff:g} 球"
 
 
+def classify_side_ab_4col(
+    a_pass: int,
+    a_fail: int,
+    b_pass: int,
+    b_fail: int,
+) -> Dict[str, Any]:
+    """
+    Step 1 of the A/B Closed-Loop System:
+    Strictly classify a [line]@odds using all 4 counts (A過 / A唔過 | B過 / B唔過).
+    100% symmetric between A and B.
+    """
+    a_tot = a_pass + a_fail
+    b_tot = b_pass + b_fail
+    a_rate = (a_pass / a_tot) if a_tot > 0 else None
+    b_rate = (b_pass / b_tot) if b_tot > 0 else None
+    a_fail_rate = (a_fail / a_tot) if a_tot > 0 else None
+    b_fail_rate = (b_fail / b_tot) if b_tot > 0 else None
+
+    if a_tot >= 2 and b_tot >= 2 and a_rate is not None and b_rate is not None and a_rate >= 0.65 and b_rate >= 0.65:
+        ab_class = "UNIVERSAL"
+        ab_class_label = "★ 通殺倍率（A/B皆過 · 勿反買）"
+    elif a_tot >= 2 and b_tot >= 2 and a_rate is not None and b_rate is not None and a_rate <= 0.35 and b_rate <= 0.35:
+        ab_class = "COLD"
+        ab_class_label = "❄️ 雙冷倍率（A/B常唔過）"
+    elif (
+        (a_tot >= 2 and b_tot >= 2 and a_rate is not None and b_rate is not None and a_rate >= 0.65 and b_rate <= 0.35 and (a_rate - b_rate) >= 0.35)
+        or (a_tot >= 3 and a_rate is not None and a_rate >= 0.75 and (b_tot == 0 or (b_rate is not None and b_rate <= 0.35)))
+        or (b_tot >= 3 and b_fail_rate is not None and b_fail_rate >= 0.80 and (a_tot == 0 or (a_rate is not None and a_rate >= 0.65)))
+    ):
+        ab_class = "A_BELONG"
+        ab_class_label = "🅰️ 屬 A 盤（A過 · B唔過）"
+    elif (
+        (a_tot >= 2 and b_tot >= 2 and a_rate is not None and b_rate is not None and b_rate >= 0.65 and a_rate <= 0.35 and (b_rate - a_rate) >= 0.35)
+        or (b_tot >= 3 and b_rate is not None and b_rate >= 0.75 and (a_tot == 0 or (a_rate is not None and a_rate <= 0.35)))
+        or (a_tot >= 3 and a_fail_rate is not None and a_fail_rate >= 0.80 and (b_tot == 0 or (b_rate is not None and b_rate >= 0.65)))
+    ):
+        ab_class = "B_BELONG"
+        ab_class_label = "🅱️ 屬 B 盤（B過 · A唔過）"
+    else:
+        ab_class = "MIXED"
+        ab_class_label = "⏳ 待累積／混合"
+
+    return {
+        "a_pass": a_pass,
+        "a_fail": a_fail,
+        "a_total": a_tot,
+        "a_win_pct": round(a_rate * 100.0, 1) if a_rate is not None else None,
+        "a_fail_pct": round(a_fail_rate * 100.0, 1) if a_fail_rate is not None else None,
+        "b_pass": b_pass,
+        "b_fail": b_fail,
+        "b_total": b_tot,
+        "b_win_pct": round(b_rate * 100.0, 1) if b_rate is not None else None,
+        "b_fail_pct": round(b_fail_rate * 100.0, 1) if b_fail_rate is not None else None,
+        "ab_class": ab_class,
+        "ab_class_label": ab_class_label,
+    }
+
+
+def _infer_code_from_dictionaries(
+    home_line: str,
+    home_odds: float,
+    away_line: str,
+    away_odds: float,
+    result: str,
+    side_exact_all: Dict[Tuple[str, str], Dict[str, Any]],
+    pair_index: Dict[Tuple[str, str, str, str], Dict[str, Any]],
+) -> Tuple[Optional[str], str, Optional[str]]:
+    """
+    High-purity dictionary-based Step-3 inference (100% side-invariant):
+    Only classifies A or B when BOTH A and B have been proven on the exact 0.00 flip pair
+    or the 4-column [line]@odds table (A>=2 & B>=2, >=70% vs <=30%, gap>=50%).
+    Prevents self-poisoning the dictionary with unverified single-code or universal odds!
+    Returns (inferred_code, method, reason_text).
+    """
+    if result not in ("HOME_WIN", "AWAY_WIN"):
+        return None, "NONE", None
+    hl, al = str(home_line).strip(), str(away_line).strip()
+    ho_s, ao_s = f"{round(float(home_odds), 2):.2f}", f"{round(float(away_odds), 2):.2f}"
+    home_won = (result == "HOME_WIN")
+
+    # 1. Exact 0.00 Pair polarity check (including mirrored home/away pair!)
+    p_dir = pair_index.get((hl, ho_s, al, ao_s))
+    p_mir = pair_index.get((al, ao_s, hl, ho_s))
+    pa_hw = (p_dir["a_home_wins"] if p_dir else 0) + (p_mir["a_away_wins"] if p_mir else 0)
+    pa_aw = (p_dir["a_away_wins"] if p_dir else 0) + (p_mir["a_home_wins"] if p_mir else 0)
+    pb_hw = (p_dir["b_home_wins"] if p_dir else 0) + (p_mir["b_away_wins"] if p_mir else 0)
+    pb_aw = (p_dir["b_away_wins"] if p_dir else 0) + (p_mir["b_home_wins"] if p_mir else 0)
+    pa_tot = pa_hw + pa_aw
+    pb_tot = pb_hw + pb_aw
+
+    # Skip universal golden pairs (both A & B win same side -> cannot tell A from B!)
+    if pa_tot >= 2 and pb_tot >= 2:
+        pa_hr = pa_hw / pa_tot
+        pb_hr = pb_hw / pb_tot
+        if (pa_hr >= 0.65 and pb_hr >= 0.65) or (pa_hr <= 0.35 and pb_hr <= 0.35):
+            return None, "UNIVERSAL", "此組 0.00 配對屬 A/B 通殺盤，兩盤皆過同一邊，不強制判定 A/B"
+        if abs(pa_hr - pb_hr) >= 0.45 and ((pa_hw > pa_aw and pb_aw > pb_hw) or (pa_aw > pa_hw and pb_hw > pb_aw)):
+            a_wins_home = pa_hw > pa_aw
+            inferred = "A" if (home_won == a_wins_home) else "B"
+            win_tag = f"[{hl}]@{ho_s}" if home_won else f"[{al}]@{ao_s}"
+            return (
+                inferred,
+                "EXACT_PAIR",
+                f"0.00 開關反轉配對命中：贏盤 {win_tag} 符合 {inferred} 盤過關方向",
+            )
+
+    # 2. High-purity 4-Column single-side proof (strictly requires BOTH A>=2 and B>=2!)
+    def _strict_proven(rec: Dict[str, Any]) -> str:
+        at = rec["a_pass"] + rec["a_fail"]
+        bt = rec["b_pass"] + rec["b_fail"]
+        if at >= 2 and bt >= 2:
+            ar = rec["a_pass"] / at
+            br = rec["b_pass"] / bt
+            if ar >= 0.65 and br >= 0.65:
+                return "UNIVERSAL"
+            if ar >= 0.70 and br <= 0.30 and (ar - br) >= 0.50:
+                return "A_PROVEN"
+            if br >= 0.70 and ar <= 0.30 and (br - ar) >= 0.50:
+                return "B_PROVEN"
+        return "NONE"
+
+    win_key = (hl, ho_s) if home_won else (al, ao_s)
+    lose_key = (al, ao_s) if home_won else (hl, ho_s)
+    w_rec = side_exact_all.get(win_key, {"a_pass": 0, "a_fail": 0, "b_pass": 0, "b_fail": 0})
+    l_rec = side_exact_all.get(lose_key, {"a_pass": 0, "a_fail": 0, "b_pass": 0, "b_fail": 0})
+    w_cls = _strict_proven(w_rec)
+    l_cls = _strict_proven(l_rec)
+
+    w_tag = f"[{win_key[0]}]@{win_key[1]}"
+    if w_cls == "UNIVERSAL":
+        return None, "UNIVERSAL", f"贏盤 {w_tag} 屬 A/B 通殺倍率，不強制改判 A/B"
+
+    if w_cls == "A_PROVEN" and l_cls != "A_PROVEN":
+        return (
+            "A",
+            "PROVEN_4COL",
+            f"贏盤 {w_tag} 屬高純度 A 盤倍率（A {w_rec['a_pass']}過/{w_rec['a_fail']}唔過 · B {w_rec['b_pass']}過/{w_rec['b_fail']}唔過）",
+        )
+    if w_cls == "B_PROVEN" and l_cls != "B_PROVEN":
+        return (
+            "B",
+            "PROVEN_4COL",
+            f"贏盤 {w_tag} 屬高純度 B 盤倍率（B {w_rec['b_pass']}過/{w_rec['b_fail']}唔過 · A {w_rec['a_pass']}過/{w_rec['a_fail']}唔過）",
+        )
+
+    return None, "NONE", None
+
+
+def _build_league_cycle_states(
+    ordered: List[Dict[str, Any]],
+    side_exact_all: Dict[Tuple[str, str], Dict[str, Any]],
+    pair_index: Dict[Tuple[str, str, str, str], Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Build per-league live A/B Cycle States chronologically (Step 2 & Step 3 tracker).
+    Uses explicit A/B labels first, and auto-infers unlabeled settled matches from the 4-column dictionary.
+    """
+    by_league: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in ordered:
+        lg = str(r.get("league", "")).strip()
+        if lg:
+            by_league[lg].append(r)
+
+    states: Dict[str, Dict[str, Any]] = {}
+    for lg, lg_rows in by_league.items():
+        events: List[Dict[str, Any]] = []
+        a_cnt = 0
+        b_cnt = 0
+        for r in lg_rows:
+            res = r.get("result")
+            if res not in ("HOME_WIN", "AWAY_WIN"):
+                continue
+            code = normalize_ab_code(r.get("zheng_fan"))
+            source = "RECORDED"
+            reason = None
+            if code not in ("A", "B"):
+                code, method, reason = _infer_code_from_dictionaries(
+                    str(r.get("home_line", "")),
+                    float(r["home_odds"]),
+                    str(r.get("away_line", "")),
+                    float(r["away_odds"]),
+                    res,
+                    side_exact_all,
+                    pair_index,
+                )
+                source = "AUTO" if code in ("A", "B") else "NONE"
+            if code not in ("A", "B"):
+                continue
+            if code == "A":
+                a_cnt += 1
+            else:
+                b_cnt += 1
+            home_won = (res == "HOME_WIN")
+            prev_c = events[-1]["code"] if events else None
+            events.append(
+                {
+                    "date": str(r.get("match_date", "")),
+                    "home_team": str(r.get("home_team", "")),
+                    "away_team": str(r.get("away_team", "")),
+                    "win_team": str(r.get("home_team", "")) if home_won else str(r.get("away_team", "")),
+                    "win_side": "主" if home_won else "客",
+                    "win_line": str(r.get("home_line", "")) if home_won else str(r.get("away_line", "")),
+                    "win_odds": f"{round(float(r['home_odds'] if home_won else r['away_odds']), 2):.2f}",
+                    "code": code,
+                    "source": source,
+                    "switched": bool(prev_c is not None and prev_c != code),
+                    "reason": reason,
+                }
+            )
+        if not events:
+            continue
+        latest = events[-1]
+        cur_c = latest["code"]
+        prev_c = events[-2]["code"] if len(events) >= 2 else None
+        streak = 0
+        for ev in reversed(events):
+            if ev["code"] == cur_c:
+                streak += 1
+            else:
+                break
+        tot = a_cnt + b_cnt
+        states[lg] = {
+            "league": lg,
+            "current_code": cur_c,
+            "prev_code": prev_c,
+            "just_switched": bool(prev_c is not None and prev_c != cur_c),
+            "streak": streak,
+            "total_matches": tot,
+            "a_count": a_cnt,
+            "b_count": b_cnt,
+            "dominant_code": "A" if a_cnt >= b_cnt else "B",
+            "dominant_pct": round(max(a_cnt, b_cnt) / max(1, tot) * 100.0, 1),
+            "latest_date": latest["date"],
+            "last_match": latest,
+            "recent_codes": [ev["code"] for ev in reversed(events[-6:])],
+            "recent_trail": list(reversed(events[-6:])),
+        }
+    return states
+
+
 def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Hierarchical Empirical Bayes + Markov + L2-Logistic A/B & Opening-Odds Intelligence Engine.
@@ -423,6 +663,8 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
     stay_all_pct = round((stay_aa + stay_bb) / max(1, total_trans) * 100.0, 1)
     p_a_global = (n_a_total + 5.0) / (n_a_total + n_b_total + 10.0)
 
+    league_cycle_states = _build_league_cycle_states(ordered, side_exact_all, pair_index)
+
     return {
         "ordered_rows": ordered,
         "total_decided": len(ordered),
@@ -444,6 +686,7 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
         "pair_index": pair_index,
         "side_exact_all": side_exact_all,
         "side_exact_league": side_exact_league,
+        "league_cycle_states": league_cycle_states,
         "logreg_weights": logreg_weights,
         "logreg_mean": logreg_mean,
         "logreg_std": logreg_std,
@@ -1314,6 +1557,141 @@ def predict_fixture_with_ab_engine(
         ),
     }
 
+    # Step 2 Closed-Loop Priority Tiers (① 優先買同盤過關倍率 → ② 次選買異盤常唔過倍率；嚴格剔除通殺盤＆雙冷盤)
+    h_4c = classify_side_ab_4col(h_ex_all["a_pass"], h_ex_all["a_fail"], h_ex_all["b_pass"], h_ex_all["b_fail"])
+    a_4c = classify_side_ab_4col(a_ex_all["a_pass"], a_ex_all["a_fail"], a_ex_all["b_pass"], a_ex_all["b_fail"])
+
+    loop_tiers: Dict[str, Any] = {}
+    for code_tag in ("A", "B"):
+        opp_tag = "B" if code_tag == "A" else "A"
+        cur_p = raw_ab[code_tag]
+        opp_p = raw_ab[opp_tag]
+        c_p_tot = cur_p["p_hw"] + cur_p["p_aw"]
+        o_p_tot = opp_p["p_hw"] + opp_p["p_aw"]
+
+        c_k = "a" if code_tag == "A" else "b"
+        o_k = "b" if code_tag == "A" else "a"
+
+        h_ct, h_cp, h_cf = h_4c[f"{c_k}_total"], h_4c[f"{c_k}_pass"], h_4c[f"{c_k}_fail"]
+        a_ct, a_cp, a_cf = a_4c[f"{c_k}_total"], a_4c[f"{c_k}_pass"], a_4c[f"{c_k}_fail"]
+        h_ot, h_op, h_of = h_4c[f"{o_k}_total"], h_4c[f"{o_k}_pass"], h_4c[f"{o_k}_fail"]
+        a_ot, a_op, a_of = a_4c[f"{o_k}_total"], a_4c[f"{o_k}_pass"], a_4c[f"{o_k}_fail"]
+
+        h_c_rate = (h_cp / h_ct) if h_ct > 0 else None
+        a_c_rate = (a_cp / a_ct) if a_ct > 0 else None
+        h_o_fail_rate = (h_of / h_ot) if h_ot > 0 else None
+        a_o_fail_rate = (a_of / a_ot) if a_ot > 0 else None
+
+        tier = "NONE"
+        tier_side: Optional[str] = None
+        tier_label = "觀望（暫無明確盤口屬性）"
+        tier_reason: Optional[str] = None
+        target_odds_tag: Optional[str] = None
+
+        if pair_ab_nature == "UNIVERSAL":
+            u_side = "HOME" if pair_h_wins >= pair_a_wins else "AWAY"
+            tier = "UNIVERSAL"
+            tier_side = u_side
+            tier_label = "★ 通殺倍率（A/B皆過 · 正買勿反）"
+            target_odds_tag = f"[{home_line}]@{ho_s}" if u_side == "HOME" else f"[{away_line}]@{ao_s}"
+            tier_reason = f"0.00 雙邊配對 A/B 兩盤皆過 {target_odds_tag}（總計 {max(pair_h_wins, pair_a_wins)}/{tot_pair_all}）"
+        else:
+            # ① Priority 1: Target code PASSES (exact 0.00 pair first, then clean 4-column single-side!)
+            p1_pair_side: Optional[str] = None
+            if c_p_tot >= 2:
+                if cur_p["p_hw"] / c_p_tot >= 0.75:
+                    p1_pair_side = "HOME"
+                elif cur_p["p_aw"] / c_p_tot >= 0.75:
+                    p1_pair_side = "AWAY"
+
+            if p1_pair_side is not None:
+                tier = "P1"
+                tier_side = p1_pair_side
+                tier_label = f"① 優先：{code_tag}盤過關配對"
+                target_odds_tag = f"[{home_line}]@{ho_s}" if p1_pair_side == "HOME" else f"[{away_line}]@{ao_s}"
+                pw = cur_p["p_hw"] if p1_pair_side == "HOME" else cur_p["p_aw"]
+                tier_reason = f"{code_tag} 盤 0.00 雙邊配對過 {target_odds_tag} {pw}/{c_p_tot} ({round(pw/c_p_tot*100)}%)"
+            else:
+                h_p1_ok = bool(h_ct >= 3 and h_c_rate is not None and h_c_rate >= 0.70 and not (c_p_tot >= 2 and cur_p["p_aw"] > cur_p["p_hw"]))
+                a_p1_ok = bool(a_ct >= 3 and a_c_rate is not None and a_c_rate >= 0.70 and not (c_p_tot >= 2 and cur_p["p_hw"] > cur_p["p_aw"]))
+                if h_p1_ok and not a_p1_ok:
+                    tier = "P1"
+                    tier_side = "HOME"
+                    tier_label = f"① 優先：{code_tag}盤成功倍率"
+                    target_odds_tag = f"[{home_line}]@{ho_s}"
+                    tier_reason = f"主 {target_odds_tag} 在 {code_tag} 盤 {h_cp}過/{h_cf}唔過 ({round(h_c_rate*100)}%) · {opp_tag} 盤 {h_op}過/{h_of}唔過"
+                elif a_p1_ok and not h_p1_ok:
+                    tier = "P1"
+                    tier_side = "AWAY"
+                    tier_label = f"① 優先：{code_tag}盤成功倍率"
+                    target_odds_tag = f"[{away_line}]@{ao_s}"
+                    tier_reason = f"客 {target_odds_tag} 在 {code_tag} 盤 {a_cp}過/{a_cf}唔過 ({round(a_c_rate*100)}%) · {opp_tag} 盤 {a_op}過/{a_of}唔過"
+
+            # ② Priority 2: Opposite code FAILS (only when P1 didn't fire, strictly excluding UNIVERSAL & COLD!)
+            if tier == "NONE":
+                h_p2_ok = bool(
+                    h_ot >= 3
+                    and h_o_fail_rate is not None
+                    and h_o_fail_rate >= 0.70
+                    and h_4c["ab_class"] != "COLD"
+                    and a_4c["ab_class"] != "UNIVERSAL"
+                    and not (c_p_tot >= 2 and cur_p["p_aw"] > cur_p["p_hw"])
+                )
+                a_p2_ok = bool(
+                    a_ot >= 3
+                    and a_o_fail_rate is not None
+                    and a_o_fail_rate >= 0.70
+                    and a_4c["ab_class"] != "COLD"
+                    and h_4c["ab_class"] != "UNIVERSAL"
+                    and not (c_p_tot >= 2 and cur_p["p_hw"] > cur_p["p_aw"])
+                )
+                if h_p2_ok and not a_p2_ok:
+                    tier = "P2"
+                    tier_side = "HOME"
+                    tier_label = f"② 次選：{opp_tag}盤常唔過反推"
+                    target_odds_tag = f"[{home_line}]@{ho_s}"
+                    tier_reason = f"主 {target_odds_tag} 在 {opp_tag} 盤常唔過（{h_op}過/{h_of}唔過 · 唔過率 {round(h_o_fail_rate*100)}%）→ {code_tag} 盤高機率過關"
+                elif a_p2_ok and not h_p2_ok:
+                    tier = "P2"
+                    tier_side = "AWAY"
+                    tier_label = f"② 次選：{opp_tag}盤常唔過反推"
+                    target_odds_tag = f"[{away_line}]@{ao_s}"
+                    tier_reason = f"客 {target_odds_tag} 在 {opp_tag} 盤常唔過（{a_op}過/{a_of}唔過 · 唔過率 {round(a_o_fail_rate*100)}%）→ {code_tag} 盤高機率過關"
+                elif pair_ab_nature in ("FLIP", "ONE_SIDE") and c_p_tot < 2 and o_p_tot >= 3:
+                    opp_dom = max(opp_p["p_hw"], opp_p["p_aw"]) / o_p_tot
+                    if opp_dom >= 0.75:
+                        opp_won_h = opp_p["p_hw"] >= opp_p["p_aw"]
+                        cand_side = "AWAY" if opp_won_h else "HOME"
+                        cand_4c = a_4c if cand_side == "AWAY" else h_4c
+                        other_4c = h_4c if cand_side == "AWAY" else a_4c
+                        if cand_4c["ab_class"] != "COLD" and other_4c["ab_class"] != "UNIVERSAL":
+                            tier = "P2"
+                            tier_side = cand_side
+                            tier_label = f"② 次選：{opp_tag}盤配對唔過反推"
+                            target_odds_tag = f"[{home_line}]@{ho_s}" if cand_side == "HOME" else f"[{away_line}]@{ao_s}"
+                            opp_fail_w = opp_p["p_aw"] if cand_side == "HOME" else opp_p["p_hw"]
+                            tier_reason = f"{opp_tag} 盤 0.00 配對此邊唔過 {opp_fail_w}/{o_p_tot} → {code_tag} 盤傾向過 {target_odds_tag}"
+
+        side_lbl = None
+        if tier_side == "HOME":
+            side_lbl = f"買主：{home_team} [{home_line}]"
+        elif tier_side == "AWAY":
+            side_lbl = f"買客：{away_team} [{away_line}]"
+
+        loop_tiers[code_tag] = {
+            "code": code_tag,
+            "tier": tier,
+            "tier_label": tier_label,
+            "side": tier_side,
+            "side_label": side_lbl,
+            "target_odds_tag": target_odds_tag,
+            "reason": tier_reason,
+            "home_4col": h_4c,
+            "away_4col": a_4c,
+        }
+
+    league_cycle_state = ctx.get("league_cycle_states", {}).get(league)
+
     return {
         "match_date": match_date,
         "kickoff_time": fx.get("kickoff_time"),
@@ -1335,6 +1713,8 @@ def predict_fixture_with_ab_engine(
         "direct_odds_summary": direct_odds_summary,
         "pair_ab_nature": pair_ab_nature,
         "pair_ab_nature_label": pair_ab_nature_label,
+        "loop_tiers": loop_tiers,
+        "league_cycle_state": league_cycle_state,
         "raw_evidence": raw_evidence,
         "odds_polarity": odds_polarity,
         "league_polarity_signal": league_polarity_signal,
@@ -1355,6 +1735,118 @@ def predict_fixture_with_ab_engine(
         "reasons": reasons,
         "model_ref": model_ref,
         "hist_line_ref": hist_line_ref,
+    }
+
+
+def infer_settled_match_code(
+    match_row: Dict[str, Any],
+    result: str,
+    ctx: Dict[str, Any],
+    prev_league_code: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Step 3 of the A/B Closed-Loop System:
+    Automatically classify a newly settled match as A or B without manual input,
+    verify whether the league STAYED in its current code or SWITCHED to the opposite code,
+    and return human-readable cycle feedback.
+    """
+    res = str(result).strip().upper()
+    lg = str(match_row.get("league", "")).strip()
+    hl = str(match_row.get("home_line", "")).strip()
+    al = str(match_row.get("away_line", "")).strip()
+    ho = round(float(match_row["home_odds"]), 2)
+    ao = round(float(match_row["away_odds"]), 2)
+
+    lg_state = ctx.get("league_cycle_states", {}).get(lg)
+    active_prev = normalize_ab_code(prev_league_code) or (lg_state["current_code"] if lg_state else None)
+
+    if res not in ("HOME_WIN", "AWAY_WIN"):
+        return {
+            "inferred_code": None,
+            "method": "NONE",
+            "cycle_status": "PENDING",
+            "league": lg,
+            "prev_league_code": active_prev,
+            "new_league_code": active_prev,
+            "message": "已還原為待補錄狀態",
+        }
+
+    # 1. Primary: Objective 4-column / exact-pair classification of winning & losing odds
+    inferred, method, reason = _infer_code_from_dictionaries(
+        hl, ho, al, ao, res, ctx["side_exact_all"], ctx["pair_index"]
+    )
+
+    # 2. Secondary (Step 3 check against league's current active code):
+    # If league had a clear P1/P2 recommendation under active_prev, winning confirms active_prev, losing detects switch!
+    win_side = "HOME" if res == "HOME_WIN" else "AWAY"
+    pred_check_status: Optional[str] = None
+    if active_prev in ("A", "B") and method != "UNIVERSAL":
+        pred = predict_fixture_with_ab_engine(
+            {
+                "match_date": str(match_row.get("match_date", "")),
+                "kickoff_time": match_row.get("kickoff_time"),
+                "league": lg,
+                "home_team": str(match_row.get("home_team", "")),
+                "away_team": str(match_row.get("away_team", "")),
+                "home_line": hl,
+                "home_odds": ho,
+                "away_line": al,
+                "away_odds": ao,
+            },
+            ctx,
+            include_league_model=False,
+        )
+        lt = pred["loop_tiers"][active_prev]
+        if lt["tier"] in ("P1", "P2") and lt["side"] in ("HOME", "AWAY"):
+            opp_prev = "B" if active_prev == "A" else "A"
+            if win_side == lt["side"]:
+                pred_check_status = "STAY"
+                if inferred is None:
+                    inferred = active_prev
+                    method = "CYCLE_PASS"
+                    reason = f"跟進 {lg} {active_prev} 盤（{lt['tier_label']}）成功過關 → 確認屬 {active_prev} 盤"
+            else:
+                pred_check_status = "SWITCHED"
+                if inferred is None:
+                    inferred = opp_prev
+                    method = "CYCLE_SWITCH"
+                    reason = f"跟進 {lg} {active_prev} 盤（{lt['tier_label']}）未能過關 → 偵測轉為 {opp_prev} 盤"
+
+    if inferred in ("A", "B"):
+        auto_save = method in ("EXACT_PAIR", "PROVEN_4COL")
+        save_tag = f"已自動歸檔 {inferred} 盤" if auto_save else f"建議留意轉盤（未強制改寫底層字典）"
+        if active_prev in ("A", "B"):
+            if inferred == active_prev:
+                cycle_status = "STAY"
+                msg = f"✅ 確認過關：{lg} 繼續維持 {inferred} 盤（{save_tag} · {reason or ''}）"
+            else:
+                cycle_status = "SWITCHED"
+                msg = f"🔄 偵測轉盤：{lg} 已由 {active_prev} 盤轉為 {inferred} 盤！（{save_tag}，下場改睇 {inferred} 盤）"
+        else:
+            cycle_status = "INIT"
+            msg = f"📌 已自動判定此場為 {inferred} 盤（{lg} 初始啟動狀態：{inferred} 盤）"
+        return {
+            "inferred_code": inferred,
+            "auto_save_to_db": auto_save,
+            "method": method,
+            "cycle_status": cycle_status,
+            "league": lg,
+            "prev_league_code": active_prev,
+            "new_league_code": inferred,
+            "reason": reason,
+            "message": msg,
+        }
+
+    return {
+        "inferred_code": None,
+        "auto_save_to_db": False,
+        "method": method,
+        "cycle_status": "UNCLASSIFIED",
+        "league": lg,
+        "prev_league_code": active_prev,
+        "new_league_code": active_prev,
+        "reason": reason,
+        "message": f"✓ 賽果已入庫（{reason or '此組倍率屬混合／待累積，未強制改寫聯賽狀態'}）",
     }
 
 
@@ -1974,47 +2466,61 @@ def compute_golden_pairs_board(
         )
     polarity_out.sort(key=lambda x: (-x["ab_gap_pct"], -x["total"]))
 
-    # 3. Friend's Winning-Odds A/B Password Dictionary (成功過關讓球倍率 A/B 密碼表)
-    # Answers: When [line]@odds PASSED (✓), how many times was it labeled A vs B?
+    # 3. Step 1 Full 4-Column A/B Odds Classification Dictionary (A過/A唔過 | B過/B唔過)
     ab_pass_dictionary: List[Dict[str, Any]] = []
     strong_a_cnt = 0
     strong_b_cnt = 0
+    universal_side_cnt = 0
     for sb in side_buckets.values():
         ab_win_tot = sb["a_pass"] + sb["b_pass"]
-        if ab_win_tot < 1:
-            continue
         an = sb["a_pass"] + sb["a_fail"]
         bn = sb["b_pass"] + sb["b_fail"]
-        ap = round(sb["a_pass"] / an * 100.0, 1) if an > 0 else None
-        bp = round(sb["b_pass"] / bn * 100.0, 1) if bn > 0 else None
+        if an + bn < 1:
+            continue
+        c4 = classify_side_ab_4col(sb["a_pass"], sb["a_fail"], sb["b_pass"], sb["b_fail"])
+        ap = c4["a_win_pct"]
+        bp = c4["b_win_pct"]
         gap = round(abs(ap - bp), 1) if (ap is not None and bp is not None) else 0.0
-        a_share = round(sb["a_pass"] / ab_win_tot * 100.0, 1)
-        b_share = round(sb["b_pass"] / ab_win_tot * 100.0, 1)
-        if sb["a_pass"] > sb["b_pass"] and a_share >= 65.0:
+        a_share = round(sb["a_pass"] / ab_win_tot * 100.0, 1) if ab_win_tot > 0 else 0.0
+        b_share = round(sb["b_pass"] / ab_win_tot * 100.0, 1) if ab_win_tot > 0 else 0.0
+
+        ab_class = c4["ab_class"]
+        if ab_class == "A_BELONG":
             dict_side = "A"
-        elif sb["b_pass"] > sb["a_pass"] and b_share >= 65.0:
-            dict_side = "B"
-        else:
-            dict_side = "MIXED"
-        is_strong = bool(ab_win_tot >= 3 and max(a_share, b_share) >= 70.0)
-        if is_strong and dict_side == "A":
+            is_strong = True
             strong_a_cnt += 1
-        elif is_strong and dict_side == "B":
+        elif ab_class == "B_BELONG":
+            dict_side = "B"
+            is_strong = True
             strong_b_cnt += 1
+        else:
+            if ab_class == "UNIVERSAL":
+                universal_side_cnt += 1
+            if ab_win_tot > 0 and sb["a_pass"] > sb["b_pass"] and a_share >= 65.0:
+                dict_side = "A"
+            elif ab_win_tot > 0 and sb["b_pass"] > sb["a_pass"] and b_share >= 65.0:
+                dict_side = "B"
+            else:
+                dict_side = "MIXED"
+            is_strong = bool(ab_class != "UNIVERSAL" and ab_class != "COLD" and ab_win_tot >= 3 and max(a_share, b_share) >= 70.0)
+            if is_strong and dict_side == "A":
+                strong_a_cnt += 1
+            elif is_strong and dict_side == "B":
+                strong_b_cnt += 1
+
         wm_sorted = sorted(sb["win_matches"], key=lambda x: (x["date"], x["id"]), reverse=True)[:20]
 
-        # Action guidance for Friend's exact workflow:
-        # Distinguish "Safe to Flip Opposite" vs "Universal Side (wins in BOTH A & B -> DO NOT FLIP!)"
-        other_win_pct = bp if dict_side == "A" else (ap if dict_side == "B" else None)
-        other_total = bn if dict_side == "A" else (an if dict_side == "B" else 0)
-        is_universal_side = bool(other_win_pct is not None and other_total >= 2 and other_win_pct >= 65.0)
+        is_universal_side = bool(ab_class == "UNIVERSAL" or (dict_side == "A" and bn >= 2 and bp is not None and bp >= 65.0) or (dict_side == "B" and an >= 2 and ap is not None and ap >= 65.0))
         opp_code_lbl = "B" if dict_side == "A" else ("A" if dict_side == "B" else None)
-        if dict_side in ("A", "B"):
-            self_action = f"開 {dict_side} 盤 → 正買 [{sb['line']}]@{sb['odds_str']}"
-            if is_universal_side:
-                opp_action = f"⚠️ 通殺倍率（開 {opp_code_lbl} 盤亦贏 {round(other_win_pct)}%，切勿反買）"
-            else:
-                opp_action = f"開 {opp_code_lbl} 盤 → 🔄 反買對面"
+        if is_universal_side:
+            self_action = f"★ A/B 皆過 [{sb['line']}]@{sb['odds_str']}"
+            opp_action = "⚠️ 通殺倍率（兩盤都贏 · 切勿反買）"
+        elif ab_class == "COLD":
+            self_action = f"❄️ A/B 兩盤常唔過"
+            opp_action = "⚠️ 雙冷伏位（勿盲買）"
+        elif dict_side in ("A", "B"):
+            self_action = f"① 開 {dict_side} 盤 → 正買 [{sb['line']}]@{sb['odds_str']}"
+            opp_action = f"② 開 {opp_code_lbl} 盤 → 常唔過（反買對面）"
         else:
             self_action = None
             opp_action = None
@@ -2025,15 +2531,22 @@ def compute_golden_pairs_board(
                 "line": sb["line"],
                 "odds_str": sb["odds_str"],
                 "a_pass": sb["a_pass"],
-                "b_pass": sb["b_pass"],
-                "ab_pass_total": ab_win_tot,
-                "a_pass_share_pct": a_share,
-                "b_pass_share_pct": b_share,
+                "a_fail": sb["a_fail"],
                 "a_total": an,
                 "a_win_pct": ap,
+                "a_fail_pct": c4["a_fail_pct"],
+                "b_pass": sb["b_pass"],
+                "b_fail": sb["b_fail"],
                 "b_total": bn,
                 "b_win_pct": bp,
+                "b_fail_pct": c4["b_fail_pct"],
+                "ab_pass_total": ab_win_tot,
+                "ab_total": an + bn,
+                "a_pass_share_pct": a_share,
+                "b_pass_share_pct": b_share,
                 "ab_gap_pct": gap,
+                "ab_class": ab_class,
+                "ab_class_label": c4["ab_class_label"],
                 "dict_side": dict_side,
                 "is_strong": is_strong,
                 "is_universal_side": is_universal_side,
@@ -2044,35 +2557,35 @@ def compute_golden_pairs_board(
         )
     ab_pass_dictionary.sort(
         key=lambda x: (
+            x["ab_class"] not in ("A_BELONG", "B_BELONG"),
             not x["is_strong"],
-            -max(x["a_pass"], x["b_pass"]),
-            -max(x["a_pass_share_pct"], x["b_pass_share_pct"]),
-            -x["ab_pass_total"],
+            -x["ab_gap_pct"],
+            -x["ab_total"],
         )
     )
 
-    # 4. League Recent A/B Regime (for quick scouting alongside early-match results)
+    # 4. League Live Cycle State (includes both recorded & Step-3 auto-inferred codes + switch alerts!)
+    full_ctx_for_cycle = fit_ab_intelligence_context(decided)
+    cycle_map = full_ctx_for_cycle.get("league_cycle_states", {})
     league_recent_regime: List[Dict[str, Any]] = []
-    for lg_name, evs in league_ab_timeline.items():
-        if len(evs) < 3:
+    for lg_name, st in cycle_map.items():
+        if st["total_matches"] < 2:
             continue
-        evs_sorted = sorted(evs, key=lambda x: (x[0], x[1]))
-        ca = sum(1 for _, _, c in evs_sorted if c == "A")
-        cb = len(evs_sorted) - ca
-        dom = "A" if ca >= cb else "B"
-        dom_pct = round(max(ca, cb) / len(evs_sorted) * 100.0, 1)
-        recent_5 = [c for _, _, c in reversed(evs_sorted[-5:])]
         league_recent_regime.append(
             {
                 "league": lg_name,
-                "a_count": ca,
-                "b_count": cb,
-                "total": len(evs_sorted),
-                "dominant_code": dom,
-                "dominant_pct": dom_pct,
-                "latest_code": evs_sorted[-1][2],
-                "latest_date": evs_sorted[-1][0],
-                "recent_codes": recent_5,
+                "a_count": st["a_count"],
+                "b_count": st["b_count"],
+                "total": st["total_matches"],
+                "dominant_code": st["dominant_code"],
+                "dominant_pct": st["dominant_pct"],
+                "latest_code": st["current_code"],
+                "prev_code": st["prev_code"],
+                "just_switched": st["just_switched"],
+                "streak": st["streak"],
+                "latest_date": st["latest_date"],
+                "last_match": st["last_match"],
+                "recent_codes": st["recent_codes"],
             }
         )
     league_recent_regime.sort(key=lambda x: (-x["total"], -x["dominant_pct"]))
@@ -2086,6 +2599,7 @@ def compute_golden_pairs_board(
         "golden_pairs_count": golden_count,
         "strong_a_dict_count": strong_a_cnt,
         "strong_b_dict_count": strong_b_cnt,
+        "universal_side_count": universal_side_cnt,
         "available_leagues": all_leagues,
         "pairs": pairs_out,
         "ab_flip_pairs": ab_flip_pairs,
