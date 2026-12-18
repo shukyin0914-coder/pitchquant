@@ -628,6 +628,26 @@ export interface PatternRawRecord {
   suggestion?: PendingRecordSuggestion | null;
 }
 
+export interface PatternRecordsListResponse {
+  total: number;
+  filtered_total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  summary: {
+    home_win: number;
+    away_win: number;
+    pending: number;
+    code_a: number;
+    code_b: number;
+    unlabeled: number;
+  };
+  available_leagues: string[];
+  available_league_counts: Record<string, number>;
+  available_lines: string[];
+  records: PatternRawRecord[];
+}
+
 export interface LeagueOddsEntry {
   odds: number;
   odds_str: string;

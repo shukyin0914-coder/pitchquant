@@ -36,14 +36,18 @@ from .ingestion import import_custom_csv, sync_football_data
 from .local_ocr import is_local_ocr_available, parse_hkjc_from_ocr_payload, parse_hkjc_screenshot_locally
 from .pattern_matrix import (
     analyze_upcoming_fixtures,
+    batch_update_pattern_records,
     compute_pattern_matrix,
+    create_pattern_record,
     delete_pattern_record,
     export_pattern_matrix_csv,
+    list_pattern_records,
     lookup_line_odds,
     parse_hkjc_screenshot_with_gemini,
     parse_upcoming_screenshot_with_gemini,
     seed_initial_7_screenshots,
     settle_pattern_record,
+    update_pattern_record,
     upsert_pattern_records,
 )
 from .simulator import (
@@ -253,6 +257,39 @@ class HkjcSettleRequest(BaseModel):
 class PatternSettleRequest(BaseModel):
     result: str  # HOME_WIN | AWAY_WIN | PUSH | PENDING
     zheng_fan: Optional[str] = None  # 正 | 反 | None
+
+
+class PatternRecordCreateRequest(BaseModel):
+    match_date: str
+    kickoff_time: Optional[str] = None
+    league: str
+    home_team: str
+    away_team: str
+    home_line: str
+    home_odds: float
+    away_line: str
+    away_odds: float
+    result: str = "PENDING"
+    zheng_fan: Optional[str] = None
+
+
+class PatternRecordUpdateRequest(BaseModel):
+    match_date: Optional[str] = None
+    kickoff_time: Optional[str] = None
+    league: Optional[str] = None
+    home_team: Optional[str] = None
+    away_team: Optional[str] = None
+    home_line: Optional[str] = None
+    home_odds: Optional[float] = None
+    away_line: Optional[str] = None
+    away_odds: Optional[float] = None
+    result: Optional[str] = None
+    zheng_fan: Optional[str] = None
+
+
+class PatternBatchActionRequest(BaseModel):
+    ids: List[int]
+    action: str  # SET_A | SET_B | CLEAR_CODE | DELETE
 
 
 class UpcomingFixtureItem(BaseModel):
@@ -891,6 +928,59 @@ def clean_patterns_chinese() -> Dict[str, int]:
 @app.post("/api/patterns/seed-sample")
 def seed_sample_patterns() -> Dict[str, int]:
     return seed_initial_7_screenshots()
+
+
+@app.get("/api/patterns/records")
+def get_pattern_records_list(
+    search: Optional[str] = None,
+    league: Optional[str] = None,
+    code: Optional[str] = None,
+    result_filter: Optional[str] = None,
+    line: Optional[str] = None,
+    odds: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    sort_by: str = "date_desc",
+    page: int = 1,
+    page_size: int = 50,
+) -> Dict[str, Any]:
+    return list_pattern_records(
+        search=search,
+        league=league,
+        code=code,
+        result_filter=result_filter,
+        line=line,
+        odds=odds,
+        date_from=date_from,
+        date_to=date_to,
+        sort_by=sort_by,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@app.post("/api/patterns/records")
+def add_pattern_record(req: PatternRecordCreateRequest) -> Dict[str, Any]:
+    try:
+        return create_pattern_record(req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/patterns/records/{record_id}")
+def edit_pattern_record(record_id: int, req: PatternRecordUpdateRequest) -> Dict[str, Any]:
+    try:
+        return update_pattern_record(record_id, req.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/patterns/records/batch")
+def batch_pattern_records(req: PatternBatchActionRequest) -> Dict[str, Any]:
+    try:
+        return batch_update_pattern_records(req.ids, req.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.delete("/api/patterns/records/{record_id}")

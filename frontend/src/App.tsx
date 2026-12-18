@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   LogOut,
   RefreshCw,
+  Table2,
   TrendingUp,
 } from 'lucide-react';
 import { api } from './api';
@@ -16,12 +17,13 @@ import type { MetaResponse, OverviewResponse } from './types';
 import { OverviewView } from './components/OverviewView';
 import { SimulatorView } from './components/SimulatorView';
 import { PatternMatrixView } from './components/PatternMatrixView';
+import { MatchDataManagerView } from './components/MatchDataManagerView';
 import { HkjcVaultView } from './components/HkjcVaultView';
 import { ExplorerView } from './components/ExplorerView';
 import { DataLedgerView } from './components/DataLedgerView';
 import { LoginView } from './components/LoginView';
 
-type TabId = 'patterns' | 'simulator' | 'overview' | 'explorer' | 'hkjc' | 'data';
+type TabId = 'patterns' | 'records' | 'simulator' | 'overview' | 'explorer' | 'hkjc' | 'data';
 
 const NAV_ITEMS: {
   id: TabId;
@@ -31,8 +33,9 @@ const NAV_ITEMS: {
   mobileBottom?: boolean;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'patterns', label: '盤路問圖', mobileLabel: '盤路問圖', sub: 'A/B 判定 & 零誤差查盤', mobileBottom: true, icon: Grid3X3 },
-  { id: 'simulator', label: '模擬驗證', mobileLabel: '模擬驗證', sub: '未來一日關聯實證', mobileBottom: true, icon: FlaskConical },
+  { id: 'patterns', label: '盤路問圖', mobileLabel: '問圖', sub: 'A/B 判定 & 零誤差查盤', mobileBottom: true, icon: Grid3X3 },
+  { id: 'records', label: '賽事資料庫', mobileLabel: '賽事庫', sub: '篩選 · 改 A/B · 編輯與批量', mobileBottom: true, icon: Table2 },
+  { id: 'simulator', label: '模擬驗證', mobileLabel: '模擬', sub: '未來一日關聯實證', mobileBottom: true, icon: FlaskConical },
   { id: 'overview', label: '賽事總覽', mobileLabel: '總覽', sub: '30聯賽積分 & 走勢', mobileBottom: true, icon: LayoutDashboard },
   { id: 'explorer', label: '球隊數據庫', mobileLabel: '球隊', sub: '上輪原始盤 & 戰力', mobileBottom: true, icon: Compass },
   { id: 'hkjc', label: '水位快照庫', mobileLabel: '快照', sub: '初盤 → 臨場記錄', mobileBottom: false, icon: Archive },
@@ -271,6 +274,7 @@ export default function App() {
           )}
 
           {activeTab === 'patterns' && <PatternMatrixView />}
+          {activeTab === 'records' && <MatchDataManagerView />}
           {activeTab === 'simulator' && <SimulatorView />}
           {activeTab === 'overview' && (
             <OverviewView
@@ -308,7 +312,7 @@ export default function App() {
 
       {/* Mobile Bottom Tab Bar */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#0b1120]/95 backdrop-blur-lg border-t border-slate-800/90 safe-pb">
-        <div className="grid grid-cols-5 px-1 pt-1.5">
+        <div className="grid grid-cols-6 px-1 pt-1.5">
           {NAV_ITEMS.filter((i) => i.mobileBottom).map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

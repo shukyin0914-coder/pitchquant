@@ -10,6 +10,8 @@ import type {
   OverviewResponse,
   PatternLookupResponse,
   PatternMatrixResponse,
+  PatternRawRecord,
+  PatternRecordsListResponse,
   SavedBet,
   SimulatorOverviewResponse,
   TeamProfileResponse,
@@ -286,6 +288,75 @@ export const api = {
   deletePatternRecord: (recordId: number) =>
     request<{ deleted: number }>(`/patterns/records/${recordId}`, {
       method: 'DELETE',
+    }),
+  listPatternRecords: (params: {
+    search?: string;
+    league?: string;
+    code?: string;
+    result_filter?: string;
+    line?: string;
+    odds?: string;
+    date_from?: string;
+    date_to?: string;
+    sort_by?: string;
+    page?: number;
+    page_size?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.search && params.search.trim()) qs.set('search', params.search.trim());
+    if (params.league && params.league !== 'ALL') qs.set('league', params.league);
+    if (params.code && params.code !== 'ALL') qs.set('code', params.code);
+    if (params.result_filter && params.result_filter !== 'ALL') qs.set('result_filter', params.result_filter);
+    if (params.line && params.line !== 'ALL') qs.set('line', params.line);
+    if (params.odds && params.odds.trim()) qs.set('odds', params.odds.trim());
+    if (params.date_from) qs.set('date_from', params.date_from);
+    if (params.date_to) qs.set('date_to', params.date_to);
+    if (params.sort_by) qs.set('sort_by', params.sort_by);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.page_size) qs.set('page_size', String(params.page_size));
+    return request<PatternRecordsListResponse>(`/patterns/records?${qs.toString()}`);
+  },
+  createPatternRecord: (payload: {
+    match_date: string;
+    kickoff_time?: string | null;
+    league: string;
+    home_team: string;
+    away_team: string;
+    home_line: string;
+    home_odds: number;
+    away_line: string;
+    away_odds: number;
+    result: string;
+    zheng_fan?: string | null;
+  }) =>
+    request<PatternRawRecord>('/patterns/records', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updatePatternRecord: (
+    recordId: number,
+    payload: Partial<{
+      match_date: string;
+      kickoff_time: string | null;
+      league: string;
+      home_team: string;
+      away_team: string;
+      home_line: string;
+      home_odds: number;
+      away_line: string;
+      away_odds: number;
+      result: string;
+      zheng_fan: string | null;
+    }>
+  ) =>
+    request<PatternRawRecord>(`/patterns/records/${recordId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  batchPatternRecords: (ids: number[], action: 'SET_A' | 'SET_B' | 'CLEAR_CODE' | 'DELETE') =>
+    request<{ action: string; affected: number }>('/patterns/records/batch', {
+      method: 'POST',
+      body: JSON.stringify({ ids, action }),
     }),
   settlePatternRecord: (recordId: number, result: string, zhengFan?: string | null) =>
     request<Record<string, unknown>>(`/patterns/records/${recordId}/settle`, {

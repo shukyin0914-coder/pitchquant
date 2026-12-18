@@ -1033,6 +1033,296 @@ def settle_pattern_record(
     return d
 
 
+def list_pattern_records(
+    search: Optional[str] = None,
+    league: Optional[str] = None,
+    code: Optional[str] = None,
+    result_filter: Optional[str] = None,
+    line: Optional[str] = None,
+    odds: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    sort_by: str = "date_desc",
+    page: int = 1,
+    page_size: int = 50,
+) -> Dict[str, Any]:
+    """
+    Full filterable & paginated match data manager API for `hkjc_pattern_records`.
+    Excludes PUSH/draw records per product rule. Works identically on SQLite & PostgreSQL.
+    """
+    with db_session() as conn:
+        all_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN', 'PENDING') ORDER BY match_date DESC, id DESC"
+            ).fetchall()
+        ]
+
+    league_counts: Dict[str, int] = defaultdict(int)
+    lines_set: set[str] = set()
+    for r in all_rows:
+        r["zheng_fan"] = normalize_ab_code(r.get("zheng_fan"))
+        lg_s = str(r.get("league") or "").strip()
+        if lg_s:
+            league_counts[lg_s] += 1
+        hl_s = str(r.get("home_line") or "").strip()
+        al_s = str(r.get("away_line") or "").strip()
+        if hl_s:
+            lines_set.add(hl_s)
+        if al_s:
+            lines_set.add(al_s)
+
+    kw = (search or "").strip().lower()
+    lg_flt = clean_hkjc_league(league) if (league and league != "ALL") else None
+    code_flt = (code or "ALL").strip().upper()
+    res_flt = (result_filter or "ALL").strip().upper()
+    line_flt = normalize_hkjc_line(line) if (line and line != "ALL") else None
+    odds_flt = (odds or "").strip()
+    if odds_flt:
+        try:
+            odds_flt = f"{round(float(odds_flt), 2):.2f}"
+        except ValueError:
+            pass
+    d_from = (date_from or "").strip()
+    d_to = (date_to or "").strip()
+
+    filtered: List[Dict[str, Any]] = []
+    sum_hw = sum_aw = sum_pend = sum_a = sum_b = sum_un = 0
+
+    for r in all_rows:
+        lg_s = str(r.get("league") or "")
+        if lg_flt and lg_s != lg_flt:
+            continue
+
+        zf = r.get("zheng_fan")
+        if code_flt == "A" and zf != "A":
+            continue
+        elif code_flt == "B" and zf != "B":
+            continue
+        elif code_flt == "UNLABELED" and zf in ("A", "B"):
+            continue
+
+        res = str(r.get("result") or "")
+        if res_flt == "DECIDED" and res not in ("HOME_WIN", "AWAY_WIN"):
+            continue
+        elif res_flt in ("HOME_WIN", "AWAY_WIN", "PENDING") and res != res_flt:
+            continue
+
+        hl_s = str(r.get("home_line") or "")
+        al_s = str(r.get("away_line") or "")
+        if line_flt and hl_s != line_flt and al_s != line_flt:
+            continue
+
+        ho_s = f"{round(float(r.get('home_odds') or 0.0), 2):.2f}"
+        ao_s = f"{round(float(r.get('away_odds') or 0.0), 2):.2f}"
+        if odds_flt and odds_flt not in ho_s and odds_flt not in ao_s:
+            continue
+
+        md = str(r.get("match_date") or "")
+        if d_from and md < d_from:
+            continue
+        if d_to and md > d_to:
+            continue
+
+        if kw:
+            hay = f"{r.get('id','')} {md} {lg_s} {r.get('home_team','')} {r.get('away_team','')} {hl_s}@{ho_s} {al_s}@{ao_s}".lower()
+            if kw not in hay:
+                continue
+
+        filtered.append(r)
+        if res == "HOME_WIN":
+            sum_hw += 1
+        elif res == "AWAY_WIN":
+            sum_aw += 1
+        elif res == "PENDING":
+            sum_pend += 1
+        if zf == "A":
+            sum_a += 1
+        elif zf == "B":
+            sum_b += 1
+        else:
+            sum_un += 1
+
+    if sort_by == "date_asc":
+        filtered.sort(key=lambda x: (str(x.get("match_date") or ""), str(x.get("kickoff_time") or ""), int(x.get("id") or 0)))
+    elif sort_by == "league":
+        filtered.sort(key=lambda x: (str(x.get("league") or ""), str(x.get("match_date") or "")), reverse=False)
+    elif sort_by == "odds_desc":
+        filtered.sort(key=lambda x: max(float(x.get("home_odds") or 0.0), float(x.get("away_odds") or 0.0)), reverse=True)
+    else:
+        filtered.sort(key=lambda x: (str(x.get("match_date") or ""), str(x.get("kickoff_time") or ""), int(x.get("id") or 0)), reverse=True)
+
+    p_size = max(10, min(200, int(page_size or 50)))
+    filtered_total = len(filtered)
+    total_pages = max(1, (filtered_total + p_size - 1) // p_size)
+    cur_page = max(1, min(int(page or 1), total_pages))
+    start = (cur_page - 1) * p_size
+    page_items = filtered[start : start + p_size]
+
+    available_leagues = sorted(league_counts.keys(), key=lambda x: (-league_counts[x], x))
+    available_lines = sorted(lines_set, key=lambda x: (LINE_RANK.get(x, 999), x))
+
+    return {
+        "total": len(all_rows),
+        "filtered_total": filtered_total,
+        "page": cur_page,
+        "page_size": p_size,
+        "total_pages": total_pages,
+        "summary": {
+            "home_win": sum_hw,
+            "away_win": sum_aw,
+            "pending": sum_pend,
+            "code_a": sum_a,
+            "code_b": sum_b,
+            "unlabeled": sum_un,
+        },
+        "available_leagues": available_leagues,
+        "available_league_counts": dict(league_counts),
+        "available_lines": available_lines,
+        "records": page_items,
+    }
+
+
+def create_pattern_record(data: Dict[str, Any]) -> Dict[str, Any]:
+    match_date = str(data.get("match_date") or "").strip()
+    kickoff = str(data.get("kickoff_time") or "").strip() or None
+    league = clean_hkjc_league(str(data.get("league") or "").strip())
+    home_team = str(data.get("home_team") or "").strip()
+    away_team = str(data.get("away_team") or "").strip()
+    home_line = normalize_hkjc_line(str(data.get("home_line") or ""))
+    away_line = normalize_hkjc_line(str(data.get("away_line") or ""))
+    home_odds = round(float(data.get("home_odds") or 0.0), 2)
+    away_odds = round(float(data.get("away_odds") or 0.0), 2)
+    res = str(data.get("result") or "PENDING").strip().upper()
+    if res not in {"HOME_WIN", "AWAY_WIN", "PENDING"}:
+        raise ValueError("賽果只接受 HOME_WIN / AWAY_WIN / PENDING")
+    zf = normalize_ab_code(data.get("zheng_fan"))
+
+    if not match_date or not league or not home_team or not away_team:
+        raise ValueError("請填齊日期、聯賽、主隊及客隊名稱")
+    if not home_line or not away_line:
+        raise ValueError("請填寫有效主客讓球盤口（例如 0/-0.5 同 0/+0.5）")
+    if home_odds < 1.10 or away_odds < 1.10 or home_odds > 6.50 or away_odds > 6.50:
+        raise ValueError("賠率數值超出合理範圍（1.10 ~ 6.50）")
+
+    with db_session() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO hkjc_pattern_records (
+                source_image, match_date, kickoff_time, league,
+                home_team, away_team, home_line, home_odds,
+                away_line, away_odds, result, zheng_fan
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "manual_entry",
+                match_date,
+                kickoff,
+                league,
+                home_team,
+                away_team,
+                home_line,
+                home_odds,
+                away_line,
+                away_odds,
+                res,
+                zf,
+            ),
+        )
+        new_id = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (new_id,)).fetchone()
+    d = dict(row)
+    d["zheng_fan"] = normalize_ab_code(d.get("zheng_fan"))
+    return d
+
+
+def update_pattern_record(record_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
+    with db_session() as conn:
+        existing_row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
+        if not existing_row:
+            raise ValueError("搵唔到呢筆賽事紀錄")
+        ex = dict(existing_row)
+
+        match_date = str(data.get("match_date") if data.get("match_date") is not None else ex["match_date"]).strip()
+        kickoff_raw = data.get("kickoff_time") if "kickoff_time" in data else ex.get("kickoff_time")
+        kickoff = str(kickoff_raw or "").strip() or None
+        league = clean_hkjc_league(str(data.get("league") if data.get("league") is not None else ex["league"]).strip())
+        home_team = str(data.get("home_team") if data.get("home_team") is not None else ex["home_team"]).strip()
+        away_team = str(data.get("away_team") if data.get("away_team") is not None else ex["away_team"]).strip()
+        home_line = normalize_hkjc_line(str(data.get("home_line") if data.get("home_line") is not None else ex["home_line"]))
+        away_line = normalize_hkjc_line(str(data.get("away_line") if data.get("away_line") is not None else ex["away_line"]))
+        home_odds = round(float(data.get("home_odds") if data.get("home_odds") is not None else ex["home_odds"]), 2)
+        away_odds = round(float(data.get("away_odds") if data.get("away_odds") is not None else ex["away_odds"]), 2)
+        res = str(data.get("result") if data.get("result") is not None else ex["result"]).strip().upper()
+        if res not in {"HOME_WIN", "AWAY_WIN", "PENDING"}:
+            raise ValueError("賽果只接受 HOME_WIN / AWAY_WIN / PENDING")
+
+        if "zheng_fan" in data:
+            raw_zf = data.get("zheng_fan")
+            if raw_zf is None or str(raw_zf).strip().upper() in {"", "CLEAR", "NONE"}:
+                zf = None
+            else:
+                zf = normalize_ab_code(str(raw_zf))
+        else:
+            zf = normalize_ab_code(ex.get("zheng_fan"))
+
+        if not match_date or not league or not home_team or not away_team or not home_line or not away_line:
+            raise ValueError("日期、聯賽、隊名及讓球盤口不可留空")
+        if home_odds < 1.10 or away_odds < 1.10 or home_odds > 6.50 or away_odds > 6.50:
+            raise ValueError("賠率數值超出合理範圍（1.10 ~ 6.50）")
+
+        conn.execute(
+            """
+            UPDATE hkjc_pattern_records
+            SET match_date = ?, kickoff_time = ?, league = ?,
+                home_team = ?, away_team = ?,
+                home_line = ?, home_odds = ?, away_line = ?, away_odds = ?,
+                result = ?, zheng_fan = ?
+            WHERE id = ?
+            """,
+            (
+                match_date,
+                kickoff,
+                league,
+                home_team,
+                away_team,
+                home_line,
+                home_odds,
+                away_line,
+                away_odds,
+                res,
+                zf,
+                record_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
+    d = dict(row)
+    d["zheng_fan"] = normalize_ab_code(d.get("zheng_fan"))
+    return d
+
+
+def batch_update_pattern_records(ids: List[int], action: str) -> Dict[str, Any]:
+    clean_ids = [int(i) for i in ids if int(i) > 0]
+    if not clean_ids:
+        raise ValueError("請先勾選最少 1 場賽事")
+    act = str(action or "").strip().upper()
+    if act not in {"SET_A", "SET_B", "CLEAR_CODE", "DELETE"}:
+        raise ValueError("不支援的批量操作")
+
+    placeholders = ",".join("?" for _ in clean_ids)
+    with db_session() as conn:
+        if act == "SET_A":
+            cur = conn.execute(f"UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE id IN ({placeholders})", clean_ids)
+        elif act == "SET_B":
+            cur = conn.execute(f"UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE id IN ({placeholders})", clean_ids)
+        elif act == "CLEAR_CODE":
+            cur = conn.execute(f"UPDATE hkjc_pattern_records SET zheng_fan = NULL WHERE id IN ({placeholders})", clean_ids)
+        else:
+            cur = conn.execute(f"DELETE FROM hkjc_pattern_records WHERE id IN ({placeholders})", clean_ids)
+        affected = int(cur.rowcount or 0)
+    return {"action": act, "affected": affected}
+
+
 def hkjc_line_to_float(line_str: str) -> Optional[float]:
     s = normalize_hkjc_line(line_str)
     if not s:
