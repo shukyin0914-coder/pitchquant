@@ -504,6 +504,10 @@ export const GoldenPairsView: React.FC<GoldenPairsViewProps> = ({
               leagueCodeLocks={leagueCodeLocks}
               onLockLeagueCode={(lg, cd) => onLockLeagueCode?.(lg, cd)}
               onGoToAsk={onGoToAsk}
+              onCodeUpdated={() => {
+                loadBoard();
+                onDataMutated?.();
+              }}
             />
           )
         )}

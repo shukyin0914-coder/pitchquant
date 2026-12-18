@@ -317,6 +317,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  analyzeFixtures: (
+    fixtures: Array<{
+      match_date: string;
+      kickoff_time?: string | null;
+      league: string;
+      home_team: string;
+      away_team: string;
+      home_line: string;
+      home_odds: number;
+      away_line: string;
+      away_odds: number;
+    }>,
+    saveAsPending = false
+  ) =>
+    request<UpcomingAnalysisResponse>('/patterns/analyze-fixtures', {
+      method: 'POST',
+      body: JSON.stringify({ fixtures, save_as_pending: saveAsPending }),
+    }),
   uploadOcrPayload: (payload: Record<string, unknown>) =>
     request<{
       filename: string;

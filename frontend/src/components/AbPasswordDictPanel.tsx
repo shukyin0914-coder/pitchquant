@@ -10,6 +10,7 @@ import {
   Search,
   Unlock,
 } from 'lucide-react';
+import { api } from '../api';
 import type { AbFlipPairRow, AbPassDictEntry, LeagueRegimeRow } from '../types';
 
 interface Props {
@@ -20,6 +21,7 @@ interface Props {
   leagueCodeLocks: Record<string, 'A' | 'B'>;
   onLockLeagueCode: (league: string, code: 'A' | 'B' | null) => void;
   onGoToAsk?: () => void;
+  onCodeUpdated?: () => void;
 }
 
 const SCOUT_LINES = [
@@ -67,7 +69,23 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
   leagueCodeLocks,
   onLockLeagueCode,
   onGoToAsk,
+  onCodeUpdated,
 }) => {
+  const [dictCodeOverrides, setDictCodeOverrides] = useState<Record<number, 'A' | 'B' | null>>({});
+
+  const handleSetDictMatchCode = async (
+    id: number,
+    result: 'HOME_WIN' | 'AWAY_WIN',
+    nextCode: 'A' | 'B' | 'CLEAR'
+  ) => {
+    setDictCodeOverrides((prev) => ({ ...prev, [id]: nextCode === 'CLEAR' ? null : nextCode }));
+    try {
+      await api.settlePatternRecord(id, result, nextCode);
+      onCodeUpdated?.();
+    } catch (err) {
+      console.error(err);
+    }
+  };
   // Early-Match Scout State
   const [scoutLine, setScoutLine] = useState('0/-0.5');
   const [scoutOdds, setScoutOdds] = useState('1.88');
@@ -276,20 +294,38 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
               </button>
             </div>
             <div className="space-y-1 max-h-52 overflow-y-auto">
-              {d.win_matches.map((m) => (
+              {d.win_matches.map((m) => {
+                const effCode = m.id in dictCodeOverrides ? dictCodeOverrides[m.id] : m.zheng_fan;
+                return (
                 <div
                   key={`dm_${m.id}_${m.date}`}
                   className="flex flex-wrap items-center justify-between gap-1.5 bg-[#121826] border border-slate-800/70 rounded-lg px-2.5 py-1.5"
                 >
                   <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                    <span
-                      className={`px-1.5 py-0.5 rounded font-black text-[10px] ${
-                        m.zheng_fan === 'A'
-                          ? 'bg-amber-500/20 text-amber-300'
-                          : 'bg-violet-500/20 text-violet-300'
-                      }`}
-                    >
-                      {m.zheng_fan}
+                    <span className="inline-flex items-center gap-0.5 bg-[#0a0e17] p-0.5 rounded-md border border-slate-800">
+                      {(['A', 'B'] as const).map((tag) => {
+                        const active = effCode === tag;
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSetDictMatchCode(m.id, m.result, active ? 'CLEAR' : tag);
+                            }}
+                            title={active ? `目前係 ${tag} 盤（再撳清除；撳另一邊改盤）` : `改為 ${tag} 盤`}
+                            className={`px-1.5 py-0.5 rounded font-black text-[10px] cursor-pointer touch-manipulation ${
+                              active
+                                ? tag === 'A'
+                                  ? 'bg-amber-500/30 text-amber-200 border border-amber-400/60'
+                                  : 'bg-violet-500/30 text-violet-200 border border-violet-400/60'
+                                : 'text-slate-500 hover:text-slate-200 border border-transparent'
+                            }`}
+                          >
+                            {tag}
+                          </button>
+                        );
+                      })}
                     </span>
                     <span className="num text-[10px] text-slate-500">{m.date}</span>
                     <span className="text-[10px] text-slate-400">{m.league}</span>
@@ -304,7 +340,8 @@ export const AbPasswordDictPanel: React.FC<Props> = ({
                     </span>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

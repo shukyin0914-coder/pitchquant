@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, Database } from 'lucide-react';
+import { api } from '../api';
 import type { RawEvidenceData, SimPickLiveRecalc } from '../types';
 
 interface Props {
@@ -12,25 +13,64 @@ interface Props {
   lockedSide?: 'HOME' | 'AWAY' | 'NEUTRAL';
   liveRecalc?: SimPickLiveRecalc | null;
   defaultOpen?: boolean;
+  onCodeUpdated?: () => void;
 }
 
-const CodePill: React.FC<{ code?: string | null }> = ({ code }) => {
-  if (code !== 'A' && code !== 'B') {
+const EditableCodeToggle: React.FC<{
+  id?: number;
+  result?: string;
+  code?: string | null;
+  busy?: boolean;
+  onSetCode?: (id: number, result: string, nextCode: 'A' | 'B' | 'CLEAR') => void;
+}> = ({ id, result, code, busy = false, onSetCode }) => {
+  const canEdit = Boolean(id && (result === 'HOME_WIN' || result === 'AWAY_WIN') && onSetCode);
+  if (!canEdit) {
+    if (code !== 'A' && code !== 'B') {
+      return (
+        <span className="px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 text-[10px] font-bold">
+          未標
+        </span>
+      );
+    }
     return (
-      <span className="px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-500 text-[10px] font-bold">
-        未標
+      <span
+        className={`px-1.5 py-0.5 rounded text-[10px] font-black border ${
+          code === 'A'
+            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+            : 'bg-violet-500/20 text-violet-300 border-violet-500/40'
+        }`}
+      >
+        {code}
       </span>
     );
   }
+
   return (
     <span
-      className={`px-1.5 py-0.5 rounded text-[10px] font-black border ${
-        code === 'A'
-          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-          : 'bg-violet-500/20 text-violet-300 border-violet-500/40'
-      }`}
+      className="inline-flex items-center gap-0.5 bg-[#0a0e17] p-0.5 rounded-md border border-slate-800"
+      onClick={(e) => e.stopPropagation()}
     >
-      {code}
+      {(['A', 'B'] as const).map((tag) => {
+        const active = code === tag;
+        return (
+          <button
+            key={tag}
+            type="button"
+            disabled={busy}
+            onClick={() => onSetCode!(id!, result!, active ? 'CLEAR' : tag)}
+            title={active ? `目前係 ${tag} 盤（再撳清除；撳另一邊即改盤）` : `改為 ${tag} 盤`}
+            className={`px-1.5 py-0.5 rounded text-[10px] font-black transition cursor-pointer touch-manipulation ${
+              active
+                ? tag === 'A'
+                  ? 'bg-amber-500/30 text-amber-200 border border-amber-400/60'
+                  : 'bg-violet-500/30 text-violet-200 border border-violet-400/60'
+                : 'text-slate-500 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            {tag}
+          </button>
+        );
+      })}
     </span>
   );
 };
@@ -45,8 +85,28 @@ export const RawEvidenceDrawer: React.FC<Props> = ({
   lockedSide,
   liveRecalc,
   defaultOpen = false,
+  onCodeUpdated,
 }) => {
   const [open, setOpen] = useState(defaultOpen);
+  const [codeOverrides, setCodeOverrides] = useState<Record<number, 'A' | 'B' | null>>({});
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  const handleSetCode = async (id: number, result: string, nextCode: 'A' | 'B' | 'CLEAR') => {
+    const optimisticVal = nextCode === 'CLEAR' ? null : nextCode;
+    setCodeOverrides((prev) => ({ ...prev, [id]: optimisticVal }));
+    setBusyId(id);
+    try {
+      await api.settlePatternRecord(id, result, nextCode);
+      onCodeUpdated?.();
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setBusyId((curr) => (curr === id ? null : curr));
+    }
+  };
+
+  const getEffCode = (id?: number, orig?: string | null) =>
+    id !== undefined && id in codeOverrides ? codeOverrides[id] : orig;
 
   if (!evidence) return null;
 
@@ -123,7 +183,7 @@ export const RawEvidenceDrawer: React.FC<Props> = ({
                     ① 0.00 精確雙邊配對（共 {evidence.pair_total} 場 · 主邊勝 {evidence.pair_home_wins} vs 客邊勝{' '}
                     {evidence.pair_away_wins}）
                   </span>
-                  <span className="text-slate-500 text-[10px]">每場計 1 次（不分主客鏡像）</span>
+                  <span className="text-slate-500 text-[10px]">撳 A / B 可即時改盤重算</span>
                 </div>
 
                 {evidence.pair_matches.length === 0 ? (
@@ -151,7 +211,7 @@ export const RawEvidenceDrawer: React.FC<Props> = ({
                               >
                                 {m.match_type}
                               </span>
-                              <CodePill code={m.code} />
+                              <EditableCodeToggle id={m.id} result={m.result} code={getEffCode(m.id, m.code)} busy={busyId === m.id} onSetCode={handleSetCode} />
                             </div>
                             <div className="text-[11px] text-slate-200 leading-snug">
                               <span className={homeWonRaw ? 'font-black text-emerald-300' : 'text-slate-300'}>
@@ -215,7 +275,7 @@ export const RawEvidenceDrawer: React.FC<Props> = ({
                                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
                                   <span className="num">{m.date}</span>
                                   <span className="text-slate-300">{m.league}</span>
-                                  <CodePill code={m.code} />
+                                  <EditableCodeToggle id={m.id} result={m.result} code={getEffCode(m.id, m.code)} busy={busyId === m.id} onSetCode={handleSetCode} />
                                 </div>
                                 <div className="text-[10.5px] text-slate-300 leading-snug">
                                   <span className={homeWonRaw ? 'font-bold text-emerald-300' : ''}>
@@ -263,7 +323,7 @@ export const RawEvidenceDrawer: React.FC<Props> = ({
                                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
                                   <span className="num">{m.date}</span>
                                   <span className="text-slate-300">{m.league}</span>
-                                  <CodePill code={m.code} />
+                                  <EditableCodeToggle id={m.id} result={m.result} code={getEffCode(m.id, m.code)} busy={busyId === m.id} onSetCode={handleSetCode} />
                                 </div>
                                 <div className="text-[10.5px] text-slate-300 leading-snug">
                                   <span className={homeWonRaw ? 'font-bold text-emerald-300' : ''}>

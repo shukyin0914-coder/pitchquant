@@ -662,6 +662,7 @@ export const SimulatorView: React.FC = () => {
                         lockedProb={p.predicted_win_prob}
                         lockedSide={p.predicted_side}
                         liveRecalc={p.live_recalc}
+                        onCodeUpdated={loadOverview}
                       />
 
                       {/* Verification Controls or Result Banner */}

@@ -270,6 +270,31 @@ export const PatternMatrixView: React.FC = () => {
     }
   };
 
+  const handleRefreshAfterRawCodeEdit = async () => {
+    loadMatrix();
+    if (askResult && askResult.results.length > 0) {
+      try {
+        const refreshed = await api.analyzeFixtures(
+          askResult.results.map((m) => ({
+            match_date: m.match_date,
+            kickoff_time: m.kickoff_time,
+            league: m.league,
+            home_team: m.home_team,
+            away_team: m.away_team,
+            home_line: m.home_line,
+            home_odds: m.home_odds,
+            away_line: m.away_line,
+            away_odds: m.away_odds,
+          })),
+          false
+        );
+        setAskResult(refreshed);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  };
+
   const handleSettlePending = async (recordId: number, result: 'HOME_WIN' | 'AWAY_WIN') => {
     const codeVal = pendingCode[recordId] || null;
     setData((prev) => {
@@ -1426,6 +1451,7 @@ export const PatternMatrixView: React.FC = () => {
                     homeOdds={m.home_odds}
                     awayLine={m.away_line}
                     awayOdds={m.away_odds}
+                    onCodeUpdated={handleRefreshAfterRawCodeEdit}
                   />
 
                   {/* Quiet Optional A/B Drawer (Zero clutter unless explicitly expanded) */}
@@ -1978,6 +2004,7 @@ export const PatternMatrixView: React.FC = () => {
                         homeOdds={r.home_odds}
                         awayLine={r.away_line}
                         awayOdds={r.away_odds}
+                        onCodeUpdated={loadMatrix}
                       />
                     )}
 
@@ -2704,20 +2731,6 @@ export const PatternMatrixView: React.FC = () => {
                           <span>
                             {r.league} · <span className="num">{r.match_date}</span>
                           </span>
-                          {showAllUploaded && r.zheng_fan ? (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleRawCode(r.id, r.result, r.zheng_fan)}
-                              title="按此切換 A → B → 清除"
-                              className={`px-2 py-0.5 rounded font-black border cursor-pointer touch-manipulation ${
-                                r.zheng_fan === 'A'
-                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
-                                  : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
-                              }`}
-                            >
-                              {r.zheng_fan}
-                            </button>
-                          ) : null}
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-2">
                           <span
@@ -2740,24 +2753,32 @@ export const PatternMatrixView: React.FC = () => {
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {!r.zheng_fan && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleQuickAssignCode(r.id, r.result, 'A')}
-                              className="min-w-[40px] min-h-[38px] px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/50 text-amber-300 font-black text-xs cursor-pointer touch-manipulation active:scale-90 transition"
-                            >
-                              標 A
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleQuickAssignCode(r.id, r.result, 'B')}
-                              className="min-w-[40px] min-h-[38px] px-3 rounded-xl bg-violet-500/20 hover:bg-violet-500/35 border border-violet-500/50 text-violet-300 font-black text-xs cursor-pointer touch-manipulation active:scale-90 transition"
-                            >
-                              標 B
-                            </button>
-                          </>
-                        )}
+                        <div className="inline-flex items-center gap-1 bg-[#121826] p-1 rounded-xl border border-slate-800">
+                          {(['A', 'B'] as const).map((tag) => {
+                            const active = r.zheng_fan === tag;
+                            return (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() =>
+                                  active
+                                    ? handleToggleRawCode(r.id, r.result, 'B')
+                                    : handleQuickAssignCode(r.id, r.result, tag)
+                                }
+                                title={active ? `目前係 ${tag} 盤（再撳清除；撳另一邊即改盤）` : `改為 ${tag} 盤`}
+                                className={`min-w-[36px] min-h-[32px] px-2.5 rounded-lg font-black text-xs border cursor-pointer touch-manipulation active:scale-90 transition ${
+                                  active
+                                    ? tag === 'A'
+                                      ? 'bg-amber-500/30 text-amber-200 border-amber-400/65'
+                                      : 'bg-violet-500/30 text-violet-200 border-violet-400/65'
+                                    : 'bg-transparent text-slate-400 border-transparent hover:text-slate-200 hover:bg-slate-800/70'
+                                }`}
+                              >
+                                {tag}盤
+                              </button>
+                            );
+                          })}
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleDeleteRaw(r.id)}
