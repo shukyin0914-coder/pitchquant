@@ -345,6 +345,38 @@ CREATE TABLE IF NOT EXISTS simulation_picks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sim_picks_batch ON simulation_picks(batch_id);
+
+CREATE TABLE IF NOT EXISTS pattern_prediction_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT DEFAULT (datetime('now')),
+    record_id INTEGER,
+    match_date TEXT NOT NULL,
+    kickoff_time TEXT,
+    league TEXT NOT NULL,
+    home_team TEXT NOT NULL,
+    away_team TEXT NOT NULL,
+    home_line TEXT NOT NULL,
+    home_odds REAL NOT NULL,
+    away_line TEXT NOT NULL,
+    away_odds REAL NOT NULL,
+    pred_side TEXT NOT NULL,
+    pred_team TEXT,
+    pred_source TEXT NOT NULL,
+    pred_label TEXT,
+    pred_win_prob REAL NOT NULL,
+    cycle_code TEXT,
+    direct_side TEXT NOT NULL,
+    direct_win_prob REAL NOT NULL,
+    is_golden_pair INTEGER NOT NULL DEFAULT 0,
+    actual_result TEXT NOT NULL DEFAULT 'PENDING',
+    actual_code TEXT,
+    is_hit INTEGER,
+    pnl REAL,
+    settled_at TEXT,
+    UNIQUE(match_date, home_team, away_team, home_line)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pred_logs_date ON pattern_prediction_logs(match_date DESC);
 """
 
 
@@ -359,8 +391,8 @@ def _postgres_schema() -> str:
 def init_db() -> None:
     with db_session() as conn:
         if is_postgres():
-            # Fast-path for serverless cold starts: 1 single roundtrip if schema v2 is already installed!
-            row = conn.execute("SELECT to_regclass('public.simulation_batches')").fetchone()
+            # Fast-path for serverless cold starts: 1 single roundtrip if latest schema is installed!
+            row = conn.execute("SELECT to_regclass('public.pattern_prediction_logs')").fetchone()
             if row and row[0]:
                 return
             conn.executescript(_postgres_schema())

@@ -1025,9 +1025,17 @@ def settle_pattern_record(
                 (res, zf, record_id),
             )
         row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
+        settled_dict = dict(row)
+        settled_dict["zheng_fan"] = normalize_ab_code(settled_dict.get("zheng_fan"))
+        # Auto-grade frozen pre-match prediction log (if one exists or was just settled from PENDING!)
+        _sync_prediction_log_settlement(
+            conn,
+            settled_dict,
+            was_pending=(str(existing.get("result") or "").upper() == "PENDING"),
+            prior_ctx=ctx if res in ("HOME_WIN", "AWAY_WIN") and not clear_zf else None,
+        )
 
-    d = dict(row)
-    d["zheng_fan"] = normalize_ab_code(d.get("zheng_fan"))
+    d = settled_dict
     if cycle_feedback:
         d["cycle_feedback"] = cycle_feedback
     return d
@@ -1316,9 +1324,15 @@ def update_pattern_record(record_id: int, data: Dict[str, Any]) -> Dict[str, Any
             ),
         )
         row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
-    d = dict(row)
-    d["zheng_fan"] = normalize_ab_code(d.get("zheng_fan"))
-    return d
+        upd_dict = dict(row)
+        upd_dict["zheng_fan"] = normalize_ab_code(upd_dict.get("zheng_fan"))
+        _sync_prediction_log_settlement(
+            conn,
+            upd_dict,
+            was_pending=(str(ex.get("result") or "").upper() == "PENDING"),
+            prior_ctx=None,
+        )
+    return upd_dict
 
 
 def batch_update_pattern_records(ids: List[int], action: str) -> Dict[str, Any]:
@@ -1417,6 +1431,7 @@ def export_full_backup_json() -> Dict[str, Any]:
 
     user_tables = (
         "hkjc_pattern_records",
+        "pattern_prediction_logs",
         "simulation_batches",
         "simulation_picks",
         "hkjc_fixtures",
@@ -1556,6 +1571,412 @@ def restore_full_backup_json(payload: Dict[str, Any], mode: str = "merge") -> Di
         "updated": updated,
         "skipped": skipped,
     }
+
+
+def _extract_primary_prediction(pred: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Capture the exact default pre-match prediction shown to the user (Auto-Cycle first, then Dual-Core/Direct).
+    """
+    cs = pred.get("league_cycle_state")
+    cy = cs.get("current_code") if isinstance(cs, dict) else None
+    dos = pred.get("direct_odds_summary") or {}
+    lps = pred.get("league_polarity_signal") or {}
+    ab_cond = pred.get("ab_conditional") or {}
+    lt_map = pred.get("loop_tiers") or {}
+
+    pred_side = "NEUTRAL"
+    pred_source = "NEUTRAL"
+    pred_label = "觀望"
+    pred_win_prob = float(pred.get("win_prob_pct") or 50.0)
+
+    if cy in ("A", "B"):
+        lt = lt_map.get(cy) or {}
+        cond = ab_cond.get(cy) or {}
+        if lt.get("tier") in ("P1", "P2", "UNIVERSAL") and lt.get("side") in ("HOME", "AWAY"):
+            pred_side = lt["side"]
+            pred_source = f"CYCLE_{lt['tier']}"
+            pred_label = f"🔄 循環 {cy} · {lt.get('tier_label', '')}"
+            pred_win_prob = float(cond.get("home_prob_pct", 50.0) if pred_side == "HOME" else cond.get("away_prob_pct", 50.0))
+        elif cond.get("recommendation") in ("HOME", "AWAY"):
+            pred_side = cond["recommendation"]
+            pred_source = "CYCLE_COND"
+            pred_label = f"🔄 循環 {cy} 盤配對"
+            pred_win_prob = float(max(cond.get("home_prob_pct", 50.0), cond.get("away_prob_pct", 50.0)))
+        else:
+            pred_side = "NEUTRAL"
+            pred_source = "NEUTRAL"
+            pred_label = f"🔄 循環 {cy} · 觀望"
+            pred_win_prob = float(max(cond.get("home_prob_pct", 50.0), cond.get("away_prob_pct", 50.0)))
+    else:
+        if dos.get("is_golden_pair") and pred.get("recommendation") in ("HOME", "AWAY"):
+            pred_side = pred["recommendation"]
+            pred_source = "GOLDEN"
+            pred_label = "★ 黃金配對"
+            pred_win_prob = float(pred.get("win_prob_pct") or 50.0)
+        elif lps.get("triggered") and lps.get("side") in ("HOME", "AWAY"):
+            pred_side = lps["side"]
+            pred_source = "RESONANCE"
+            pred_label = "⚡ 聯賽×極性共振"
+            pred_win_prob = float(lps.get("cond_win_prob_pct") or pred.get("win_prob_pct") or 50.0)
+        elif pred.get("recommendation") in ("HOME", "AWAY"):
+            pred_side = pred["recommendation"]
+            pred_source = "DIRECT"
+            pred_label = "🎯 直球盤口"
+            pred_win_prob = float(pred.get("win_prob_pct") or 50.0)
+        else:
+            pred_side = "NEUTRAL"
+            pred_source = "NEUTRAL"
+            pred_label = "觀望"
+            pred_win_prob = float(pred.get("win_prob_pct") or 50.0)
+
+    pred_team = (
+        pred.get("home_team")
+        if pred_side == "HOME"
+        else (pred.get("away_team") if pred_side == "AWAY" else None)
+    )
+    return {
+        "pred_side": pred_side,
+        "pred_team": pred_team,
+        "pred_source": pred_source,
+        "pred_label": pred_label,
+        "pred_win_prob": round(pred_win_prob, 1),
+        "cycle_code": cy if cy in ("A", "B") else None,
+        "direct_side": pred.get("recommendation") or "NEUTRAL",
+        "direct_win_prob": round(float(pred.get("win_prob_pct") or 50.0), 1),
+        "is_golden_pair": 1 if dos.get("is_golden_pair") else 0,
+    }
+
+
+def _record_frozen_prediction(conn: Any, item: Dict[str, Any], record_id: Optional[int]) -> None:
+    """
+    Freeze pre-match system prediction ONCE per match (never overwrites original pick after kickoff!).
+    """
+    ex = conn.execute(
+        """
+        SELECT id, record_id FROM pattern_prediction_logs
+        WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
+        """,
+        (item["match_date"], item["home_team"], item["away_team"], item["home_line"]),
+    ).fetchone()
+    if ex:
+        if record_id and not ex["record_id"]:
+            conn.execute("UPDATE pattern_prediction_logs SET record_id = ? WHERE id = ?", (record_id, ex["id"]))
+        return
+
+    snap = _extract_primary_prediction(item)
+    conn.execute(
+        """
+        INSERT INTO pattern_prediction_logs (
+            record_id, match_date, kickoff_time, league,
+            home_team, away_team, home_line, home_odds,
+            away_line, away_odds,
+            pred_side, pred_team, pred_source, pred_label, pred_win_prob,
+            cycle_code, direct_side, direct_win_prob, is_golden_pair,
+            actual_result
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+        """,
+        (
+            record_id,
+            item["match_date"],
+            item.get("kickoff_time"),
+            item["league"],
+            item["home_team"],
+            item["away_team"],
+            item["home_line"],
+            round(float(item["home_odds"]), 2),
+            item["away_line"],
+            round(float(item["away_odds"]), 2),
+            snap["pred_side"],
+            snap["pred_team"],
+            snap["pred_source"],
+            snap["pred_label"],
+            snap["pred_win_prob"],
+            snap["cycle_code"],
+            snap["direct_side"],
+            snap["direct_win_prob"],
+            snap["is_golden_pair"],
+        ),
+    )
+
+
+def _sync_prediction_log_settlement(
+    conn: Any,
+    rec: Dict[str, Any],
+    was_pending: bool = False,
+    prior_ctx: Optional[Dict[str, Any]] = None,
+) -> None:
+    """
+    Automatically grade the frozen pre-match prediction when the user submits the final result.
+    If an existing PENDING match had no log yet (uploaded before this feature), snapshots it
+    strictly using prior settled records right before grading.
+    """
+    from datetime import datetime, timezone
+
+    rid = int(rec["id"])
+    log_row = conn.execute("SELECT * FROM pattern_prediction_logs WHERE record_id = ?", (rid,)).fetchone()
+    if not log_row:
+        log_row = conn.execute(
+            """
+            SELECT * FROM pattern_prediction_logs
+            WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
+            """,
+            (rec["match_date"], rec["home_team"], rec["away_team"], rec["home_line"]),
+        ).fetchone()
+
+    res = str(rec.get("result") or "PENDING").strip().upper()
+
+    if not log_row and was_pending and res in ("HOME_WIN", "AWAY_WIN"):
+        try:
+            ctx_use = prior_ctx
+            if ctx_use is None:
+                prior_rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') AND id != ? ORDER BY match_date ASC, id ASC",
+                        (rid,),
+                    ).fetchall()
+                ]
+                ctx_use = fit_ab_intelligence_context(prior_rows)
+            fx_norm = {
+                "match_date": str(rec.get("match_date") or ""),
+                "kickoff_time": rec.get("kickoff_time"),
+                "league": str(rec.get("league") or ""),
+                "home_team": str(rec.get("home_team") or ""),
+                "away_team": str(rec.get("away_team") or ""),
+                "home_line": normalize_hkjc_line(str(rec.get("home_line") or "")),
+                "away_line": normalize_hkjc_line(str(rec.get("away_line") or "")),
+                "home_odds": float(rec.get("home_odds") or 1.9),
+                "away_odds": float(rec.get("away_odds") or 1.9),
+            }
+            pred = predict_fixture_with_ab_engine(fx_norm, ctx_use, include_league_model=False)
+            _record_frozen_prediction(conn, pred, rid)
+            log_row = conn.execute("SELECT * FROM pattern_prediction_logs WHERE record_id = ?", (rid,)).fetchone()
+        except Exception:
+            log_row = None
+
+    if not log_row:
+        return
+
+    log = dict(log_row)
+    ac = normalize_ab_code(rec.get("zheng_fan"))
+    if res in ("HOME_WIN", "AWAY_WIN"):
+        win_side = "HOME" if res == "HOME_WIN" else "AWAY"
+        ps = str(log.get("pred_side") or "NEUTRAL")
+        if ps in ("HOME", "AWAY"):
+            is_hit = 1 if ps == win_side else 0
+            used_odds = float(log["home_odds"]) if ps == "HOME" else float(log["away_odds"])
+            pnl = round(used_odds - 1.0, 2) if is_hit == 1 else -1.0
+        else:
+            is_hit = None
+            pnl = None
+        settled_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        conn.execute(
+            """
+            UPDATE pattern_prediction_logs
+            SET record_id = ?, actual_result = ?, actual_code = ?,
+                is_hit = ?, pnl = ?, settled_at = ?
+            WHERE id = ?
+            """,
+            (rid, res, ac, is_hit, pnl, settled_ts, log["id"]),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE pattern_prediction_logs
+            SET record_id = ?, actual_result = 'PENDING', actual_code = ?,
+                is_hit = NULL, pnl = NULL, settled_at = NULL
+            WHERE id = ?
+            """,
+            (rid, ac, log["id"]),
+        )
+
+
+def get_prediction_scoreboard(
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    league: Optional[str] = None,
+    source: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Daily & cumulative live scoreboard comparing frozen pre-match system picks vs final results.
+    """
+    with db_session() as conn:
+        all_logs = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM pattern_prediction_logs ORDER BY match_date DESC, COALESCE(kickoff_time, '') DESC, id DESC"
+            ).fetchall()
+        ]
+
+    all_leagues = sorted({str(r["league"]) for r in all_logs if r.get("league")})
+    lg_flt = clean_hkjc_league(league) if (league and league != "ALL") else None
+    src_flt = (source or "ALL").strip().upper()
+    d_from = (date_from or "").strip()
+    d_to = (date_to or "").strip()
+
+    filtered: List[Dict[str, Any]] = []
+    for r in all_logs:
+        md = str(r.get("match_date") or "")
+        if d_from and md < d_from:
+            continue
+        if d_to and md > d_to:
+            continue
+        if lg_flt and str(r.get("league") or "") != lg_flt:
+            continue
+        if src_flt != "ALL":
+            if src_flt == "PICKED" and r.get("pred_side") not in ("HOME", "AWAY"):
+                continue
+            elif src_flt == "CYCLE" and not str(r.get("pred_source") or "").startswith("CYCLE_"):
+                continue
+            elif src_flt not in ("PICKED", "CYCLE") and str(r.get("pred_source") or "") != src_flt:
+                continue
+        filtered.append(r)
+
+    total_submitted = len(filtered)
+    total_picked = 0
+    total_neutral = 0
+    pending_count = 0
+    hits = 0
+    misses = 0
+    total_pnl = 0.0
+    direct_hits = 0
+    direct_settled = 0
+    direct_pnl = 0.0
+
+    by_day: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    source_stats: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {"source": "", "picked": 0, "settled": 0, "hits": 0, "misses": 0, "pnl": 0.0}
+    )
+
+    SOURCE_LABELS = {
+        "CYCLE_P1": "🔄 循環 ①優先",
+        "CYCLE_P2": "🔄 循環 ②次選",
+        "CYCLE_UNIVERSAL": "★ 通殺倍率",
+        "CYCLE_COND": "🔄 循環 盤口配對",
+        "GOLDEN": "★ 黃金配對",
+        "RESONANCE": "⚡ 聯賽×極性共振",
+        "DIRECT": "🎯 直球盤口",
+    }
+
+    for r in filtered:
+        md = str(r.get("match_date") or "未知日期")
+        by_day[md].append(r)
+        ps = str(r.get("pred_side") or "NEUTRAL")
+        ar = str(r.get("actual_result") or "PENDING")
+        src_k = str(r.get("pred_source") or "NEUTRAL")
+
+        if ar == "PENDING":
+            pending_count += 1
+        if ps in ("HOME", "AWAY"):
+            total_picked += 1
+            st = source_stats[src_k]
+            st["source"] = src_k
+            st["label"] = SOURCE_LABELS.get(src_k, src_k)
+            st["picked"] += 1
+            if ar in ("HOME_WIN", "AWAY_WIN"):
+                st["settled"] += 1
+                if r.get("is_hit") == 1:
+                    hits += 1
+                    st["hits"] += 1
+                elif r.get("is_hit") == 0:
+                    misses += 1
+                    st["misses"] += 1
+                p_val = float(r.get("pnl") or 0.0)
+                total_pnl += p_val
+                st["pnl"] += p_val
+        else:
+            total_neutral += 1
+
+        # Parallel direct-odds benchmark on the same submitted matches
+        ds = str(r.get("direct_side") or "NEUTRAL")
+        if ds in ("HOME", "AWAY") and ar in ("HOME_WIN", "AWAY_WIN"):
+            direct_settled += 1
+            win_s = "HOME" if ar == "HOME_WIN" else "AWAY"
+            if ds == win_s:
+                direct_hits += 1
+                d_od = float(r["home_odds"]) if ds == "HOME" else float(r["away_odds"])
+                direct_pnl += d_od - 1.0
+            else:
+                direct_pnl -= 1.0
+
+    settled_picked = hits + misses
+    hit_rate = round(hits / settled_picked * 100.0, 1) if settled_picked > 0 else None
+    roi_pct = round(total_pnl / settled_picked * 100.0, 1) if settled_picked > 0 else None
+
+    daily_rows: List[Dict[str, Any]] = []
+    for md in sorted(by_day.keys(), reverse=True):
+        items = by_day[md]
+        d_sub = len(items)
+        d_pick = sum(1 for x in items if x.get("pred_side") in ("HOME", "AWAY"))
+        d_neu = d_sub - d_pick
+        d_pend = sum(1 for x in items if x.get("actual_result") == "PENDING")
+        d_hits = sum(1 for x in items if x.get("is_hit") == 1)
+        d_miss = sum(1 for x in items if x.get("is_hit") == 0)
+        d_dec = d_hits + d_miss
+        d_pnl = round(sum(float(x.get("pnl") or 0.0) for x in items if x.get("is_hit") in (0, 1)), 2)
+        daily_rows.append(
+            {
+                "date": md,
+                "submitted": d_sub,
+                "picked": d_pick,
+                "neutral": d_neu,
+                "pending": d_pend,
+                "hits": d_hits,
+                "misses": d_miss,
+                "settled_picked": d_dec,
+                "hit_rate_pct": round(d_hits / d_dec * 100.0, 1) if d_dec > 0 else None,
+                "pnl": d_pnl,
+                "roi_pct": round(d_pnl / d_dec * 100.0, 1) if d_dec > 0 else None,
+                "items": items,
+            }
+        )
+
+    by_source_out = []
+    for st in source_stats.values():
+        dec = st["settled"]
+        by_source_out.append(
+            {
+                "source": st["source"],
+                "label": st.get("label") or st["source"],
+                "picked": st["picked"],
+                "settled": dec,
+                "hits": st["hits"],
+                "misses": st["misses"],
+                "hit_rate_pct": round(st["hits"] / dec * 100.0, 1) if dec > 0 else None,
+                "pnl": round(st["pnl"], 2),
+                "roi_pct": round(st["pnl"] / dec * 100.0, 1) if dec > 0 else None,
+            }
+        )
+    by_source_out.sort(key=lambda x: (-x["settled"], -x["picked"]))
+
+    return {
+        "summary": {
+            "total_submitted": total_submitted,
+            "total_picked": total_picked,
+            "total_neutral": total_neutral,
+            "pending_count": pending_count,
+            "settled_picked": settled_picked,
+            "hits": hits,
+            "misses": misses,
+            "hit_rate_pct": hit_rate,
+            "total_pnl": round(total_pnl, 2),
+            "roi_pct": roi_pct,
+            "direct_settled": direct_settled,
+            "direct_hits": direct_hits,
+            "direct_hit_rate_pct": round(direct_hits / direct_settled * 100.0, 1) if direct_settled > 0 else None,
+            "direct_pnl": round(direct_pnl, 2),
+        },
+        "by_source": by_source_out,
+        "daily_rows": daily_rows,
+        "available_leagues": all_leagues,
+    }
+
+
+def delete_prediction_log(log_id: int) -> None:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM pattern_prediction_logs WHERE id = ?", (log_id,))
+        if cur.rowcount == 0:
+            raise ValueError("搵唔到呢筆戰績紀錄")
 
 
 def hkjc_line_to_float(line_str: str) -> Optional[float]:
@@ -1938,6 +2359,8 @@ def analyze_upcoming_fixtures(
                     )
                     pending_id = int(cur.lastrowid)
                     saved_pending += 1
+                # Freeze pre-match system prediction ONCE so post-match grading is 100% honest!
+                _record_frozen_prediction(conn, item, pending_id)
 
         item["record_id"] = pending_id
         analyzed.append(item)

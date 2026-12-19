@@ -665,6 +665,82 @@ export interface PatternRecordsListResponse {
   records: PatternRawRecord[];
 }
 
+export interface PredictionLogItem {
+  id: number;
+  created_at: string;
+  record_id: number | null;
+  match_date: string;
+  kickoff_time: string | null;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: number;
+  away_line: string;
+  away_odds: number;
+  pred_side: 'HOME' | 'AWAY' | 'NEUTRAL';
+  pred_team: string | null;
+  pred_source: string;
+  pred_label: string | null;
+  pred_win_prob: number;
+  cycle_code: 'A' | 'B' | null;
+  direct_side: 'HOME' | 'AWAY' | 'NEUTRAL';
+  direct_win_prob: number;
+  is_golden_pair: number;
+  actual_result: 'PENDING' | 'HOME_WIN' | 'AWAY_WIN';
+  actual_code: 'A' | 'B' | null;
+  is_hit: number | null;
+  pnl: number | null;
+  settled_at: string | null;
+}
+
+export interface PredictionDailyRow {
+  date: string;
+  submitted: number;
+  picked: number;
+  neutral: number;
+  pending: number;
+  hits: number;
+  misses: number;
+  settled_picked: number;
+  hit_rate_pct: number | null;
+  pnl: number;
+  roi_pct: number | null;
+  items: PredictionLogItem[];
+}
+
+export interface PredictionScoreboardResponse {
+  summary: {
+    total_submitted: number;
+    total_picked: number;
+    total_neutral: number;
+    pending_count: number;
+    settled_picked: number;
+    hits: number;
+    misses: number;
+    hit_rate_pct: number | null;
+    total_pnl: number;
+    roi_pct: number | null;
+    direct_settled: number;
+    direct_hits: number;
+    direct_hit_rate_pct: number | null;
+    direct_pnl: number;
+  };
+  by_source: {
+    source: string;
+    label: string;
+    picked: number;
+    settled: number;
+    hits: number;
+    misses: number;
+    hit_rate_pct: number | null;
+    pnl: number;
+    roi_pct: number | null;
+  }[];
+  daily_rows: PredictionDailyRow[];
+  available_leagues: string[];
+}
+
 export interface LeagueOddsEntry {
   odds: number;
   odds_str: string;

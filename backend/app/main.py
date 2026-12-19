@@ -40,9 +40,11 @@ from .pattern_matrix import (
     compute_pattern_matrix,
     create_pattern_record,
     delete_pattern_record,
+    delete_prediction_log,
     export_full_backup_json,
     export_pattern_matrix_csv,
     get_pattern_record_compare,
+    get_prediction_scoreboard,
     list_pattern_records,
     lookup_line_odds,
     parse_hkjc_screenshot_with_gemini,
@@ -1135,6 +1137,30 @@ def restore_full_backup(req: PatternRestoreBackupRequest) -> Dict[str, Any]:
         return restore_full_backup_json(req.backup, mode=req.mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/patterns/scoreboard")
+def get_patterns_scoreboard(
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    league: Optional[str] = None,
+    source: Optional[str] = None,
+) -> Dict[str, Any]:
+    return get_prediction_scoreboard(
+        date_from=date_from,
+        date_to=date_to,
+        league=league,
+        source=source,
+    )
+
+
+@app.delete("/api/patterns/scoreboard/{log_id}")
+def remove_pattern_scoreboard_item(log_id: int) -> Dict[str, int]:
+    try:
+        delete_prediction_log(log_id)
+        return {"deleted": log_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 # -------------------- Future-Day Odds Correlation Simulator --------------------

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  BarChart3,
   Camera,
   CheckCircle2,
   Clock,
@@ -28,6 +29,7 @@ import type {
 import { KpiCard } from './FormBadges';
 import { AbBreakdownPanel } from './AbBreakdownPanel';
 import { GoldenPairsView } from './GoldenPairsView';
+import { PredictionScoreboardView } from './PredictionScoreboardView';
 import { RawEvidenceDrawer } from './RawEvidenceDrawer';
 
 const ALL_LINES_OPTIONS = [
@@ -38,7 +40,7 @@ const ALL_LINES_OPTIONS = [
 
 const GEMINI_KEY_STORAGE = 'pq_gemini_api_key';
 
-type ModeTab = 'ask' | 'golden' | 'pending' | 'matrix' | 'upload';
+type ModeTab = 'ask' | 'golden' | 'pending' | 'scoreboard' | 'matrix' | 'upload';
 
 const AbCodeBadge: React.FC<{ code: string | null | undefined; size?: 'sm' | 'md' }> = ({
   code,
@@ -827,12 +829,13 @@ export const PatternMatrixView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* Top 5-Mode Switcher (AiScore Pill Nav — 1-Tap Golden Pairs!) */}
-      <div className="grid grid-cols-5 gap-1 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
+      {/* Top 6-Mode Switcher (3x2 clean grid on mobile, 6-col on desktop) */}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
         {[
           { id: 'ask', label: '問圖分析', icon: Camera },
           { id: 'golden', label: '黃金/密碼表', icon: Trophy },
           { id: 'pending', label: pendingCount > 0 ? `待補(${pendingCount})` : '待補錄', icon: Clock },
+          { id: 'scoreboard', label: '實戰戰績', icon: BarChart3 },
           { id: 'matrix', label: '盤路大表', icon: Grid3X3 },
           { id: 'upload', label: '上傳入庫', icon: ImagePlus },
         ].map((tab) => {
@@ -841,6 +844,8 @@ export const PatternMatrixView: React.FC = () => {
           const activeCls =
             tab.id === 'golden'
               ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+              : tab.id === 'scoreboard'
+              ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
               : 'bg-[#00d084]/20 text-emerald-300 border-emerald-500/50';
           return (
             <button
@@ -858,6 +863,15 @@ export const PatternMatrixView: React.FC = () => {
           );
         })}
       </div>
+
+      {/* ================= MODE: DAILY LIVE PREDICTION SCOREBOARD ================= */}
+      {mode === 'scoreboard' && (
+        <PredictionScoreboardView
+          refreshSignal={boardRefreshTick}
+          onGoToPending={() => setMode('pending')}
+          onGoToAsk={() => setMode('ask')}
+        />
+      )}
 
       {/* ================= MODE: LIVE 0.00 GOLDEN PAIRS & A/B PASSWORD DICTIONARY ================= */}
       {mode === 'golden' && (

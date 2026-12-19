@@ -13,6 +13,7 @@ import type {
   PatternRawRecord,
   PatternRecordCompareResponse,
   PatternRecordsListResponse,
+  PredictionScoreboardResponse,
   SavedBet,
   SimulatorOverviewResponse,
   TeamProfileResponse,
@@ -400,6 +401,24 @@ export const api = {
     }>('/patterns/restore', {
       method: 'POST',
       body: JSON.stringify({ backup, mode }),
+    }),
+  getPredictionScoreboard: (params?: {
+    date_from?: string;
+    date_to?: string;
+    league?: string;
+    source?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.date_from) qs.set('date_from', params.date_from);
+    if (params?.date_to) qs.set('date_to', params.date_to);
+    if (params?.league && params.league !== 'ALL') qs.set('league', params.league);
+    if (params?.source && params.source !== 'ALL') qs.set('source', params.source);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<PredictionScoreboardResponse>(`/patterns/scoreboard${suffix}`);
+  },
+  deletePredictionLog: (logId: number) =>
+    request<{ deleted: number }>(`/patterns/scoreboard/${logId}`, {
+      method: 'DELETE',
     }),
   settlePatternRecord: (recordId: number, result: string, zhengFan?: string | null) =>
     request<Record<string, unknown>>(`/patterns/records/${recordId}/settle`, {
