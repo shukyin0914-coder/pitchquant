@@ -625,7 +625,24 @@ export interface PatternRawRecord {
   away_odds: number;
   result: string;
   zheng_fan: string | null;
+  same_pair_count?: number;
   suggestion?: PendingRecordSuggestion | null;
+}
+
+export interface PatternRecordCompareResponse {
+  record: PatternRawRecord;
+  before_only: boolean;
+  compared_pool_size: number;
+  home_prob_pct: number;
+  away_prob_pct: number;
+  recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
+  rec_label: string;
+  pair_ab_nature?: 'UNIVERSAL' | 'FLIP' | 'ONE_SIDE' | 'NEUTRAL';
+  pair_ab_nature_label?: string | null;
+  ab_conditional?: Record<'A' | 'B', AbConditionalBranch>;
+  loop_tiers?: Record<'A' | 'B', LoopTierBranch>;
+  league_cycle_state?: LeagueCycleState | null;
+  raw_evidence?: RawEvidenceData | null;
 }
 
 export interface PatternRecordsListResponse {

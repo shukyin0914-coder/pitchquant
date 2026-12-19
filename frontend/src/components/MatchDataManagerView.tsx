@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   Filter,
+  GitCompareArrows,
   Pencil,
   Plus,
   RefreshCw,
@@ -16,7 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { PatternRawRecord, PatternRecordsListResponse } from '../types';
+import type {
+  PatternRawRecord,
+  PatternRecordCompareResponse,
+  PatternRecordsListResponse,
+} from '../types';
+import { RawEvidenceDrawer } from './RawEvidenceDrawer';
 
 const COMMON_LINES = [
   '0',
@@ -116,6 +124,42 @@ export const MatchDataManagerView: React.FC = () => {
   const [createDraft, setCreateDraft] = useState<EditDraft>(emptyDraft);
   const [creating, setCreating] = useState(false);
   const [cleaningZh, setCleaningZh] = useState(false);
+
+  // Same-odds historical comparison drawer state
+  const [compareId, setCompareId] = useState<number | null>(null);
+  const [compareBeforeOnly, setCompareBeforeOnly] = useState(false);
+  const [compareData, setCompareData] = useState<PatternRecordCompareResponse | null>(null);
+  const [compareLoading, setCompareLoading] = useState(false);
+
+  const fetchCompare = useCallback(async (id: number, beforeOnly: boolean) => {
+    setCompareLoading(true);
+    try {
+      const res = await api.comparePatternRecord(id, beforeOnly);
+      setCompareData(res);
+    } catch (err) {
+      showMsg('err', err instanceof Error ? err.message : '載入同盤對比失敗');
+    } finally {
+      setCompareLoading(false);
+    }
+  }, []);
+
+  const handleToggleCompare = (id: number) => {
+    if (compareId === id) {
+      setCompareId(null);
+      setCompareData(null);
+      return;
+    }
+    setCompareId(id);
+    setCompareData(null);
+    fetchCompare(id, compareBeforeOnly);
+  };
+
+  const handleSwitchCompareScope = (beforeOnly: boolean) => {
+    setCompareBeforeOnly(beforeOnly);
+    if (compareId !== null) {
+      fetchCompare(compareId, beforeOnly);
+    }
+  };
 
   // Debounce text inputs
   useEffect(() => {
@@ -1209,6 +1253,28 @@ export const MatchDataManagerView: React.FC = () => {
                           })}
                         </div>
 
+                        {/* Same-Odds Historical Compare Toggle */}
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCompare(r.id)}
+                          title="展開對比之前同樣讓球倍率嘅歷史球賽"
+                          className={`px-2 py-1.5 rounded-lg border text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation transition num ${
+                            compareId === r.id
+                              ? 'bg-sky-500/25 text-sky-200 border-sky-400/60'
+                              : (r.same_pair_count ?? 0) > 0
+                              ? 'bg-[#0a0e17] border-sky-500/35 text-sky-300 hover:bg-sky-500/15'
+                              : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          <GitCompareArrows className="w-3.5 h-3.5" />
+                          <span>同盤{(r.same_pair_count ?? 0) > 0 ? ` (${r.same_pair_count})` : ''}</span>
+                          {compareId === r.id ? (
+                            <ChevronUp className="w-3 h-3" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3" />
+                          )}
+                        </button>
+
                         {/* Edit & Delete */}
                         <button
                           type="button"
@@ -1232,6 +1298,136 @@ export const MatchDataManagerView: React.FC = () => {
                           {confirmDelId === r.id && <span>確認？</span>}
                         </button>
                       </div>
+                    </div>
+                  )}
+
+                  {/* Embedded Same-Odds Historical Comparison Panel (Identical to 問圖分析!) */}
+                  {!isEditing && compareId === r.id && (
+                    <div className="mt-3 pt-3 border-t border-slate-800/80 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-black text-sky-300 inline-flex items-center gap-1">
+                            <GitCompareArrows className="w-3.5 h-3.5" /> 同讓球倍率對比（已排除今場）
+                          </span>
+                          {compareData?.pair_ab_nature_label && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                                compareData.pair_ab_nature === 'UNIVERSAL'
+                                  ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40'
+                                  : compareData.pair_ab_nature === 'FLIP'
+                                  ? 'bg-amber-500/15 text-amber-200 border-amber-500/40'
+                                  : 'bg-slate-800 text-slate-300 border-slate-700'
+                              }`}
+                            >
+                              {compareData.pair_ab_nature_label}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Scope Switcher: All Other Matches vs Strictly Prior Only */}
+                        <div className="inline-flex items-center gap-0.5 bg-[#0a0e17] p-0.5 rounded-lg border border-slate-800 text-[10.5px] font-black">
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchCompareScope(false)}
+                            className={`px-2 py-1 rounded-md cursor-pointer touch-manipulation transition ${
+                              !compareBeforeOnly
+                                ? 'bg-sky-500/25 text-sky-200 border border-sky-400/50'
+                                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                            }`}
+                          >
+                            全部同盤
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchCompareScope(true)}
+                            className={`px-2 py-1 rounded-md cursor-pointer touch-manipulation transition ${
+                              compareBeforeOnly
+                                ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                            }`}
+                          >
+                            只睇此場之前
+                          </button>
+                        </div>
+                      </div>
+
+                      {compareLoading || !compareData ? (
+                        <div className="py-6 text-center text-xs text-slate-400 bg-[#0a0e17] rounded-xl border border-slate-800">
+                          載入同盤口歷史對比中...
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {/* Compact A vs B Summary Cards (with 4-col side proof!) */}
+                          {compareData.ab_conditional && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                              {(['A', 'B'] as const).map((cd) => {
+                                const br = compareData.ab_conditional![cd];
+                                const lt = compareData.loop_tiers?.[cd];
+                                const isA = cd === 'A';
+                                return (
+                                  <div
+                                    key={cd}
+                                    className={`p-2.5 rounded-xl border bg-[#0a0e17] space-y-1 ${
+                                      isA ? 'border-amber-500/35' : 'border-violet-500/35'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span
+                                        className={`font-black ${
+                                          isA ? 'text-amber-300' : 'text-violet-300'
+                                        }`}
+                                      >
+                                        {isA ? '🅰️ 若屬 A 盤' : '🅱️ 若屬 B 盤'}
+                                      </span>
+                                      <span className="num text-slate-200 font-black">
+                                        主 {br.home_prob_pct}% vs 客 {br.away_prob_pct}%
+                                      </span>
+                                    </div>
+                                    <div className="num text-[10.5px] text-slate-400 flex flex-wrap items-center justify-between gap-1">
+                                      <span>
+                                        0.00配對：主{br.exact_pair_home}勝 / 客{br.exact_pair_away}勝
+                                      </span>
+                                      {lt && lt.tier !== 'NONE' && (
+                                        <span className="text-emerald-300 font-bold">
+                                          {lt.tier_label} → {lt.side === 'HOME' ? '買主' : '買客'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {lt && (
+                                      <div className="num text-[10px] text-slate-500">
+                                        主[{r.home_line}]@{Number(r.home_odds).toFixed(2)}：
+                                        {isA
+                                          ? `${lt.home_4col.a_pass}過/${lt.home_4col.a_fail}唔過`
+                                          : `${lt.home_4col.b_pass}過/${lt.home_4col.b_fail}唔過`}
+                                        <span className="mx-1.5">·</span>
+                                        客[{r.away_line}]@{Number(r.away_odds).toFixed(2)}：
+                                        {isA
+                                          ? `${lt.away_4col.a_pass}過/${lt.away_4col.a_fail}唔過`
+                                          : `${lt.away_4col.b_pass}過/${lt.away_4col.b_fail}唔過`}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* Exact Same RawEvidenceDrawer Used in 問圖分析 (Default Open + 1-Tap A/B Edit!) */}
+                          <RawEvidenceDrawer
+                            key={`cmp_${r.id}_${compareBeforeOnly ? 'before' : 'all'}`}
+                            evidence={compareData.raw_evidence}
+                            homeLine={r.home_line}
+                            homeOdds={Number(r.home_odds)}
+                            awayLine={r.away_line}
+                            awayOdds={Number(r.away_odds)}
+                            defaultOpen={true}
+                            onCodeUpdated={() => {
+                              fetchCompare(r.id, compareBeforeOnly);
+                              loadRecords();
+                            }}
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

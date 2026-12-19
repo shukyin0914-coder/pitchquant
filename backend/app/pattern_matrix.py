@@ -1060,6 +1060,13 @@ def list_pattern_records(
 
     league_counts: Dict[str, int] = defaultdict(int)
     lines_set: set[str] = set()
+    decided_pair_counts: Dict[Tuple[Tuple[str, str], Tuple[str, str]], int] = defaultdict(int)
+
+    def _canon_pair_k(hl: str, ho: float, al: str, ao: float) -> Tuple[Tuple[str, str], Tuple[str, str]]:
+        s1 = (hl.strip(), f"{round(float(ho), 2):.2f}")
+        s2 = (al.strip(), f"{round(float(ao), 2):.2f}")
+        return (s1, s2) if s1 <= s2 else (s2, s1)
+
     for r in all_rows:
         r["zheng_fan"] = normalize_ab_code(r.get("zheng_fan"))
         lg_s = str(r.get("league") or "").strip()
@@ -1071,6 +1078,9 @@ def list_pattern_records(
             lines_set.add(hl_s)
         if al_s:
             lines_set.add(al_s)
+        if r.get("result") in ("HOME_WIN", "AWAY_WIN"):
+            pk = _canon_pair_k(hl_s, float(r.get("home_odds") or 0.0), al_s, float(r.get("away_odds") or 0.0))
+            decided_pair_counts[pk] += 1
 
     kw = (search or "").strip().lower()
     lg_flt = clean_hkjc_league(league) if (league and league != "ALL") else None
@@ -1157,7 +1167,17 @@ def list_pattern_records(
     total_pages = max(1, (filtered_total + p_size - 1) // p_size)
     cur_page = max(1, min(int(page or 1), total_pages))
     start = (cur_page - 1) * p_size
-    page_items = filtered[start : start + p_size]
+    page_items = []
+    for item in filtered[start : start + p_size]:
+        pk = _canon_pair_k(
+            str(item.get("home_line") or ""),
+            float(item.get("home_odds") or 0.0),
+            str(item.get("away_line") or ""),
+            float(item.get("away_odds") or 0.0),
+        )
+        tot_same = decided_pair_counts.get(pk, 0)
+        self_in = 1 if item.get("result") in ("HOME_WIN", "AWAY_WIN") else 0
+        page_items.append({**item, "same_pair_count": max(0, tot_same - self_in)})
 
     available_leagues = sorted(league_counts.keys(), key=lambda x: (-league_counts[x], x))
     available_lines = sorted(lines_set, key=lambda x: (LINE_RANK.get(x, 999), x))
@@ -1321,6 +1341,70 @@ def batch_update_pattern_records(ids: List[int], action: str) -> Dict[str, Any]:
             cur = conn.execute(f"DELETE FROM hkjc_pattern_records WHERE id IN ({placeholders})", clean_ids)
         affected = int(cur.rowcount or 0)
     return {"action": act, "affected": affected}
+
+
+def get_pattern_record_compare(
+    record_id: int,
+    before_only: bool = False,
+) -> Dict[str, Any]:
+    """
+    Compare a specific match record against all OTHER settled matches with the exact same
+    opening handicap line & odds (0.00 error, both mirrored double-sided pairs and single-side).
+    Strictly excludes `record_id` itself; optionally restricts to matches strictly prior in date.
+    """
+    with db_session() as conn:
+        target_row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
+        if not target_row:
+            raise ValueError("搵唔到呢筆賽事紀錄")
+        target = dict(target_row)
+        target["zheng_fan"] = normalize_ab_code(target.get("zheng_fan"))
+
+        other_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') AND id != ? ORDER BY match_date ASC, id ASC",
+                (record_id,),
+            ).fetchall()
+        ]
+
+    target_date = str(target.get("match_date") or "")
+    if before_only and target_date:
+        other_rows = [
+            r
+            for r in other_rows
+            if str(r.get("match_date") or "") < target_date
+            or (str(r.get("match_date") or "") == target_date and int(r.get("id") or 0) < int(record_id))
+        ]
+
+    ctx = fit_ab_intelligence_context(other_rows)
+    fx_norm = {
+        "match_date": target_date,
+        "kickoff_time": target.get("kickoff_time"),
+        "league": str(target.get("league") or ""),
+        "home_team": str(target.get("home_team") or ""),
+        "away_team": str(target.get("away_team") or ""),
+        "home_line": normalize_hkjc_line(str(target.get("home_line") or "")),
+        "away_line": normalize_hkjc_line(str(target.get("away_line") or "")),
+        "home_odds": float(target.get("home_odds") or 1.9),
+        "away_odds": float(target.get("away_odds") or 1.9),
+    }
+    pred = predict_fixture_with_ab_engine(fx_norm, ctx, include_league_model=False)
+
+    return {
+        "record": target,
+        "before_only": bool(before_only),
+        "compared_pool_size": len(other_rows),
+        "home_prob_pct": pred["home_prob_pct"],
+        "away_prob_pct": pred["away_prob_pct"],
+        "recommendation": pred["recommendation"],
+        "rec_label": pred["rec_label"],
+        "pair_ab_nature": pred.get("pair_ab_nature"),
+        "pair_ab_nature_label": pred.get("pair_ab_nature_label"),
+        "ab_conditional": pred.get("ab_conditional"),
+        "loop_tiers": pred.get("loop_tiers"),
+        "league_cycle_state": pred.get("league_cycle_state"),
+        "raw_evidence": pred.get("raw_evidence"),
+    }
 
 
 def hkjc_line_to_float(line_str: str) -> Optional[float]:

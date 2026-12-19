@@ -41,6 +41,7 @@ from .pattern_matrix import (
     create_pattern_record,
     delete_pattern_record,
     export_pattern_matrix_csv,
+    get_pattern_record_compare,
     list_pattern_records,
     lookup_line_odds,
     parse_hkjc_screenshot_with_gemini,
@@ -965,6 +966,14 @@ def add_pattern_record(req: PatternRecordCreateRequest) -> Dict[str, Any]:
         return create_pattern_record(req.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/patterns/records/{record_id}/compare")
+def compare_pattern_record(record_id: int, before_only: bool = False) -> Dict[str, Any]:
+    try:
+        return get_pattern_record_compare(record_id=record_id, before_only=before_only)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.put("/api/patterns/records/{record_id}")

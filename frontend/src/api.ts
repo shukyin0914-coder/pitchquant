@@ -11,6 +11,7 @@ import type {
   PatternLookupResponse,
   PatternMatrixResponse,
   PatternRawRecord,
+  PatternRecordCompareResponse,
   PatternRecordsListResponse,
   SavedBet,
   SimulatorOverviewResponse,
@@ -358,6 +359,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ids, action }),
     }),
+  comparePatternRecord: (recordId: number, beforeOnly = false) =>
+    request<PatternRecordCompareResponse>(
+      `/patterns/records/${recordId}/compare?before_only=${beforeOnly ? 'true' : 'false'}`
+    ),
   settlePatternRecord: (recordId: number, result: string, zhengFan?: string | null) =>
     request<Record<string, unknown>>(`/patterns/records/${recordId}/settle`, {
       method: 'PATCH',
