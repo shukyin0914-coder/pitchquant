@@ -40,12 +40,14 @@ from .pattern_matrix import (
     compute_pattern_matrix,
     create_pattern_record,
     delete_pattern_record,
+    export_full_backup_json,
     export_pattern_matrix_csv,
     get_pattern_record_compare,
     list_pattern_records,
     lookup_line_odds,
     parse_hkjc_screenshot_with_gemini,
     parse_upcoming_screenshot_with_gemini,
+    restore_full_backup_json,
     seed_initial_7_screenshots,
     settle_pattern_record,
     update_pattern_record,
@@ -291,6 +293,11 @@ class PatternRecordUpdateRequest(BaseModel):
 class PatternBatchActionRequest(BaseModel):
     ids: List[int]
     action: str  # SET_A | SET_B | CLEAR_CODE | DELETE
+
+
+class PatternRestoreBackupRequest(BaseModel):
+    backup: Dict[str, Any]
+    mode: str = "merge"  # merge | replace
 
 
 class UpcomingFixtureItem(BaseModel):
@@ -1105,6 +1112,29 @@ def export_patterns_csv() -> Response:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=pitchquant_pattern_matrix.csv"},
     )
+
+
+@app.get("/api/patterns/backup")
+def download_full_backup() -> Response:
+    import json as _json
+    from datetime import datetime
+
+    snap = export_full_backup_json()
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    content = _json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
+    return Response(
+        content=content,
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=pitchquant_backup_{ts}.json"},
+    )
+
+
+@app.post("/api/patterns/restore")
+def restore_full_backup(req: PatternRestoreBackupRequest) -> Dict[str, Any]:
+    try:
+        return restore_full_backup_json(req.backup, mode=req.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # -------------------- Future-Day Odds Correlation Simulator --------------------

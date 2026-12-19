@@ -363,6 +363,44 @@ export const api = {
     request<PatternRecordCompareResponse>(
       `/patterns/records/${recordId}/compare?before_only=${beforeOnly ? 'true' : 'false'}`
     ),
+  downloadFullBackup: async () => {
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/patterns/backup`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    const match = cd.match(/filename=([^;]+)/i);
+    const filename = match
+      ? match[1].replace(/["']/g, '').trim()
+      : `pitchquant_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { filename, sizeKb: Math.round(blob.size / 1024) };
+  },
+  restoreFullBackup: (backup: Record<string, unknown>, mode: 'merge' | 'replace' = 'merge') =>
+    request<{
+      mode: string;
+      total_in_backup: number;
+      inserted: number;
+      updated: number;
+      skipped: number;
+    }>('/patterns/restore', {
+      method: 'POST',
+      body: JSON.stringify({ backup, mode }),
+    }),
   settlePatternRecord: (recordId: number, result: string, zhengFan?: string | null) =>
     request<Record<string, unknown>>(`/patterns/records/${recordId}/settle`, {
       method: 'PATCH',

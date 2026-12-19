@@ -1407,6 +1407,157 @@ def get_pattern_record_compare(
     }
 
 
+def export_full_backup_json() -> Dict[str, Any]:
+    """
+    Non-blocking read-only snapshot of all user tables (PostgreSQL MVCC / SQLite WAL safe).
+    Never locks writers and never interferes with live editing or running predictions.
+    """
+    from datetime import datetime, timezone
+    from .database import is_postgres
+
+    user_tables = (
+        "hkjc_pattern_records",
+        "simulation_batches",
+        "simulation_picks",
+        "hkjc_fixtures",
+        "hkjc_snapshots",
+    )
+    tables_out: Dict[str, List[Dict[str, Any]]] = {}
+    counts: Dict[str, int] = {}
+
+    with db_session() as conn:
+        for tbl in user_tables:
+            try:
+                rows = [dict(r) for r in conn.execute(f"SELECT * FROM {tbl} ORDER BY id ASC").fetchall()]
+            except Exception:
+                rows = []
+            # Ensure JSON-safe serialization (timestamps / Decimals)
+            clean_rows: List[Dict[str, Any]] = []
+            for row in rows:
+                clean_rows.append(
+                    {
+                        k: (v if isinstance(v, (str, int, float, bool)) or v is None else str(v))
+                        for k, v in row.items()
+                    }
+                )
+            tables_out[tbl] = clean_rows
+            counts[tbl] = len(clean_rows)
+
+    return {
+        "version": "pitchquant_backup_v1",
+        "backed_up_at": datetime.now(timezone.utc).isoformat(),
+        "db_engine": "postgresql" if is_postgres() else "sqlite",
+        "counts": counts,
+        "tables": tables_out,
+    }
+
+
+def restore_full_backup_json(payload: Dict[str, Any], mode: str = "merge") -> Dict[str, Any]:
+    """
+    Safely restore `hkjc_pattern_records` from a PitchQuant backup JSON snapshot.
+    - mode='merge' (default): restores deleted records & updates matching records without deleting newer entries.
+    - mode='replace': atomically replaces `hkjc_pattern_records` with the exact backup snapshot.
+    """
+    tables = payload.get("tables") if isinstance(payload, dict) else None
+    if not isinstance(tables, dict) or not isinstance(tables.get("hkjc_pattern_records"), list):
+        raise ValueError("備份檔格式不正確（找不到 hkjc_pattern_records 資料表）")
+
+    raw_recs = tables["hkjc_pattern_records"]
+    if not raw_recs:
+        raise ValueError("備份檔內沒有賽事紀錄")
+
+    m = str(mode or "merge").strip().lower()
+    if m not in {"merge", "replace"}:
+        raise ValueError("還原模式只接受 merge 或 replace")
+
+    inserted = 0
+    updated = 0
+    skipped = 0
+
+    with db_session() as conn:
+        if m == "replace":
+            conn.execute("DELETE FROM hkjc_pattern_records")
+
+        for r in raw_recs:
+            try:
+                match_date = str(r.get("match_date") or "").strip()
+                league = str(r.get("league") or "").strip()
+                home_team = str(r.get("home_team") or "").strip()
+                away_team = str(r.get("away_team") or "").strip()
+                home_line = normalize_hkjc_line(str(r.get("home_line") or ""))
+                away_line = normalize_hkjc_line(str(r.get("away_line") or ""))
+                home_odds = round(float(r["home_odds"]), 2)
+                away_odds = round(float(r["away_odds"]), 2)
+                res = str(r.get("result") or "PENDING").strip().upper()
+                if res not in {"HOME_WIN", "AWAY_WIN", "PENDING", "PUSH"}:
+                    skipped += 1
+                    continue
+                zf = normalize_ab_code(r.get("zheng_fan"))
+                kickoff = str(r.get("kickoff_time") or "").strip() or None
+                src_img = str(r.get("source_image") or "").strip() or None
+                if not match_date or not league or not home_team or not away_team or not home_line or not away_line:
+                    skipped += 1
+                    continue
+
+                ex = None
+                if m == "merge":
+                    ex = conn.execute(
+                        """
+                        SELECT id FROM hkjc_pattern_records
+                        WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
+                        """,
+                        (match_date, home_team, away_team, home_line),
+                    ).fetchone()
+
+                if ex:
+                    conn.execute(
+                        """
+                        UPDATE hkjc_pattern_records
+                        SET league = ?, kickoff_time = ?, home_odds = ?,
+                            away_line = ?, away_odds = ?, result = ?,
+                            zheng_fan = ?, source_image = COALESCE(?, source_image)
+                        WHERE id = ?
+                        """,
+                        (league, kickoff, home_odds, away_line, away_odds, res, zf, src_img, ex["id"]),
+                    )
+                    updated += 1
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO hkjc_pattern_records (
+                            source_image, match_date, kickoff_time, league,
+                            home_team, away_team, home_line, home_odds,
+                            away_line, away_odds, result, zheng_fan
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            src_img,
+                            match_date,
+                            kickoff,
+                            league,
+                            home_team,
+                            away_team,
+                            home_line,
+                            home_odds,
+                            away_line,
+                            away_odds,
+                            res,
+                            zf,
+                        ),
+                    )
+                    inserted += 1
+            except Exception:
+                skipped += 1
+
+    return {
+        "mode": m,
+        "total_in_backup": len(raw_recs),
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+    }
+
+
 def hkjc_line_to_float(line_str: str) -> Optional[float]:
     s = normalize_hkjc_line(line_str)
     if not s:

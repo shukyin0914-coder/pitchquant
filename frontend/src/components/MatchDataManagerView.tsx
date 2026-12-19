@@ -8,6 +8,7 @@ import {
   Download,
   Filter,
   GitCompareArrows,
+  HardDriveDownload,
   Pencil,
   Plus,
   RefreshCw,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   Table2,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { api } from '../api';
@@ -124,6 +126,41 @@ export const MatchDataManagerView: React.FC = () => {
   const [createDraft, setCreateDraft] = useState<EditDraft>(emptyDraft);
   const [creating, setCreating] = useState(false);
   const [cleaningZh, setCleaningZh] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+
+  const handleDownloadBackup = async () => {
+    setBackingUp(true);
+    try {
+      const res = await api.downloadFullBackup();
+      showMsg('ok', `💾 雲端完整備份已下載：${res.filename} (${res.sizeKb} KB · 全程零鎖庫零影響)`);
+    } catch (err) {
+      showMsg('err', err instanceof Error ? err.message : '備份失敗');
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoring(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const res = await api.restoreFullBackup(parsed, 'merge');
+      showMsg(
+        'ok',
+        `♻️ 已安全合併還原備份（新增補回 ${res.inserted} 場 · 還原更新 ${res.updated} 場，不刪新資料）`
+      );
+      loadRecords();
+    } catch (err) {
+      showMsg('err', err instanceof Error ? err.message : '還原備份失敗，請確認揀咗 PitchQuant 備份 JSON 檔');
+    } finally {
+      setRestoring(false);
+    }
+  };
 
   // Same-odds historical comparison drawer state
   const [compareId, setCompareId] = useState<number | null>(null);
@@ -520,6 +557,28 @@ export const MatchDataManagerView: React.FC = () => {
             >
               <Sparkles className="w-3.5 h-3.5" /> {cleaningZh ? '校對中...' : '校對中文'}
             </button>
+            <button
+              type="button"
+              onClick={handleDownloadBackup}
+              disabled={backingUp}
+              title="唯讀即時快照下載雲端完整資料庫（唔影響你改資料同正常運行）"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-200 font-black text-xs cursor-pointer touch-manipulation transition"
+            >
+              <HardDriveDownload className="w-3.5 h-3.5" /> {backingUp ? '備份中...' : '備份資料庫'}
+            </button>
+            <label
+              title="揀返之前下載嘅 JSON 備份檔，安全合併補回資料"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs cursor-pointer touch-manipulation transition"
+            >
+              <Upload className="w-3.5 h-3.5" /> {restoring ? '還原中...' : '還原'}
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={handleRestoreFile}
+                disabled={restoring}
+                className="hidden"
+              />
+            </label>
             <a
               href="/api/patterns/export"
               download="pitchquant_pattern_matrix.csv"
