@@ -1596,12 +1596,7 @@ def _extract_primary_prediction(pred: Dict[str, Any]) -> Dict[str, Any]:
             pred_side = lt["side"]
             pred_source = f"CYCLE_{lt['tier']}"
             pred_label = f"🔄 循環 {cy} · {lt.get('tier_label', '')}"
-            eff_h_p = lt.get("effective_home_prob_pct")
-            eff_a_p = lt.get("effective_away_prob_pct")
-            if eff_h_p is not None and eff_a_p is not None:
-                pred_win_prob = float(eff_h_p if pred_side == "HOME" else eff_a_p)
-            else:
-                pred_win_prob = float(cond.get("home_prob_pct", 50.0) if pred_side == "HOME" else cond.get("away_prob_pct", 50.0))
+            pred_win_prob = float(cond.get("home_prob_pct", 50.0) if pred_side == "HOME" else cond.get("away_prob_pct", 50.0))
         elif cond.get("recommendation") in ("HOME", "AWAY"):
             pred_side = cond["recommendation"]
             pred_source = "CYCLE_COND"

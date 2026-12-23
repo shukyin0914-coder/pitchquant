@@ -1710,8 +1710,6 @@ def predict_fixture_with_ab_engine(
         tier_label = "觀望（暫無明確盤口屬性）"
         tier_reason: Optional[str] = None
         target_odds_tag: Optional[str] = None
-        tier_hits = 0
-        tier_total = 0
 
         if pair_ab_nature == "UNIVERSAL":
             u_side = "HOME" if pair_h_wins >= pair_a_wins else "AWAY"
@@ -1719,9 +1717,7 @@ def predict_fixture_with_ab_engine(
             tier_side = u_side
             tier_label = "★ 通殺倍率（A/B皆過 · 正買勿反）"
             target_odds_tag = f"[{home_line}]@{ho_s}" if u_side == "HOME" else f"[{away_line}]@{ao_s}"
-            tier_hits = max(pair_h_wins, pair_a_wins)
-            tier_total = tot_pair_all
-            tier_reason = f"0.00 雙邊配對 A/B 兩盤皆過 {target_odds_tag}（總計 {tier_hits}/{tier_total}）"
+            tier_reason = f"0.00 雙邊配對 A/B 兩盤皆過 {target_odds_tag}（總計 {max(pair_h_wins, pair_a_wins)}/{tot_pair_all}）"
         else:
             # ① Priority 1: Target code PASSES (exact 0.00 pair first, then clean 4-column single-side!)
             p1_pair_side: Optional[str] = None
@@ -1737,8 +1733,6 @@ def predict_fixture_with_ab_engine(
                 tier_label = f"① 優先：{code_tag}盤過關配對"
                 target_odds_tag = f"[{home_line}]@{ho_s}" if p1_pair_side == "HOME" else f"[{away_line}]@{ao_s}"
                 pw = cur_p["p_hw"] if p1_pair_side == "HOME" else cur_p["p_aw"]
-                tier_hits = pw
-                tier_total = c_p_tot
                 tier_reason = f"{code_tag} 盤 0.00 雙邊配對過 {target_odds_tag} {pw}/{c_p_tot} ({round(pw/c_p_tot*100)}%)"
             else:
                 h_p1_ok = bool(h_ct >= 3 and h_c_rate is not None and h_c_rate >= 0.70 and not (c_p_tot >= 2 and cur_p["p_aw"] > cur_p["p_hw"]))
@@ -1748,16 +1742,12 @@ def predict_fixture_with_ab_engine(
                     tier_side = "HOME"
                     tier_label = f"① 優先：{code_tag}盤成功倍率"
                     target_odds_tag = f"[{home_line}]@{ho_s}"
-                    tier_hits = h_cp
-                    tier_total = h_ct
                     tier_reason = f"主 {target_odds_tag} 在 {code_tag} 盤 {h_cp}過/{h_cf}唔過 ({round(h_c_rate*100)}%) · {opp_tag} 盤 {h_op}過/{h_of}唔過"
                 elif a_p1_ok and not h_p1_ok:
                     tier = "P1"
                     tier_side = "AWAY"
                     tier_label = f"① 優先：{code_tag}盤成功倍率"
                     target_odds_tag = f"[{away_line}]@{ao_s}"
-                    tier_hits = a_cp
-                    tier_total = a_ct
                     tier_reason = f"客 {target_odds_tag} 在 {code_tag} 盤 {a_cp}過/{a_cf}唔過 ({round(a_c_rate*100)}%) · {opp_tag} 盤 {a_op}過/{a_of}唔過"
 
             # ② Priority 2: Opposite code FAILS (only when P1 didn't fire, strictly excluding UNIVERSAL & COLD!)
@@ -1783,16 +1773,12 @@ def predict_fixture_with_ab_engine(
                     tier_side = "HOME"
                     tier_label = f"② 次選：{opp_tag}盤常唔過反推"
                     target_odds_tag = f"[{home_line}]@{ho_s}"
-                    tier_hits = h_of
-                    tier_total = h_ot
                     tier_reason = f"主 {target_odds_tag} 在 {opp_tag} 盤常唔過（{h_op}過/{h_of}唔過 · 唔過率 {round(h_o_fail_rate*100)}%）→ {code_tag} 盤高機率過關"
                 elif a_p2_ok and not h_p2_ok:
                     tier = "P2"
                     tier_side = "AWAY"
                     tier_label = f"② 次選：{opp_tag}盤常唔過反推"
                     target_odds_tag = f"[{away_line}]@{ao_s}"
-                    tier_hits = a_of
-                    tier_total = a_ot
                     tier_reason = f"客 {target_odds_tag} 在 {opp_tag} 盤常唔過（{a_op}過/{a_of}唔過 · 唔過率 {round(a_o_fail_rate*100)}%）→ {code_tag} 盤高機率過關"
                 elif pair_ab_nature in ("FLIP", "ONE_SIDE") and c_p_tot < 2 and o_p_tot >= 3:
                     opp_dom = max(opp_p["p_hw"], opp_p["p_aw"]) / o_p_tot
@@ -1807,8 +1793,6 @@ def predict_fixture_with_ab_engine(
                             tier_label = f"② 次選：{opp_tag}盤配對唔過反推"
                             target_odds_tag = f"[{home_line}]@{ho_s}" if cand_side == "HOME" else f"[{away_line}]@{ao_s}"
                             opp_fail_w = opp_p["p_aw"] if cand_side == "HOME" else opp_p["p_hw"]
-                            tier_hits = opp_fail_w
-                            tier_total = o_p_tot
                             tier_reason = f"{opp_tag} 盤 0.00 配對此邊唔過 {opp_fail_w}/{o_p_tot} → {code_tag} 盤傾向過 {target_odds_tag}"
 
         side_lbl = None
@@ -1816,29 +1800,6 @@ def predict_fixture_with_ab_engine(
             side_lbl = f"買主：{home_team} [{home_line}]"
         elif tier_side == "AWAY":
             side_lbl = f"買客：{away_team} [{away_line}]"
-
-        # Side-invariant Bayesian-smoothed tier win probability so displayed % ALWAYS matches recommended side!
-        tier_win_prob_pct: Optional[float] = None
-        if tier in ("P1", "P2", "UNIVERSAL") and tier_side in ("HOME", "AWAY") and tier_total > 0:
-            smoothed_pct = ((tier_hits + 1.5) / (tier_total + 3.0)) * 100.0
-            tier_win_prob_pct = round(min(90.0, max(55.0, smoothed_pct)), 1)
-
-        cond_branch = ab_conditional[code_tag]
-        cond_h = float(cond_branch["home_prob_pct"])
-        cond_a = float(cond_branch["away_prob_pct"])
-        eff_h_tier = cond_h
-        eff_a_tier = cond_a
-        prob_override_note: Optional[str] = None
-        if tier in ("P1", "P2", "UNIVERSAL") and tier_side in ("HOME", "AWAY") and tier_win_prob_pct is not None:
-            cond_side_prob = cond_h if tier_side == "HOME" else cond_a
-            if cond_side_prob < 55.0:
-                eff_h_tier = tier_win_prob_pct if tier_side == "HOME" else round(100.0 - tier_win_prob_pct, 1)
-                eff_a_tier = round(100.0 - eff_h_tier, 1)
-                side_name_zh = home_team if tier_side == "HOME" else away_team
-                prob_override_note = (
-                    f"已按「{tier_label}」重算 {side_name_zh} 勝率為 {tier_win_prob_pct:.1f}%"
-                    f"（原 {code_tag} 盤同盤直算僅 {cond_side_prob:.1f}%，因未計入異盤反推／單邊密碼）"
-                )
 
         loop_tiers[code_tag] = {
             "code": code_tag,
@@ -1848,10 +1809,6 @@ def predict_fixture_with_ab_engine(
             "side_label": side_lbl,
             "target_odds_tag": target_odds_tag,
             "reason": tier_reason,
-            "tier_win_prob_pct": tier_win_prob_pct,
-            "effective_home_prob_pct": eff_h_tier,
-            "effective_away_prob_pct": eff_a_tier,
-            "prob_override_note": prob_override_note,
             "home_4col": h_4c,
             "away_4col": a_4c,
         }
