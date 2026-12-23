@@ -17,8 +17,11 @@ import {
 import { api } from '../api';
 import { extractOcrAndColorGridInBrowser } from '../browserOcr';
 import type {
+  AbConditionalBranch,
   LeagueOddsEntry,
+  LeaguePolaritySignal,
   LeagueSideLineGroup,
+  LoopTierBranch,
   CycleFeedback,
   PatternLookupResponse,
   PatternMatchRef,
@@ -54,6 +57,161 @@ const AbCodeBadge: React.FC<{ code: string | null | undefined; size?: 'sm' | 'md
   const sz = size === 'md' ? 'px-2 py-0.5 text-xs' : 'px-1.5 py-0.5 text-[10px]';
   return <span className={`inline-flex items-center rounded-md border font-black num ${cls} ${sz}`}>{code}</span>;
 };
+
+/**
+ * Unifies displayed Home/Away % and final recommendation side so the card NEVER shows
+ * a contradictory "70% Team 1 / 30% Team 2 -> Buy Team 2" state.
+ * Preserves all P1 / P2 / League×Polarity picks while surfacing a transparent explanation note
+ * whenever the rule-based probability supersedes the raw unadjusted % bar.
+ */
+function resolveFixtureDisplay(params: {
+  lockMode: 'AUTO' | 'A' | 'B';
+  homeTeam: string;
+  awayTeam: string;
+  homeLine: string;
+  awayLine: string;
+  directHomeProb: number;
+  directAwayProb: number;
+  directRec: 'HOME' | 'AWAY' | 'NEUTRAL';
+  directRecLabel: string;
+  isGoldenPair?: boolean;
+  lockedCond?: AbConditionalBranch | null;
+  activeTier?: LoopTierBranch | null;
+  lps?: LeaguePolaritySignal | null;
+}) {
+  const {
+    lockMode,
+    homeTeam,
+    awayTeam,
+    homeLine,
+    awayLine,
+    directHomeProb,
+    directAwayProb,
+    directRec,
+    directRecLabel,
+    isGoldenPair,
+    lockedCond,
+    activeTier,
+    lps,
+  } = params;
+
+  const hasTierPick = !!(
+    lockMode !== 'AUTO' &&
+    activeTier &&
+    activeTier.tier !== 'NONE' &&
+    (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
+  );
+
+  if (lockMode !== 'AUTO') {
+    if (hasTierPick && activeTier) {
+      const effRec: 'HOME' | 'AWAY' = activeTier.side as 'HOME' | 'AWAY';
+      const effHome =
+        activeTier.effective_home_prob_pct ??
+        lockedCond?.home_prob_pct ??
+        directHomeProb;
+      const effAway =
+        activeTier.effective_away_prob_pct ??
+        lockedCond?.away_prob_pct ??
+        directAwayProb;
+      const effWin = effRec === 'HOME' ? effHome : effAway;
+      const probOverrideNote = activeTier.prob_override_note || null;
+      const probLabel = probOverrideNote
+        ? activeTier.tier === 'P2'
+          ? '異盤反推勝率 '
+          : `${lockMode}盤密碼勝率 `
+        : `${lockMode}盤試算 `;
+      const effRecLabel =
+        activeTier.side_label ||
+        (effRec === 'HOME'
+          ? `買主：${homeTeam} [${homeLine}]`
+          : `買客：${awayTeam} [${awayLine}]`);
+      return {
+        effHome,
+        effAway,
+        effWin,
+        effRec,
+        effRecLabel,
+        probLabel,
+        probOverrideNote,
+        hasTierPick: true,
+        usedLpsOverride: false,
+      };
+    }
+
+    const effHome = lockedCond ? lockedCond.home_prob_pct : directHomeProb;
+    const effAway = lockedCond ? lockedCond.away_prob_pct : directAwayProb;
+    const effWin = Math.max(effHome, effAway);
+    const effRec: 'HOME' | 'AWAY' | 'NEUTRAL' = lockedCond
+      ? lockedCond.recommendation
+      : directRec;
+    const effRecLabel = lockedCond
+      ? effRec === 'HOME'
+        ? `買主：${homeTeam} [${homeLine}]`
+        : effRec === 'AWAY'
+        ? `買客：${awayTeam} [${awayLine}]`
+        : lockedCond.rec_label
+      : directRecLabel;
+    return {
+      effHome,
+      effAway,
+      effWin,
+      effRec,
+      effRecLabel,
+      probLabel: `${lockMode}盤試算 `,
+      probOverrideNote: null,
+      hasTierPick: false,
+      usedLpsOverride: false,
+    };
+  }
+
+  // AUTO (Pure Direct) mode: align displayed % with ⚡ League×Polarity resonance when it fires (except Golden Pair)
+  if (
+    !isGoldenPair &&
+    lps?.triggered &&
+    (lps.side === 'HOME' || lps.side === 'AWAY') &&
+    typeof lps.cond_win_prob_pct === 'number'
+  ) {
+    const effRec: 'HOME' | 'AWAY' = lps.side;
+    const lpsWin = Math.round(Number(lps.cond_win_prob_pct) * 10) / 10;
+    const effHome = effRec === 'HOME' ? lpsWin : Math.round((100 - lpsWin) * 10) / 10;
+    const effAway = Math.round((100 - effHome) * 10) / 10;
+    const rawSideProb = effRec === 'HOME' ? directHomeProb : directAwayProb;
+    const sideName = effRec === 'HOME' ? homeTeam : awayTeam;
+    const probOverrideNote =
+      rawSideProb < 55
+        ? `已按「⚡ 聯賽×極性（偏 ${lps.league_code} 盤）」重算 ${sideName} 勝率為 ${lpsWin.toFixed(1)}%（未分 A/B 純直球為 ${rawSideProb.toFixed(1)}%）`
+        : null;
+    return {
+      effHome,
+      effAway,
+      effWin: lpsWin,
+      effRec,
+      effRecLabel:
+        lps.side_label ||
+        (effRec === 'HOME'
+          ? `買主：${homeTeam} [${homeLine}]`
+          : `買客：${awayTeam} [${awayLine}]`),
+      probLabel: `⚡${lps.league_code}盤極性勝率 `,
+      probOverrideNote,
+      hasTierPick: false,
+      usedLpsOverride: true,
+    };
+  }
+
+  const effHome = directHomeProb;
+  const effAway = directAwayProb;
+  return {
+    effHome,
+    effAway,
+    effWin: Math.max(effHome, effAway),
+    effRec: directRec,
+    effRecLabel: directRecLabel,
+    probLabel: '盤口勝率 ',
+    probOverrideNote: null,
+    hasTierPick: false,
+    usedLpsOverride: false,
+  };
+}
 
 export const PatternMatrixView: React.FC = () => {
   const [mode, setMode] = useState<ModeTab>('ask');
@@ -1088,20 +1246,28 @@ export const PatternMatrixView: React.FC = () => {
                         : 'NONE';
                     const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
                     const activeTier = lockMode !== 'AUTO' ? m.loop_tiers?.[lockMode] : null;
-                    const hasTierPick = !!(
-                      activeTier &&
-                      activeTier.tier !== 'NONE' &&
-                      (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
-                    );
-                    const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
-                    const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
-                    const effWin = Math.max(effHome, effAway);
-                    const effRec = hasTierPick
-                      ? activeTier!.side!
-                      : lockedCond
-                      ? lockedCond.recommendation
-                      : m.recommendation;
                     const dos = m.direct_odds_summary;
+                    const {
+                      effHome,
+                      effAway,
+                      effWin,
+                      effRec,
+                      hasTierPick,
+                    } = resolveFixtureDisplay({
+                      lockMode,
+                      homeTeam: m.home_team,
+                      awayTeam: m.away_team,
+                      homeLine: m.home_line,
+                      awayLine: m.away_line,
+                      directHomeProb: m.home_prob_pct,
+                      directAwayProb: m.away_prob_pct,
+                      directRec: m.recommendation,
+                      directRecLabel: m.rec_label,
+                      isGoldenPair: dos?.is_golden_pair,
+                      lockedCond,
+                      activeTier,
+                      lps: m.league_polarity_signal,
+                    });
                     return (
                       <div
                         key={`rank_${idx}`}
@@ -1221,29 +1387,30 @@ export const PatternMatrixView: React.FC = () => {
                     : 'NONE';
                 const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
                 const activeTier = lockMode !== 'AUTO' ? m.loop_tiers?.[lockMode] : null;
-                const hasTierPick = !!(
-                  activeTier &&
-                  activeTier.tier !== 'NONE' &&
-                  (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
-                );
-                const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
-                const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
-                const effWin = Math.max(effHome, effAway);
-                const effRec = hasTierPick
-                  ? activeTier!.side!
-                  : lockedCond
-                  ? lockedCond.recommendation
-                  : m.recommendation;
-                const effRecLabel = hasTierPick
-                  ? activeTier!.side_label || (effRec === 'HOME' ? `買主：${m.home_team}` : `買客：${m.away_team}`)
-                  : lockedCond
-                  ? effRec === 'HOME'
-                    ? `買主：${m.home_team} [${m.home_line}]`
-                    : effRec === 'AWAY'
-                    ? `買客：${m.away_team} [${m.away_line}]`
-                    : lockedCond.rec_label
-                  : m.rec_label;
                 const dos = m.direct_odds_summary;
+                const {
+                  effHome,
+                  effAway,
+                  effWin,
+                  effRec,
+                  effRecLabel,
+                  probLabel,
+                  probOverrideNote,
+                } = resolveFixtureDisplay({
+                  lockMode,
+                  homeTeam: m.home_team,
+                  awayTeam: m.away_team,
+                  homeLine: m.home_line,
+                  awayLine: m.away_line,
+                  directHomeProb: m.home_prob_pct,
+                  directAwayProb: m.away_prob_pct,
+                  directRec: m.recommendation,
+                  directRecLabel: m.rec_label,
+                  isGoldenPair: dos?.is_golden_pair,
+                  lockedCond,
+                  activeTier,
+                  lps: m.league_polarity_signal,
+                });
                 const abOpen = !!openAbDrawer[idx];
                 const cs = m.league_cycle_state;
 
@@ -1334,7 +1501,7 @@ export const PatternMatrixView: React.FC = () => {
                             : 'bg-slate-800 text-slate-300 border-slate-700'
                         }`}
                       >
-                        {effRecLabel} {hasTierPick ? '' : `(${effWin}%)`}
+                        {effRecLabel} ({effWin}%)
                       </span>
                     </div>
                   </div>
@@ -1374,7 +1541,7 @@ export const PatternMatrixView: React.FC = () => {
                         [{m.home_line}] @{m.home_odds.toFixed(2)}
                       </div>
                       <div className="num text-sm font-black text-emerald-400 mt-1">
-                        {lockMode !== 'AUTO' ? `${lockMode}盤試算 ` : '盤口勝率 '}
+                        {probLabel}
                         {effHome}%
                       </div>
                     </div>
@@ -1390,7 +1557,7 @@ export const PatternMatrixView: React.FC = () => {
                         [{m.away_line}] @{m.away_odds.toFixed(2)}
                       </div>
                       <div className="num text-sm font-black text-sky-400 mt-1">
-                        {lockMode !== 'AUTO' ? `${lockMode}盤試算 ` : '盤口勝率 '}
+                        {probLabel}
                         {effAway}%
                       </div>
                     </div>
@@ -1407,6 +1574,12 @@ export const PatternMatrixView: React.FC = () => {
                       style={{ width: `${effAway}%` }}
                     />
                   </div>
+
+                  {probOverrideNote && (
+                    <div className="px-3 py-1.5 rounded-xl bg-indigo-500/10 border border-indigo-400/35 text-[11px] text-indigo-200 font-semibold leading-relaxed">
+                      ℹ️ {probOverrideNote}
+                    </div>
+                  )}
 
                   {/* Step 2 Two-Tier Priority Banner (① 優先同盤成功 → ② 次選異盤唔過) when locked to A/B */}
                   {lockMode !== 'AUTO' && m.loop_tiers?.[lockMode] && m.loop_tiers[lockMode].tier !== 'NONE' && (
@@ -1773,19 +1946,28 @@ export const PatternMatrixView: React.FC = () => {
                 const effCode = lgLk || (autoCycleMode ? cs?.current_code : undefined);
                 const cond = effCode && sug?.ab_conditional ? sug.ab_conditional[effCode] : null;
                 const activeTier = effCode ? sug?.loop_tiers?.[effCode] : null;
-                const hasTierPick = !!(
-                  activeTier &&
-                  activeTier.tier !== 'NONE' &&
-                  (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
-                );
-                const effHome = cond ? cond.home_prob_pct : sug?.home_prob_pct;
-                const effAway = cond ? cond.away_prob_pct : sug?.away_prob_pct;
-                const effWin = cond ? Math.max(cond.home_prob_pct, cond.away_prob_pct) : sug?.win_prob_pct;
-                const effRec = hasTierPick
-                  ? activeTier!.side!
-                  : cond
-                  ? cond.recommendation
-                  : sug?.recommendation;
+                const pendingDisp = sug
+                  ? resolveFixtureDisplay({
+                      lockMode: effCode || 'AUTO',
+                      homeTeam: r.home_team,
+                      awayTeam: r.away_team,
+                      homeLine: r.home_line,
+                      awayLine: r.away_line,
+                      directHomeProb: sug.home_prob_pct,
+                      directAwayProb: sug.away_prob_pct,
+                      directRec: sug.recommendation,
+                      directRecLabel: sug.rec_label,
+                      isGoldenPair: sug.is_golden_pair,
+                      lockedCond: cond,
+                      activeTier,
+                      lps: sug.league_polarity_signal,
+                    })
+                  : null;
+                const effHome = pendingDisp?.effHome;
+                const effAway = pendingDisp?.effAway;
+                const effWin = pendingDisp?.effWin;
+                const effRec = pendingDisp?.effRec;
+                const pendingProbNote = pendingDisp?.probOverrideNote || null;
                 const isHomeRec = effRec === 'HOME';
                 const isAwayRec = effRec === 'AWAY';
 
@@ -2009,6 +2191,12 @@ export const PatternMatrixView: React.FC = () => {
                         </div>
                       </div>
                     </div>
+
+                    {pendingProbNote && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-indigo-500/10 border border-indigo-400/35 text-[11px] text-indigo-200 font-semibold">
+                        ℹ️ {pendingProbNote}
+                      </div>
+                    )}
 
                     {/* Expandable Raw Data Supporting This Suggestion */}
                     {sug?.raw_evidence && (

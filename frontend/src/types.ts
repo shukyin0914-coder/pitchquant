@@ -545,6 +545,10 @@ export interface LoopTierBranch {
   side_label: string | null;
   target_odds_tag: string | null;
   reason: string | null;
+  tier_win_prob_pct?: number | null;
+  effective_home_prob_pct?: number | null;
+  effective_away_prob_pct?: number | null;
+  prob_override_note?: string | null;
   home_4col: Side4ColStats;
   away_4col: Side4ColStats;
 }
