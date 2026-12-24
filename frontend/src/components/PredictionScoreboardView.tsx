@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   CalendarDays,
@@ -9,10 +9,13 @@ import {
   RefreshCw,
   RotateCcw,
   Trash2,
+  Trophy,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
-import type { PredictionScoreboardResponse } from '../types';
+import type { PredictionLeagueRow, PredictionScoreboardResponse } from '../types';
+
+type LeagueMetricTab = 'hits' | 'misses' | 'win_rate' | 'pnl';
 
 interface Props {
   refreshSignal?: number;
@@ -32,6 +35,9 @@ export const PredictionScoreboardView: React.FC<Props> = ({
   const [league, setLeague] = useState('ALL');
   const [source, setSource] = useState('ALL');
   const [expandedDates, setExpandedDates] = useState<Record<string, boolean>>({});
+  const [activeLeagueMetric, setActiveLeagueMetric] = useState<LeagueMetricTab | null>(null);
+  const [minTwoSettled, setMinTwoSettled] = useState(false);
+  const [pnlSortAsc, setPnlSortAsc] = useState(false);
 
   const loadScoreboard = useCallback(() => {
     setLoading(true);
@@ -69,6 +75,56 @@ export const PredictionScoreboardView: React.FC<Props> = ({
 
   const hasFilter = Boolean(dateFrom || dateTo || league !== 'ALL' || source !== 'ALL');
   const s = data?.summary;
+  const byLeague = data?.by_league || [];
+
+  const toggleLeagueMetric = (metric: LeagueMetricTab) => {
+    if (activeLeagueMetric === metric) {
+      setActiveLeagueMetric(null);
+    } else {
+      setActiveLeagueMetric(metric);
+      if (metric === 'pnl') setPnlSortAsc(false);
+    }
+  };
+
+  // Top preview items for the 4 KPI cards
+  const leaguePreviews = useMemo(() => {
+    const settled = byLeague.filter((x) => x.settled > 0);
+    const topHits = [...settled].filter((x) => x.hits > 0).sort((a, b) => b.hits - a.hits || b.pnl - a.pnl)[0] || null;
+    const topMisses = [...settled].filter((x) => x.misses > 0).sort((a, b) => b.misses - a.misses || a.pnl - b.pnl)[0] || null;
+    const ratePool = settled.filter((x) => x.settled >= 2).length > 0 ? settled.filter((x) => x.settled >= 2) : settled;
+    const topWinRate =
+      [...ratePool].sort(
+        (a, b) => (b.hit_rate_pct ?? -1) - (a.hit_rate_pct ?? -1) || b.settled - a.settled || b.pnl - a.pnl
+      )[0] || null;
+    const topPnl = [...settled].sort((a, b) => b.pnl - a.pnl || b.hits - a.hits)[0] || null;
+    const worstPnl = [...settled].sort((a, b) => a.pnl - b.pnl || b.misses - a.misses)[0] || null;
+    const profitCount = settled.filter((x) => x.pnl > 0).length;
+    const lossCount = settled.filter((x) => x.pnl < 0).length;
+    return { settledCount: settled.length, topHits, topMisses, topWinRate, topPnl, worstPnl, profitCount, lossCount };
+  }, [byLeague]);
+
+  const rankedLeagues: PredictionLeagueRow[] = useMemo(() => {
+    if (!activeLeagueMetric) return [];
+    let list = byLeague.filter((x) => x.settled > 0);
+    if (activeLeagueMetric === 'hits') {
+      list = list.filter((x) => x.hits > 0).sort((a, b) => b.hits - a.hits || b.pnl - a.pnl || b.settled - a.settled);
+    } else if (activeLeagueMetric === 'misses') {
+      list = list.filter((x) => x.misses > 0).sort((a, b) => b.misses - a.misses || a.pnl - b.pnl || b.settled - a.settled);
+    } else if (activeLeagueMetric === 'win_rate') {
+      if (minTwoSettled) list = list.filter((x) => x.settled >= 2);
+      list = [...list].sort(
+        (a, b) => (b.hit_rate_pct ?? -1) - (a.hit_rate_pct ?? -1) || b.settled - a.settled || b.pnl - a.pnl
+      );
+    } else if (activeLeagueMetric === 'pnl') {
+      if (minTwoSettled) list = list.filter((x) => x.settled >= 2);
+      list = [...list].sort((a, b) =>
+        pnlSortAsc
+          ? a.pnl - b.pnl || (a.roi_pct ?? 0) - (b.roi_pct ?? 0)
+          : b.pnl - a.pnl || (b.roi_pct ?? 0) - (a.roi_pct ?? 0)
+      );
+    }
+    return list;
+  }, [activeLeagueMetric, byLeague, minTwoSettled, pnlSortAsc]);
 
   return (
     <div className="space-y-4">
@@ -117,22 +173,68 @@ export const PredictionScoreboardView: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="bg-[#0a0e17] border border-emerald-500/30 rounded-xl p-2.5">
-              <div className="text-[10px] text-emerald-400">✅ 過關場數</div>
+            <button
+              type="button"
+              onClick={() => toggleLeagueMetric('hits')}
+              title="點擊睇邊啲聯賽過關最多"
+              className={`bg-[#0a0e17] rounded-xl p-2.5 text-center cursor-pointer touch-manipulation transition border ${
+                activeLeagueMetric === 'hits'
+                  ? 'border-emerald-400 ring-1 ring-emerald-400/50 bg-emerald-500/10'
+                  : 'border-emerald-500/30 hover:border-emerald-400/65 hover:bg-emerald-500/5'
+              }`}
+            >
+              <div className="text-[10px] text-emerald-400 flex items-center justify-center gap-1">
+                <span>✅ 過關場數</span>
+                {activeLeagueMetric === 'hits' ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3 opacity-70" />}
+              </div>
               <div className="text-lg font-black text-emerald-300 mt-0.5">{s.hits}</div>
               <div className="text-[10px] text-slate-500">已結算 {s.settled_picked} 場</div>
-            </div>
+              {leaguePreviews.topHits && (
+                <div className="text-[10px] text-emerald-300/85 truncate mt-1 pt-1 border-t border-slate-800/80">
+                  最多：{leaguePreviews.topHits.league} {leaguePreviews.topHits.hits}場
+                </div>
+              )}
+            </button>
 
-            <div className="bg-[#0a0e17] border border-rose-500/30 rounded-xl p-2.5">
-              <div className="text-[10px] text-rose-400">❌ 輸咗場數</div>
+            <button
+              type="button"
+              onClick={() => toggleLeagueMetric('misses')}
+              title="點擊睇邊啲聯賽輸咗最多"
+              className={`bg-[#0a0e17] rounded-xl p-2.5 text-center cursor-pointer touch-manipulation transition border ${
+                activeLeagueMetric === 'misses'
+                  ? 'border-rose-400 ring-1 ring-rose-400/50 bg-rose-500/10'
+                  : 'border-rose-500/30 hover:border-rose-400/65 hover:bg-rose-500/5'
+              }`}
+            >
+              <div className="text-[10px] text-rose-400 flex items-center justify-center gap-1">
+                <span>❌ 輸咗場數</span>
+                {activeLeagueMetric === 'misses' ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3 opacity-70" />}
+              </div>
               <div className="text-lg font-black text-rose-300 mt-0.5">{s.misses}</div>
               <div className="text-[10px] text-slate-500">
                 {s.settled_picked > 0 ? `未中率 ${((s.misses / s.settled_picked) * 100).toFixed(1)}%` : '—'}
               </div>
-            </div>
+              {leaguePreviews.topMisses && (
+                <div className="text-[10px] text-rose-300/85 truncate mt-1 pt-1 border-t border-slate-800/80">
+                  最多：{leaguePreviews.topMisses.league} {leaguePreviews.topMisses.misses}場
+                </div>
+              )}
+            </button>
 
-            <div className="bg-[#0a0e17] border border-sky-500/35 rounded-xl p-2.5">
-              <div className="text-[10px] text-sky-300">實戰勝率</div>
+            <button
+              type="button"
+              onClick={() => toggleLeagueMetric('win_rate')}
+              title="點擊睇各聯賽實戰勝率排行"
+              className={`bg-[#0a0e17] rounded-xl p-2.5 text-center cursor-pointer touch-manipulation transition border ${
+                activeLeagueMetric === 'win_rate'
+                  ? 'border-sky-400 ring-1 ring-sky-400/50 bg-sky-500/10'
+                  : 'border-sky-500/35 hover:border-sky-400/65 hover:bg-sky-500/5'
+              }`}
+            >
+              <div className="text-[10px] text-sky-300 flex items-center justify-center gap-1">
+                <span>實戰勝率</span>
+                {activeLeagueMetric === 'win_rate' ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3 opacity-70" />}
+              </div>
               <div
                 className={`text-lg font-black mt-0.5 ${
                   s.hit_rate_pct === null
@@ -149,10 +251,27 @@ export const PredictionScoreboardView: React.FC<Props> = ({
               <div className="text-[10px] text-slate-500">
                 {s.hits}/{s.settled_picked} 場
               </div>
-            </div>
+              {leaguePreviews.topWinRate && (
+                <div className="text-[10px] text-sky-300/85 truncate mt-1 pt-1 border-t border-slate-800/80">
+                  最準：{leaguePreviews.topWinRate.league} {leaguePreviews.topWinRate.hit_rate_pct}%
+                </div>
+              )}
+            </button>
 
-            <div className="col-span-2 sm:col-span-1 bg-[#0a0e17] border border-amber-500/35 rounded-xl p-2.5">
-              <div className="text-[10px] text-amber-300">實戰平注盈虧</div>
+            <button
+              type="button"
+              onClick={() => toggleLeagueMetric('pnl')}
+              title="點擊睇邊啲聯賽最賺／最蝕"
+              className={`col-span-2 sm:col-span-1 bg-[#0a0e17] rounded-xl p-2.5 text-center cursor-pointer touch-manipulation transition border ${
+                activeLeagueMetric === 'pnl'
+                  ? 'border-amber-400 ring-1 ring-amber-400/50 bg-amber-500/10'
+                  : 'border-amber-500/35 hover:border-amber-400/65 hover:bg-amber-500/5'
+              }`}
+            >
+              <div className="text-[10px] text-amber-300 flex items-center justify-center gap-1">
+                <span>實戰平注盈虧</span>
+                {activeLeagueMetric === 'pnl' ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3 opacity-70" />}
+              </div>
               <div
                 className={`text-lg font-black mt-0.5 ${
                   s.total_pnl > 0
@@ -167,23 +286,231 @@ export const PredictionScoreboardView: React.FC<Props> = ({
               <div className="text-[10px] text-slate-400">
                 {s.roi_pct !== null ? `ROI ${s.roi_pct > 0 ? '+' : ''}${s.roi_pct}%` : '未有結算'}
               </div>
-            </div>
+              {leaguePreviews.topPnl && (
+                <div className="text-[10px] text-amber-300/85 truncate mt-1 pt-1 border-t border-slate-800/80">
+                  最賺：{leaguePreviews.topPnl.league}{' '}
+                  {leaguePreviews.topPnl.pnl > 0
+                    ? `+${leaguePreviews.topPnl.pnl.toFixed(2)}u`
+                    : `${leaguePreviews.topPnl.pnl.toFixed(2)}u`}
+                </div>
+              )}
+            </button>
           </div>
         )}
 
-        {/* Parallel Direct-Odds Benchmark Note */}
-        {s && s.direct_settled > 0 && (
+        {/* Expandable Per-League Breakdown Drawer (Click any of the 4 KPI cards above!) */}
+        {activeLeagueMetric && (
+          <div className="bg-[#0a0e17] border border-slate-700/80 rounded-2xl p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-xs font-black text-slate-100 mr-1">
+                  <Trophy className="w-3.5 h-3.5 text-amber-400" /> 各聯賽實戰拆解
+                </span>
+                {(
+                  [
+                    { k: 'hits', label: '✅ 過關聯賽', activeCls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50' },
+                    { k: 'misses', label: '❌ 輸波聯賽', activeCls: 'bg-rose-500/20 text-rose-300 border-rose-500/50' },
+                    { k: 'win_rate', label: '🎯 勝率排行', activeCls: 'bg-sky-500/20 text-sky-300 border-sky-500/50' },
+                    { k: 'pnl', label: '💰 盈虧排行', activeCls: 'bg-amber-500/20 text-amber-300 border-amber-500/50' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.k}
+                    type="button"
+                    onClick={() => setActiveLeagueMetric(t.k)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer touch-manipulation transition ${
+                      activeLeagueMetric === t.k
+                        ? t.activeCls
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 text-[11px]">
+                {(activeLeagueMetric === 'win_rate' || activeLeagueMetric === 'pnl') && (
+                  <button
+                    type="button"
+                    onClick={() => setMinTwoSettled((v) => !v)}
+                    className={`px-2 py-1 rounded-lg font-bold border cursor-pointer touch-manipulation ${
+                      minTwoSettled
+                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/45'
+                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {minTwoSettled ? '✓ 只睇 ≥2 場' : '只睇 ≥2 場'}
+                  </button>
+                )}
+                {activeLeagueMetric === 'pnl' && (
+                  <button
+                    type="button"
+                    onClick={() => setPnlSortAsc((v) => !v)}
+                    className="px-2 py-1 rounded-lg font-bold border bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer touch-manipulation"
+                  >
+                    {pnlSortAsc ? '最蝕排先 ↑' : '最賺排先 ↓'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveLeagueMetric(null)}
+                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer touch-manipulation"
+                >
+                  收起 ▲
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-400">
+              <span>
+                共 <strong className="text-slate-200">{leaguePreviews.settledCount}</strong> 個已結算聯賽（
+                <span className="text-emerald-300 font-bold">賺錢 {leaguePreviews.profitCount}</span> ·{' '}
+                <span className="text-rose-300 font-bold">蝕錢 {leaguePreviews.lossCount}</span>）· 點擊任何聯賽即可即時篩選下方場次
+              </span>
+              {league !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setLeague('ALL')}
+                  className="text-amber-300 underline font-bold cursor-pointer"
+                >
+                  目前篩選：{league}（點此還原全部）
+                </button>
+              )}
+            </div>
+
+            {rankedLeagues.length === 0 ? (
+              <div className="py-5 text-center text-xs text-slate-500">
+                呢個篩選條件下暫時未有已結算聯賽紀錄。
+              </div>
+            ) : (
+              <div className="max-h-72 overflow-y-auto space-y-1.5 pr-0.5">
+                {rankedLeagues.map((row, idx) => {
+                  const isSelected = league === row.league;
+                  const winPct = row.hit_rate_pct ?? 0;
+                  return (
+                    <button
+                      key={row.league}
+                      type="button"
+                      onClick={() => setLeague(isSelected ? 'ALL' : row.league)}
+                      className={`w-full text-left px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 transition cursor-pointer touch-manipulation ${
+                        isSelected
+                          ? 'bg-emerald-500/15 border-emerald-400/60'
+                          : 'bg-[#121826] border-slate-800/90 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span
+                          className={`w-5 h-5 rounded-md inline-flex items-center justify-center text-[10px] font-black num shrink-0 ${
+                            idx < 3
+                              ? activeLeagueMetric === 'misses' || (activeLeagueMetric === 'pnl' && pnlSortAsc)
+                                ? 'bg-rose-500/25 text-rose-300'
+                                : 'bg-amber-400/25 text-amber-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-black text-slate-100 truncate">{row.league}</span>
+                            {isSelected && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 text-[9px] font-black shrink-0">
+                                已篩選
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 h-1.5 w-full max-w-[160px] rounded-full bg-slate-800 overflow-hidden flex">
+                            <div className="h-full bg-emerald-400" style={{ width: `${winPct}%` }} />
+                            <div className="h-full bg-rose-400/80" style={{ width: `${100 - winPct}%` }} />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 text-[11px] num shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-lg font-black ${
+                            activeLeagueMetric === 'hits'
+                              ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/45'
+                              : 'bg-slate-900 text-emerald-300'
+                          }`}
+                        >
+                          ✅ {row.hits}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-lg font-black ${
+                            activeLeagueMetric === 'misses'
+                              ? 'bg-rose-500/25 text-rose-200 border border-rose-500/45'
+                              : 'bg-slate-900 text-rose-300'
+                          }`}
+                        >
+                          ❌ {row.misses}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-lg font-black ${
+                            activeLeagueMetric === 'win_rate'
+                              ? 'bg-sky-500/25 text-sky-200 border border-sky-500/45'
+                              : 'bg-slate-900 text-sky-300'
+                          }`}
+                        >
+                          {row.hit_rate_pct !== null ? `${row.hit_rate_pct}%` : '—'}
+                          <span className="text-[10px] opacity-75 ml-0.5">({row.settled}場)</span>
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-lg font-black min-w-[74px] text-right ${
+                            activeLeagueMetric === 'pnl'
+                              ? row.pnl >= 0
+                                ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/45'
+                                : 'bg-rose-500/25 text-rose-200 border border-rose-500/45'
+                              : row.pnl >= 0
+                              ? 'bg-slate-900 text-emerald-400'
+                              : 'bg-slate-900 text-rose-400'
+                          }`}
+                        >
+                          {row.pnl > 0 ? `+${row.pnl.toFixed(2)}u` : `${row.pnl.toFixed(2)}u`}
+                          {row.roi_pct !== null && (
+                            <span className="text-[9.5px] opacity-80 ml-1">
+                              ({row.roi_pct > 0 ? '+' : ''}
+                              {row.roi_pct}%)
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Parallel Direct-Odds Benchmark Note + Quick League Breakdown Button */}
+        {s && (s.direct_settled > 0 || leaguePreviews.settledCount > 0) && (
           <div className="px-3 py-1.5 rounded-xl bg-[#0a0e17] border border-slate-800 text-[11px] text-slate-400 num flex flex-wrap items-center justify-between gap-2">
-            <span>
-              對照參考（同一批比賽如果只跟純直球盤口）：命中{' '}
-              <strong className="text-slate-200">
-                {s.direct_hits}/{s.direct_settled} ({s.direct_hit_rate_pct}%)
-              </strong>{' '}
-              · 盈虧{' '}
-              <strong className={s.direct_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-                {s.direct_pnl > 0 ? `+${s.direct_pnl.toFixed(2)}u` : `${s.direct_pnl.toFixed(2)}u`}
-              </strong>
-            </span>
+            {s.direct_settled > 0 ? (
+              <span>
+                對照參考（同一批比賽如果只跟純直球盤口）：命中{' '}
+                <strong className="text-slate-200">
+                  {s.direct_hits}/{s.direct_settled} ({s.direct_hit_rate_pct}%)
+                </strong>{' '}
+                · 盈虧{' '}
+                <strong className={s.direct_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                  {s.direct_pnl > 0 ? `+${s.direct_pnl.toFixed(2)}u` : `${s.direct_pnl.toFixed(2)}u`}
+                </strong>
+              </span>
+            ) : (
+              <span>點擊上方 4 張數據卡，即時拆解各聯賽表現</span>
+            )}
+            {leaguePreviews.settledCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveLeagueMetric(activeLeagueMetric ? null : 'pnl')}
+                className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-bold cursor-pointer touch-manipulation"
+              >
+                <Trophy className="w-3 h-3" />
+                {activeLeagueMetric ? '收起聯賽拆解 ▲' : `展開 ${leaguePreviews.settledCount} 個聯賽盈虧／勝率榜 ▾`}
+              </button>
+            )}
           </div>
         )}
 

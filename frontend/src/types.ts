@@ -709,6 +709,20 @@ export interface PredictionDailyRow {
   items: PredictionLogItem[];
 }
 
+export interface PredictionLeagueRow {
+  league: string;
+  submitted: number;
+  picked: number;
+  pending: number;
+  settled: number;
+  hits: number;
+  misses: number;
+  hit_rate_pct: number | null;
+  miss_rate_pct: number | null;
+  pnl: number;
+  roi_pct: number | null;
+}
+
 export interface PredictionScoreboardResponse {
   summary: {
     total_submitted: number;
@@ -737,6 +751,7 @@ export interface PredictionScoreboardResponse {
     pnl: number;
     roi_pct: number | null;
   }[];
+  by_league: PredictionLeagueRow[];
   daily_rows: PredictionDailyRow[];
   available_leagues: string[];
 }

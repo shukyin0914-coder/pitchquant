@@ -1815,13 +1815,12 @@ def get_prediction_scoreboard(
     d_to = (date_to or "").strip()
 
     filtered: List[Dict[str, Any]] = []
+    league_scope_rows: List[Dict[str, Any]] = []
     for r in all_logs:
         md = str(r.get("match_date") or "")
         if d_from and md < d_from:
             continue
         if d_to and md > d_to:
-            continue
-        if lg_flt and str(r.get("league") or "") != lg_flt:
             continue
         if src_flt != "ALL":
             if src_flt == "PICKED" and r.get("pred_side") not in ("HOME", "AWAY"):
@@ -1830,6 +1829,9 @@ def get_prediction_scoreboard(
                 continue
             elif src_flt not in ("PICKED", "CYCLE") and str(r.get("pred_source") or "") != src_flt:
                 continue
+        league_scope_rows.append(r)
+        if lg_flt and str(r.get("league") or "") != lg_flt:
+            continue
         filtered.append(r)
 
     total_submitted = len(filtered)
@@ -1949,6 +1951,58 @@ def get_prediction_scoreboard(
         )
     by_source_out.sort(key=lambda x: (-x["settled"], -x["picked"]))
 
+    league_stats: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {
+            "league": "",
+            "submitted": 0,
+            "picked": 0,
+            "pending": 0,
+            "settled": 0,
+            "hits": 0,
+            "misses": 0,
+            "pnl": 0.0,
+        }
+    )
+    for r in league_scope_rows:
+        lg_name = str(r.get("league") or "未知聯賽").strip() or "未知聯賽"
+        ls = league_stats[lg_name]
+        ls["league"] = lg_name
+        ls["submitted"] += 1
+        ps = str(r.get("pred_side") or "NEUTRAL")
+        ar = str(r.get("actual_result") or "PENDING")
+        if ar == "PENDING":
+            ls["pending"] += 1
+        if ps in ("HOME", "AWAY"):
+            ls["picked"] += 1
+            if ar in ("HOME_WIN", "AWAY_WIN"):
+                ls["settled"] += 1
+                if r.get("is_hit") == 1:
+                    ls["hits"] += 1
+                elif r.get("is_hit") == 0:
+                    ls["misses"] += 1
+                ls["pnl"] += float(r.get("pnl") or 0.0)
+
+    by_league_out = []
+    for ls in league_stats.values():
+        dec = ls["settled"]
+        pnl_r = round(ls["pnl"], 2)
+        by_league_out.append(
+            {
+                "league": ls["league"],
+                "submitted": ls["submitted"],
+                "picked": ls["picked"],
+                "pending": ls["pending"],
+                "settled": dec,
+                "hits": ls["hits"],
+                "misses": ls["misses"],
+                "hit_rate_pct": round(ls["hits"] / dec * 100.0, 1) if dec > 0 else None,
+                "miss_rate_pct": round(ls["misses"] / dec * 100.0, 1) if dec > 0 else None,
+                "pnl": pnl_r,
+                "roi_pct": round(pnl_r / dec * 100.0, 1) if dec > 0 else None,
+            }
+        )
+    by_league_out.sort(key=lambda x: (-x["pnl"], -x["hits"], -x["settled"], x["league"]))
+
     return {
         "summary": {
             "total_submitted": total_submitted,
@@ -1967,6 +2021,7 @@ def get_prediction_scoreboard(
             "direct_pnl": round(direct_pnl, 2),
         },
         "by_source": by_source_out,
+        "by_league": by_league_out,
         "daily_rows": daily_rows,
         "available_leagues": all_leagues,
     }
