@@ -374,14 +374,22 @@ export function extractOcrAndColorGridInBrowser(
           onStatus?.(`補掃漏網賽事 (${missingBands.length} 場)...`);
           try {
             await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK });
+            const padY = 16;
             for (const band of missingBands) {
               const rectTop = Math.max(0, Math.floor(band.top * lh));
               const rectH = Math.max(24, Math.min(lh - rectTop, Math.ceil((band.bot - band.top) * lh)));
-              const rRes = await zhWorker.recognize(
-                leftCanvas,
-                { rectangle: { left: 0, top: rectTop, width: lw, height: rectH } },
-                { blocks: true }
-              );
+              // IMPORTANT: Crop into a standalone padded mini-canvas instead of using Tesseract's
+              // `rectangle` option (which corrupts coordinates/text on tall upscaled canvases!).
+              const rowCanvas = document.createElement('canvas');
+              rowCanvas.width = lw;
+              rowCanvas.height = rectH + padY * 2;
+              const rCtx = rowCanvas.getContext('2d');
+              if (!rCtx) continue;
+              rCtx.fillStyle = '#ffffff';
+              rCtx.fillRect(0, 0, rowCanvas.width, rowCanvas.height);
+              rCtx.drawImage(leftCanvas, 0, rectTop, lw, rectH, 0, padY, lw, rectH);
+
+              const rRes = await zhWorker.recognize(rowCanvas, {}, { blocks: true });
               const rescued: { text: string; x: number; y: number; w: number; h: number }[] = [];
               for (const block of rRes.data.blocks || []) {
                 for (const para of block.paragraphs || []) {
@@ -392,7 +400,7 @@ export function extractOcrAndColorGridInBrowser(
                     rescued.push({
                       text: txt,
                       x: leftX0 + (x0 / lw) * leftSpan,
-                      y: y0 / lh,
+                      y: (rectTop + Math.max(0, y0 - padY)) / lh,
                       w: ((x1 - x0) / lw) * leftSpan,
                       h: (y1 - y0) / lh,
                     });

@@ -474,7 +474,9 @@ def parse_hkjc_from_ocr_payload(
             hdr_away_x = t["x"]
         elif re.search(r"\d{2}/\d{2}/\d{4}", txt) and "更新" not in txt and t["y"] < 0.32:
             y_min = max(y_min, t["y"] + 0.014)
-        elif ("更新時間" in txt or "更新" in txt or "加入注項" in txt or txt in {"主頁", "馬上發現", "投注區"}) and t["y"] > 0.50:
+        elif ("更新時間" in txt or "更新" in txt or "加入注項" in txt) and t["y"] > 0.50:
+            y_max = min(y_max, t["y"] - 0.006)
+        elif txt in {"主頁", "馬上發現", "投注區"} and t["y"] > 0.82:
             y_max = min(y_max, t["y"] - 0.006)
 
     body = [t for t in texts if y_min <= t["y"] <= y_max]
