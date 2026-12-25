@@ -246,6 +246,21 @@ export function extractOcrAndColorGridInBrowser(
       const rh = rightCanvas.height;
       const rightSpan = rightX1 - rightX0;
 
+      const homeOddsYs: number[] = [];
+      const awayOddsYs: number[] = [];
+      const parseOddsVal = (raw: string): number | null => {
+        const s = raw.trim().replace(',', '.');
+        if (/^\d\.\d{2}$/.test(s)) {
+          const v = parseFloat(s);
+          return v >= 1.05 && v <= 6.5 ? v : null;
+        }
+        if (/^[1-5]\d{2}$/.test(s)) {
+          const v = parseInt(s, 10) / 100;
+          return v >= 1.1 && v <= 5.99 ? v : null;
+        }
+        return null;
+      };
+
       for (const block of rightRes.data.blocks || []) {
         for (const para of block.paragraphs || []) {
           for (const line of para.lines || []) {
@@ -253,15 +268,43 @@ export function extractOcrAndColorGridInBrowser(
               const txt = (word.text || '').trim();
               if (!txt || word.confidence < 20) continue;
               const { x0, y0, x1, y1 } = word.bbox;
+              const nx = rightX0 + (x0 / rw) * rightSpan;
+              const ny = y0 / rh;
               texts.push({
                 text: txt,
-                x: rightX0 + (x0 / rw) * rightSpan,
-                y: y0 / rh,
+                x: nx,
+                y: ny,
                 w: ((x1 - x0) / rw) * rightSpan,
                 h: (y1 - y0) / rh,
               });
+              if (parseOddsVal(txt) !== null && ny > 0.15 && ny < 0.90) {
+                if (nx >= 0.48 && nx <= 0.70) homeOddsYs.push(ny);
+                else if (nx > 0.70 && nx <= 0.96) awayOddsYs.push(ny);
+              }
             }
           }
+        }
+      }
+
+      // Pair Home & Away odds Y-positions so we know EVERY visible match row on the screenshot
+      homeOddsYs.sort((a, b) => a - b);
+      awayOddsYs.sort((a, b) => a - b);
+      const oddsAnchors: number[] = [];
+      const usedAway = new Set<number>();
+      for (const hy of homeOddsYs) {
+        let bestIdx = -1;
+        let bestDy = 0.025;
+        for (let ai = 0; ai < awayOddsYs.length; ai++) {
+          if (usedAway.has(ai)) continue;
+          const dy = Math.abs(awayOddsYs[ai] - hy);
+          if (dy <= bestDy) {
+            bestDy = dy;
+            bestIdx = ai;
+          }
+        }
+        if (bestIdx >= 0) {
+          usedAway.add(bestIdx);
+          oddsAnchors.push((hy + awayOddsYs[bestIdx]) / 2);
         }
       }
 
@@ -271,6 +314,7 @@ export function extractOcrAndColorGridInBrowser(
       const lw = leftCanvas.width;
       const lh = leftCanvas.height;
       const leftSpan = leftX1 - leftX0;
+      const leftTexts: { text: string; x: number; y: number; w: number; h: number }[] = [];
 
       for (const block of leftRes.data.blocks || []) {
         for (const para of block.paragraphs || []) {
@@ -278,7 +322,7 @@ export function extractOcrAndColorGridInBrowser(
             const txt = cleanZhLineText(line.text || '');
             if (!txt || line.confidence < 25) continue;
             const { x0, y0, x1, y1 } = line.bbox;
-            texts.push({
+            leftTexts.push({
               text: txt,
               x: leftX0 + (x0 / lw) * leftSpan,
               y: y0 / lh,
@@ -288,6 +332,90 @@ export function extractOcrAndColorGridInBrowser(
           }
         }
       }
+
+      // Pass 2b: Automatic Single-Row Rescue (PSM 6) for any match row whose teams/league were dropped by full-column PSM 4!
+      if (oddsAnchors.length > 0) {
+        let rowStep = 0.105;
+        if (oddsAnchors.length >= 2) {
+          let minGap = 1.0;
+          for (let i = 0; i < oddsAnchors.length - 1; i++) {
+            const g = oddsAnchors[i + 1] - oddsAnchors[i];
+            if (g > 0.04 && g < minGap) minGap = g;
+          }
+          if (minGap < 1.0) rowStep = Math.max(0.082, Math.min(0.145, minGap));
+        }
+
+        const cjkRe = /[\u4e00-\u9fff]/;
+        const dateTimeRe = /(\d{2}\/\d{2}\/\d{4}|\d{1,2}:\d{2})/;
+        const missingBands: { top: number; bot: number }[] = [];
+
+        for (let i = 0; i < oddsAnchors.length; i++) {
+          const oy = oddsAnchors[i];
+          let top = Math.max(0.05, oy - rowStep * 0.48);
+          let bot = Math.min(0.95, oy + rowStep * 0.56);
+          if (i > 0) top = Math.max(top, (oddsAnchors[i - 1] + oy) / 2 + 0.002);
+          if (i + 1 < oddsAnchors.length) bot = Math.min(bot, (oy + oddsAnchors[i + 1]) / 2 - 0.002);
+
+          const cjkLinesInRow = leftTexts.filter(
+            (t) =>
+              t.x < 0.25 &&
+              t.y >= top &&
+              t.y <= bot &&
+              cjkRe.test(t.text) &&
+              !dateTimeRe.test(t.text)
+          );
+          if (cjkLinesInRow.length < 3) {
+            missingBands.push({ top, bot });
+          }
+        }
+
+        if (missingBands.length > 0) {
+          const Tesseract = await import('tesseract.js');
+          onStatus?.(`補掃漏網賽事 (${missingBands.length} 場)...`);
+          try {
+            await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK });
+            for (const band of missingBands) {
+              const rectTop = Math.max(0, Math.floor(band.top * lh));
+              const rectH = Math.max(24, Math.min(lh - rectTop, Math.ceil((band.bot - band.top) * lh)));
+              const rRes = await zhWorker.recognize(
+                leftCanvas,
+                { rectangle: { left: 0, top: rectTop, width: lw, height: rectH } },
+                { blocks: true }
+              );
+              const rescued: { text: string; x: number; y: number; w: number; h: number }[] = [];
+              for (const block of rRes.data.blocks || []) {
+                for (const para of block.paragraphs || []) {
+                  for (const line of para.lines || []) {
+                    const txt = cleanZhLineText(line.text || '');
+                    if (!txt || line.confidence < 22) continue;
+                    const { x0, y0, x1, y1 } = line.bbox;
+                    rescued.push({
+                      text: txt,
+                      x: leftX0 + (x0 / lw) * leftSpan,
+                      y: y0 / lh,
+                      w: ((x1 - x0) / lw) * leftSpan,
+                      h: (y1 - y0) / lh,
+                    });
+                  }
+                }
+              }
+              if (rescued.length > 0) {
+                // Keep existing lines outside this band and replace incomplete band with rescued lines
+                for (let j = leftTexts.length - 1; j >= 0; j--) {
+                  if (leftTexts[j].y >= band.top && leftTexts[j].y <= band.bot) {
+                    leftTexts.splice(j, 1);
+                  }
+                }
+                leftTexts.push(...rescued);
+              }
+            }
+          } finally {
+            await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_COLUMN });
+          }
+        }
+      }
+
+      texts.push(...leftTexts);
 
       return {
         filename: file.name || 'screenshot.jpg',
