@@ -461,6 +461,34 @@ def _build_league_cycle_states(
             else:
                 break
         tot = a_cnt + b_cnt
+        dom_code = "A" if a_cnt >= b_cnt else "B"
+        dom_pct = round(max(a_cnt, b_cnt) / max(1, tot) * 100.0, 1)
+
+        # Chronological (oldest -> newest) trail up to 12 matches + last-3 majority + stay rate + single-glitch detector
+        trail_chrono = [ev["code"] for ev in events[-12:]]
+        last3 = [ev["code"] for ev in events[-3:]]
+        l3_a = last3.count("A")
+        l3_b = last3.count("B")
+        recent_3_code = "A" if l3_a > l3_b else ("B" if l3_b > l3_a else cur_c)
+        if l3_a > 0 and l3_b > 0:
+            recent_3_summary = f"{l3_a}A{l3_b}B" if l3_a >= l3_b else f"{l3_b}B{l3_a}A"
+        else:
+            recent_3_summary = f"{len(last3)}{recent_3_code}"
+
+        stay_rate_pct: Optional[float] = None
+        if len(events) >= 4:
+            same_tr = sum(1 for i in range(1, len(events)) if events[i]["code"] == events[i - 1]["code"])
+            stay_rate_pct = round(same_tr / (len(events) - 1) * 100.0, 1)
+
+        if tot >= 6 and dom_pct >= 75.0:
+            league_regime_tag = f"長期定死 {dom_code}"
+        elif tot >= 5 and dom_pct >= 62.0:
+            league_regime_tag = f"偏好 {dom_code}"
+        else:
+            league_regime_tag = "波段／交替"
+
+        is_single_glitch = bool(tot >= 6 and dom_pct >= 75.0 and cur_c != dom_code and streak == 1)
+
         states[lg] = {
             "league": lg,
             "current_code": cur_c,
@@ -470,11 +498,17 @@ def _build_league_cycle_states(
             "total_matches": tot,
             "a_count": a_cnt,
             "b_count": b_cnt,
-            "dominant_code": "A" if a_cnt >= b_cnt else "B",
-            "dominant_pct": round(max(a_cnt, b_cnt) / max(1, tot) * 100.0, 1),
+            "dominant_code": dom_code,
+            "dominant_pct": dom_pct,
             "latest_date": latest["date"],
             "last_match": latest,
             "recent_codes": [ev["code"] for ev in reversed(events[-6:])],
+            "trail_codes_chrono": trail_chrono,
+            "recent_3_code": recent_3_code,
+            "recent_3_summary": recent_3_summary,
+            "stay_rate_pct": stay_rate_pct,
+            "league_regime_tag": league_regime_tag,
+            "is_single_glitch": is_single_glitch,
             "recent_trail": list(reversed(events[-6:])),
         }
     return states

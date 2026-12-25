@@ -17,6 +17,7 @@ import {
 import { api } from '../api';
 import { extractOcrAndColorGridInBrowser } from '../browserOcr';
 import type {
+  LeagueCycleState,
   LeagueOddsEntry,
   LeagueSideLineGroup,
   CycleFeedback,
@@ -53,6 +54,135 @@ const AbCodeBadge: React.FC<{ code: string | null | undefined; size?: 'sm' | 'md
       : 'bg-violet-500/20 text-violet-300 border-violet-500/50';
   const sz = size === 'md' ? 'px-2 py-0.5 text-xs' : 'px-1.5 py-0.5 text-[10px]';
   return <span className={`inline-flex items-center rounded-md border font-black num ${cls} ${sz}`}>{code}</span>;
+};
+
+const LeagueTrailStrip: React.FC<{
+  cs: LeagueCycleState;
+  league: string;
+  compact?: boolean;
+  activeLockMode?: 'AUTO' | 'A' | 'B';
+  onQuickLockCode?: (code: 'A' | 'B') => void;
+}> = ({ cs, league, compact = false, activeLockMode, onQuickLockCode }) => {
+  const trail =
+    cs.trail_codes_chrono && cs.trail_codes_chrono.length > 0
+      ? cs.trail_codes_chrono
+      : [...(cs.recent_codes || [])].reverse();
+  const domCode = cs.dominant_code;
+  const domPct = Math.round(cs.dominant_pct);
+  const isFixed = cs.total_matches >= 6 && cs.dominant_pct >= 75;
+  const isBias = cs.total_matches >= 5 && cs.dominant_pct >= 62;
+  const stayRate = cs.stay_rate_pct;
+
+  return (
+    <div
+      className={
+        compact
+          ? 'mt-1.5 px-2.5 py-1.5 rounded-xl bg-[#121826]/90 border border-slate-800/90 space-y-1.5 text-[10.5px]'
+          : 'px-3 py-2 rounded-xl bg-[#0a0e17] border border-slate-800/90 space-y-1.5 text-[11px]'
+      }
+    >
+      {/* Row 1: League personality + last match basis */}
+      <div className="flex flex-wrap items-center gap-1.5 text-slate-300 num">
+        {!compact && <span className="font-black text-slate-100">🔄 {league}</span>}
+        {cs.total_matches >= 3 && (
+          <span
+            className={`px-1.5 py-0.5 rounded-md font-black text-[10px] border ${
+              isFixed
+                ? domCode === 'A'
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                  : 'bg-violet-500/20 text-violet-200 border-violet-400/50'
+                : isBias
+                ? 'bg-slate-800 text-slate-200 border-slate-700'
+                : 'bg-slate-900 text-slate-400 border-slate-800'
+            }`}
+          >
+            {isFixed
+              ? `📌 長期定死 ${domCode} ${domPct}%`
+              : isBias
+              ? `偏 ${domCode} ${domPct}%`
+              : '波段交替'}{' '}
+            ({cs.a_count}A/{cs.b_count}B)
+          </span>
+        )}
+        {stayRate !== null && stayRate !== undefined && (
+          <span
+            className={`px-1.5 py-0.5 rounded-md font-bold text-[10px] border ${
+              stayRate >= 75
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                : stayRate <= 55
+                ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                : 'bg-slate-900 text-slate-400 border-slate-800'
+            }`}
+          >
+            連莊率 {Math.round(stayRate)}%
+          </span>
+        )}
+        {cs.last_match && (
+          <span className="text-slate-400">
+            上輪 ({cs.last_match.date}) {cs.last_match.win_team} [{cs.last_match.win_line}]@{cs.last_match.win_odds} 過關 →{' '}
+            <strong className={cs.current_code === 'A' ? 'text-amber-300' : 'text-violet-300'}>
+              行緊 {cs.current_code} 盤
+            </strong>
+            {cs.streak >= 2 ? `（連 ${cs.streak} 場）` : ''}
+            {cs.just_switched ? ' · 🔄剛轉' : ''}
+          </span>
+        )}
+      </div>
+
+      {/* Row 2: Actual Chronological A/B Trail (oldest -> newest) + Last-3 Majority + Single-Glitch Warning */}
+      {trail.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 num">
+          <span className="text-[10px] text-slate-500 shrink-0">近{trail.length}場軌跡：</span>
+          <div className="inline-flex flex-wrap items-center gap-0.5">
+            {trail.map((c, i) => {
+              const isLatest = i === trail.length - 1;
+              const base =
+                c === 'A'
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                  : 'bg-violet-500/20 text-violet-300 border-violet-500/45';
+              return (
+                <span
+                  key={i}
+                  title={isLatest ? `最新一場：${c} 盤` : `前第 ${trail.length - i} 場：${c} 盤`}
+                  className={`inline-flex items-center justify-center w-[18px] h-[18px] rounded text-[10px] font-black border ${base} ${
+                    isLatest ? 'ring-1 ring-white/80 brightness-125' : 'opacity-85'
+                  }`}
+                >
+                  {c}
+                </span>
+              );
+            })}
+            <span className="text-[9.5px] text-slate-500 ml-0.5">←最新</span>
+          </div>
+
+          {cs.recent_3_summary && cs.recent_3_code && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300 font-bold">
+              近3場多數：
+              <strong className={cs.recent_3_code === 'A' ? 'text-amber-300' : 'text-violet-300'}>
+                {cs.recent_3_code}
+              </strong>{' '}
+              ({cs.recent_3_summary})
+            </span>
+          )}
+
+          {cs.is_single_glitch && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/50 text-amber-200 text-[10px] font-black">
+              ⚠️ 疑單場反閃（長期 {domPct}% 屬 {domCode}）
+              {onQuickLockCode && activeLockMode !== domCode && (
+                <button
+                  type="button"
+                  onClick={() => onQuickLockCode(domCode)}
+                  className="ml-1 px-1.5 py-0.5 rounded bg-amber-400/25 hover:bg-amber-400/40 text-amber-100 underline cursor-pointer touch-manipulation"
+                >
+                  改試算 {domCode} 盤
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
 };
 
 export const PatternMatrixView: React.FC = () => {
@@ -1339,26 +1469,21 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Historical League Cycle Basis Strip (e.g. Spanish Cup last known B-code -> auto-follow!) */}
-                  {autoCycleMode && (
-                    cs?.last_match ? (
-                      <div className="px-3 py-1.5 rounded-xl bg-[#0a0e17] border border-slate-800/90 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-1.5">
-                        <span className="num">
-                          🔄 <strong className="text-slate-100">{m.league}</strong> 上輪 ({cs.last_match.date})：
-                          {cs.last_match.win_team} [{cs.last_match.win_line}]@{cs.last_match.win_odds} 過關 →{' '}
-                          <strong className={cs.current_code === 'A' ? 'text-amber-300' : 'text-violet-300'}>
-                            呢期行緊 {cs.current_code} 盤
-                          </strong>
-                          {cs.streak >= 2 ? `（連 ${cs.streak} 場）` : ''}
-                          {cs.just_switched ? ' · 🔄 剛轉盤' : ''}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="px-3 py-1.5 rounded-xl bg-sky-500/8 border border-sky-500/25 text-[11px] text-sky-200/90">
-                        🆕 資料庫未見過「<strong>{m.league}</strong>」：完場去「待補錄」一撳主/客勝，系統即自動界定佢呢期開 A 定 B 盤！
-                      </div>
-                    )
-                  )}
+                  {/* Historical League Cycle & Actual A/B Trail Strip */}
+                  {cs?.last_match ? (
+                    <LeagueTrailStrip
+                      cs={cs}
+                      league={m.league}
+                      activeLockMode={lockMode}
+                      onQuickLockCode={(c) =>
+                        setAskCodeLocks((prev) => ({ ...prev, [idx]: c }))
+                      }
+                    />
+                  ) : autoCycleMode ? (
+                    <div className="px-3 py-1.5 rounded-xl bg-sky-500/8 border border-sky-500/25 text-[11px] text-sky-200/90">
+                      🆕 資料庫未見過「<strong>{m.league}</strong>」：完場去「待補錄」一撳主/客勝，系統即自動界定佢呢期開 A 定 B 盤！
+                    </div>
+                  ) : null}
 
                   {/* 2. Single Clean Win Probability Boxes */}
                   <div className="grid grid-cols-2 gap-2.5">
@@ -1831,21 +1956,21 @@ export const PatternMatrixView: React.FC = () => {
                         <div className="text-sm font-black text-slate-100 mt-0.5">
                           {r.home_team} <span className="text-slate-500 font-normal text-xs">vs</span> {r.away_team}
                         </div>
-                        {autoCycleMode && (
-                          cs?.last_match ? (
-                            <div className="text-[10.5px] text-slate-400 num mt-0.5">
-                              🔄 上輪 ({cs.last_match.date}) {cs.last_match.win_team} [{cs.last_match.win_line}]@{cs.last_match.win_odds} 過關 → 呢期{' '}
-                              <strong className={cs.current_code === 'A' ? 'text-amber-300' : 'text-violet-300'}>
-                                {cs.current_code} 盤
-                              </strong>
-                              {cs.just_switched ? ' · 🔄剛轉' : ''}
-                            </div>
-                          ) : (
-                            <div className="text-[10.5px] text-sky-300/85 mt-0.5">
-                              🆕 新聯賽：完場一撳主/客勝即自動界定 A/B 盤
-                            </div>
-                          )
-                        )}
+                        {cs?.last_match ? (
+                          <LeagueTrailStrip
+                            cs={cs}
+                            league={r.league}
+                            compact
+                            activeLockMode={effCode || 'AUTO'}
+                            onQuickLockCode={(c) =>
+                              setLeagueCodeLocks((prev) => ({ ...prev, [r.league]: c }))
+                            }
+                          />
+                        ) : autoCycleMode ? (
+                          <div className="text-[10.5px] text-sky-300/85 mt-0.5">
+                            🆕 新聯賽：完場一撳主/客勝即自動界定 A/B 盤
+                          </div>
+                        ) : null}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">

@@ -576,6 +576,12 @@ export interface LeagueCycleState {
   latest_date: string;
   last_match?: LeagueCycleLastMatch | null;
   recent_codes: ('A' | 'B')[];
+  trail_codes_chrono?: ('A' | 'B')[];
+  recent_3_code?: 'A' | 'B';
+  recent_3_summary?: string;
+  stay_rate_pct?: number | null;
+  league_regime_tag?: string;
+  is_single_glitch?: boolean;
 }
 
 export interface CycleFeedback {
@@ -1349,6 +1355,12 @@ export interface LeagueRegimeRow {
   latest_date: string;
   last_match?: LeagueCycleLastMatch | null;
   recent_codes: ('A' | 'B')[];
+  trail_codes_chrono?: ('A' | 'B')[];
+  recent_3_code?: 'A' | 'B';
+  recent_3_summary?: string;
+  stay_rate_pct?: number | null;
+  league_regime_tag?: string;
+  is_single_glitch?: boolean;
 }
 
 export interface GoldenPairsResponse {
