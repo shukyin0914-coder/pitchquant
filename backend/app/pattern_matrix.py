@@ -1807,6 +1807,22 @@ def get_prediction_scoreboard(
                 "SELECT * FROM pattern_prediction_logs ORDER BY match_date DESC, COALESCE(kickoff_time, '') DESC, id DESC"
             ).fetchall()
         ]
+        settled_pattern_rows = (
+            [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
+                ).fetchall()
+            ]
+            if all_logs
+            else []
+        )
+
+    cycle_states: Dict[str, Any] = (
+        fit_ab_intelligence_context(settled_pattern_rows).get("league_cycle_states", {})
+        if settled_pattern_rows
+        else {}
+    )
 
     all_leagues = sorted({str(r["league"]) for r in all_logs if r.get("league")})
     lg_flt = clean_hkjc_league(league) if (league and league != "ALL") else None
@@ -1986,6 +2002,7 @@ def get_prediction_scoreboard(
     for ls in league_stats.values():
         dec = ls["settled"]
         pnl_r = round(ls["pnl"], 2)
+        cs = cycle_states.get(ls["league"]) or cycle_states.get(clean_hkjc_league(ls["league"]))
         by_league_out.append(
             {
                 "league": ls["league"],
@@ -1999,6 +2016,15 @@ def get_prediction_scoreboard(
                 "miss_rate_pct": round(ls["misses"] / dec * 100.0, 1) if dec > 0 else None,
                 "pnl": pnl_r,
                 "roi_pct": round(pnl_r / dec * 100.0, 1) if dec > 0 else None,
+                "dominant_code": cs["dominant_code"] if cs else None,
+                "dominant_pct": cs["dominant_pct"] if cs else None,
+                "stay_rate_pct": cs.get("stay_rate_pct") if cs else None,
+                "league_regime_tag": cs.get("league_regime_tag") if cs else None,
+                "a_count": cs["a_count"] if cs else 0,
+                "b_count": cs["b_count"] if cs else 0,
+                "trail_codes_chrono": (cs.get("trail_codes_chrono") or [])[-10:] if cs else [],
+                "recent_3_code": cs.get("recent_3_code") if cs else None,
+                "recent_3_summary": cs.get("recent_3_summary") if cs else None,
             }
         )
     by_league_out.sort(key=lambda x: (-x["pnl"], -x["hits"], -x["settled"], x["league"]))

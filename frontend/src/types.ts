@@ -727,6 +727,15 @@ export interface PredictionLeagueRow {
   miss_rate_pct: number | null;
   pnl: number;
   roi_pct: number | null;
+  dominant_code?: 'A' | 'B' | null;
+  dominant_pct?: number | null;
+  stay_rate_pct?: number | null;
+  league_regime_tag?: string | null;
+  a_count?: number;
+  b_count?: number;
+  trail_codes_chrono?: ('A' | 'B')[];
+  recent_3_code?: 'A' | 'B' | null;
+  recent_3_summary?: string | null;
 }
 
 export interface PredictionScoreboardResponse {

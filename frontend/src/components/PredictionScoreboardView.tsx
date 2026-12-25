@@ -412,17 +412,68 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                           {idx + 1}
                         </span>
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-xs font-black text-slate-100 truncate">{row.league}</span>
                             {isSelected && (
                               <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 text-[9px] font-black shrink-0">
                                 已篩選
                               </span>
                             )}
+                            {row.dominant_code && row.dominant_pct != null && ((row.a_count || 0) + (row.b_count || 0)) >= 3 && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-black num border shrink-0 ${
+                                  ((row.a_count || 0) + (row.b_count || 0)) >= 6 && row.dominant_pct >= 75
+                                    ? row.dominant_code === 'A'
+                                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                                      : 'bg-violet-500/20 text-violet-200 border-violet-400/50'
+                                    : 'bg-slate-900 text-slate-400 border-slate-800'
+                                }`}
+                              >
+                                {((row.a_count || 0) + (row.b_count || 0)) >= 6 && row.dominant_pct >= 75
+                                  ? `📌 定死 ${row.dominant_code} ${Math.round(row.dominant_pct)}%`
+                                  : row.dominant_pct >= 62
+                                  ? `偏 ${row.dominant_code} ${Math.round(row.dominant_pct)}%`
+                                  : '波段交替'}
+                              </span>
+                            )}
+                            {row.stay_rate_pct != null && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold num border shrink-0 ${
+                                  row.stay_rate_pct >= 75
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                    : row.stay_rate_pct <= 55
+                                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                                    : 'bg-slate-900 text-slate-400 border-slate-800'
+                                }`}
+                              >
+                                連莊 {Math.round(row.stay_rate_pct)}%
+                              </span>
+                            )}
                           </div>
-                          <div className="mt-1 h-1.5 w-full max-w-[160px] rounded-full bg-slate-800 overflow-hidden flex">
-                            <div className="h-full bg-emerald-400" style={{ width: `${winPct}%` }} />
-                            <div className="h-full bg-rose-400/80" style={{ width: `${100 - winPct}%` }} />
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <div className="h-1.5 w-28 sm:w-36 rounded-full bg-slate-800 overflow-hidden flex shrink-0">
+                              <div className="h-full bg-emerald-400" style={{ width: `${winPct}%` }} />
+                              <div className="h-full bg-rose-400/80" style={{ width: `${100 - winPct}%` }} />
+                            </div>
+                            {row.trail_codes_chrono && row.trail_codes_chrono.length > 0 && (
+                              <div className="inline-flex items-center gap-0.5 num">
+                                {row.trail_codes_chrono.slice(-10).map((c, ci, arr) => {
+                                  const isLast = ci === arr.length - 1;
+                                  return (
+                                    <span
+                                      key={ci}
+                                      className={`inline-flex items-center justify-center w-[15px] h-[15px] rounded text-[9px] font-black border ${
+                                        c === 'A'
+                                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                                          : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
+                                      } ${isLast ? 'ring-1 ring-white/75 brightness-125' : 'opacity-80'}`}
+                                    >
+                                      {c}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </div>
