@@ -1211,7 +1211,7 @@ def change_live_bet_owner(ticket_id: int, req: LiveBetOwnerRequest) -> Dict[str,
 
 
 @app.delete("/api/live-bets")
-def clear_live_bets(owner: str = Query("Leo")) -> Dict[str, Any]:
+def clear_live_bets(owner: str = "Leo") -> Dict[str, Any]:
     deleted = clear_live_tickets_by_owner(owner)
     return {"owner": owner, "deleted_tickets": deleted}
 
