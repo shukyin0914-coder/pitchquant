@@ -1,0 +1,772 @@
+from __future__ import annotations
+
+import re
+import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
+
+from .database import db_session
+from .hkjc_zh_cleaner import clean_hkjc_league, clean_hkjc_team
+from .pattern_matrix import normalize_hkjc_line
+from .team_zh import ZH_TO_EN
+
+# Map HKJC Traditional Chinese league names -> ESPN public soccer scoreboard slugs
+HKJC_LEAGUE_TO_ESPN: Dict[str, List[str]] = {
+    "英格蘭超級聯賽": ["eng.1"],
+    "英格蘭冠軍聯賽": ["eng.2"],
+    "英格蘭甲組聯賽": ["eng.3"],
+    "英格蘭乙組聯賽": ["eng.4"],
+    "英格蘭足總盃": ["eng.fa"],
+    "英格蘭聯賽盃": ["eng.league_cup"],
+    "英格蘭聯賽錦標": ["eng.trophy"],
+    "西班牙甲組聯賽": ["esp.1"],
+    "西班牙乙組聯賽": ["esp.2"],
+    "西班牙盃": ["esp.copa_del_rey"],
+    "西班牙超級盃": ["esp.super_cup"],
+    "意大利甲組聯賽": ["ita.1"],
+    "意大利乙組聯賽": ["ita.2"],
+    "意大利盃": ["ita.coppa_italia"],
+    "意大利超級盃": ["ita.super_cup"],
+    "德國甲組聯賽": ["ger.1"],
+    "德國乙組聯賽": ["ger.2"],
+    "德國盃": ["ger.dfb_pokal"],
+    "法國甲組聯賽": ["fra.1"],
+    "法國乙組聯賽": ["fra.2"],
+    "法國盃": ["fra.coupe_de_france"],
+    "荷蘭甲組聯賽": ["ned.1"],
+    "荷蘭乙組聯賽": ["ned.2"],
+    "荷蘭盃": ["ned.cup"],
+    "葡萄牙超級聯賽": ["por.1"],
+    "葡萄牙盃": ["por.taca.portugal"],
+    "比利時甲組聯賽": ["bel.1"],
+    "蘇格蘭超級聯賽": ["sco.1"],
+    "土耳其超級聯賽": ["tur.1"],
+    "希臘超級聯賽": ["gre.1"],
+    "瑞士超級聯賽": ["sui.1"],
+    "奧地利甲組聯賽": ["aut.1"],
+    "丹麥超級聯賽": ["den.1"],
+    "挪威超級聯賽": ["nor.1"],
+    "瑞典超級聯賽": ["swe.1"],
+    "歐洲聯賽冠軍盃": ["uefa.champions"],
+    "歐霸盃": ["uefa.europa"],
+    "歐洲協會聯賽": ["uefa.europa.conf"],
+    "歐洲國家聯賽": ["uefa.nations"],
+    "日本職業聯賽": ["jpn.1"],
+    "澳洲職業聯賽": ["aus.1"],
+    "泰國甲組聯賽": ["tha.1"],
+    "沙特職業聯賽": ["ksa.1"],
+    "美國職業聯賽": ["usa.1"],
+    "墨西哥超級聯賽": ["mex.1"],
+    "巴西甲組聯賽": ["bra.1"],
+    "阿根廷甲組聯賽": ["arg.1"],
+    "亞冠精英盃": ["afc.champions"],
+    "國際賽": ["fifa.friendly"],
+    "女子英格蘭超級聯賽": ["eng.w.1"],
+}
+
+# Rich ESPN English full-name aliases supplementing team_zh.ZH_TO_EN
+_EXTRA_ZH_TO_EN: Dict[str, List[str]] = {
+    "曼聯": ["manchester united", "man utd"],
+    "曼城": ["manchester city", "man city"],
+    "熱刺": ["tottenham hotspur", "tottenham"],
+    "般尼茅夫": ["afc bournemouth", "bournemouth"],
+    "白禮頓": ["brighton & hove albion", "brighton"],
+    "韋斯咸": ["west ham united", "west ham"],
+    "列斯聯": ["leeds united", "leeds"],
+    "狼隊": ["wolverhampton wanderers", "wolves"],
+    "諾定咸森林": ["nottingham forest"],
+    "紐卡素": ["newcastle united", "newcastle"],
+    "葉士域治": ["ipswich town", "ipswich"],
+    "愛華頓": ["everton"],
+    "新特蘭": ["sunderland"],
+    "富咸": ["fulham"],
+    "賓福特": ["brentford"],
+    "阿士東維拉": ["aston villa"],
+    "阿仙奴": ["arsenal"],
+    "利物浦": ["liverpool"],
+    "車路士": ["chelsea"],
+    "水晶宮": ["crystal palace"],
+    "李斯特城": ["leicester city", "leicester"],
+    "修咸頓": ["southampton"],
+    "般尼": ["burnley"],
+    "西布朗": ["west bromwich albion", "west brom"],
+    "錫菲聯": ["sheffield united"],
+    "錫周三": ["sheffield wednesday"],
+    "昆士柏流浪": ["queens park rangers", "qpr"],
+    "布力般流浪": ["blackburn rovers", "blackburn"],
+    "保頓": ["bolton wanderers", "bolton"],
+    "普雷斯頓": ["preston north end", "preston"],
+    "史篤城": ["stoke city", "stoke"],
+    "史雲斯": ["swansea city", "swansea"],
+    "卡迪夫城": ["cardiff city", "cardiff"],
+    "諾域治": ["norwich city", "norwich"],
+    "侯城": ["hull city", "hull"],
+    "米杜士堡": ["middlesbrough"],
+    "米禾爾": ["millwall"],
+    "高雲地利": ["coventry city", "coventry"],
+    "打比郡": ["derby county", "derby"],
+    "牛津聯": ["oxford united", "oxford"],
+    "普利茅夫": ["plymouth argyle", "plymouth"],
+    "樸茨茅夫": ["portsmouth"],
+    "屈福特": ["watford"],
+    "伯明翰": ["birmingham city", "birmingham"],
+    "布里斯托城": ["bristol city"],
+    "查爾頓": ["charlton athletic", "charlton"],
+    "域斯咸": ["wrexham"],
+    "林肯城": ["lincoln city", "lincoln"],
+    "雷丁": ["reading"],
+    "哈特斯菲爾德": ["huddersfield town", "huddersfield"],
+    "韋根": ["wigan athletic", "wigan"],
+    "黑池": ["blackpool"],
+    "史托港": ["stockport county", "stockport"],
+    "韋甘比": ["wycombe wanderers", "wycombe"],
+    "彼德堡": ["peterborough united", "peterborough"],
+    "巴恩斯利": ["barnsley"],
+    "羅瑟咸": ["rotherham united", "rotherham"],
+    "曼斯菲": ["mansfield town", "mansfield"],
+    "奧連特": ["leyton orient"],
+    "馬德里體育會": ["atletico madrid", "atletico de madrid"],
+    "畢爾包": ["athletic club", "athletic bilbao"],
+    "巴塞隆拿": ["barcelona", "fc barcelona"],
+    "皇家馬德里": ["real madrid"],
+    "皇家蘇斯達": ["real sociedad"],
+    "貝迪斯": ["real betis", "betis"],
+    "切爾達": ["celta vigo", "celta"],
+    "愛斯賓奴": ["espanyol", "rcd espanyol"],
+    "華歷簡奴": ["rayo vallecano", "vallecano"],
+    "艾拉維斯": ["deportivo alaves", "alaves"],
+    "阿特蘭大": ["atalanta"],
+    "亞特蘭大": ["atalanta"],
+    "國際米蘭": ["inter milan", "internazionale", "inter"],
+    "AC米蘭": ["ac milan", "milan"],
+    "祖雲達斯": ["juventus"],
+    "拿玻里": ["napoli"],
+    "羅馬": ["as roma", "roma"],
+    "拉素": ["lazio"],
+    "費倫天拿": ["fiorentina"],
+    "博洛尼亞": ["bologna"],
+    "拜仁慕尼黑": ["bayern munich", "fc bayern munich"],
+    "多蒙特": ["borussia dortmund", "dortmund"],
+    "利華古遜": ["bayer leverkusen", "leverkusen"],
+    "法蘭克福": ["eintracht frankfurt", "frankfurt"],
+    "慕遜加柏": ["borussia monchengladbach", "monchengladbach"],
+    "史特加": ["vfb stuttgart", "stuttgart"],
+    "雲達不來梅": ["werder bremen"],
+    "巴黎聖日耳門": ["paris saint-germain", "psg"],
+    "士砵亭": ["sporting cp", "sporting lisbon"],
+    "波圖": ["fc porto", "porto"],
+    "賓菲加": ["sl benfica", "benfica"],
+    "燕豪芬": ["psv eindhoven", "psv"],
+    "飛燕諾": ["feyenoord"],
+    "阿積士": ["ajax"],
+    "些路迪": ["celtic"],
+    "格拉斯哥流浪": ["rangers"],
+    "希拉爾": ["al hilal"],
+    "阿爾納沙": ["al nassr"],
+    "伊蒂哈德": ["al ittihad"],
+    "吉達艾阿里": ["al ahli"],
+    "武里南聯": ["buriram united"],
+    "曼谷聯": ["bangkok united"],
+    "巴吞聯": ["bg pathum united", "pathum united"],
+    "拉查布里": ["ratchaburi"],
+    "泰港": ["port fc", "port"],
+    "蒙通聯": ["muangthong united"],
+    "南奔勇士": ["lamphun warrior", "lamphun warriors"],
+    "西悉尼流浪者": ["western sydney wanderers"],
+    "紐卡素噴射機": ["newcastle jets"],
+    "FC悉尼": ["sydney fc"],
+    "墨爾本城": ["melbourne city"],
+    "墨爾本勝利": ["melbourne victory"],
+    "阿德萊德聯": ["adelaide united"],
+    "布里斯班獅吼": ["brisbane roar"],
+    "中岸水手": ["central coast mariners"],
+    "珀斯光輝": ["perth glory"],
+    "威靈頓鳳凰": ["wellington phoenix"],
+    "奧克蘭FC": ["auckland fc"],
+    "FC麥克阿瑟": ["macarthur fc"],
+}
+
+_STOP_WORDS = {
+    "fc", "afc", "sc", "cf", "ac", "cd", "ca", "rcd", "ud", "sd", "sv", "vfb", "vfl", "tsv", "fk", "sk",
+    "club", "de", "la", "el", "the", "united", "utd", "city", "town", "rovers", "wanderers", "athletic",
+    "albion", "hotspur", "county", "football", "calcio", "sporting", "real", "saint", "st",
+}
+
+# Short in-memory cache so 30s polling stays fast and polite to ESPN
+_ESPN_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_CACHE_TTL_SEC = 22.0
+
+
+def _norm_en(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode("ascii")
+    s = s.lower()
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _core_tokens(s: str) -> set[str]:
+    toks = [t for t in _norm_en(s).split() if len(t) >= 2 and t not in _STOP_WORDS]
+    return set(toks) if toks else set(_norm_en(s).split())
+
+
+def _zh_to_en_candidates(zh_name: str) -> List[str]:
+    clean = clean_hkjc_team(zh_name)
+    out: List[str] = []
+    if clean in _EXTRA_ZH_TO_EN:
+        out.extend(_EXTRA_ZH_TO_EN[clean])
+    en_base = ZH_TO_EN.get(clean) or ZH_TO_EN.get(zh_name.strip())
+    if en_base:
+        out.append(en_base)
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    uniq: List[str] = []
+    for c in out:
+        nc = _norm_en(c)
+        if nc and nc not in seen:
+            seen.add(nc)
+            uniq.append(nc)
+    return uniq
+
+
+def _team_match_score(zh_team: str, espn_names: List[str]) -> float:
+    cands = _zh_to_en_candidates(zh_team)
+    espn_norms = [_norm_en(x) for x in espn_names if x]
+    if not cands or not espn_norms:
+        # Direct ASCII fallback if user entered English name
+        nz = _norm_en(zh_team)
+        if len(nz) >= 3:
+            cands = [nz]
+        else:
+            return 0.0
+
+    best = 0.0
+    for c in cands:
+        ct = _core_tokens(c)
+        for e in espn_norms:
+            if c == e:
+                return 1.0
+            if len(c) >= 4 and (c in e or e in c):
+                best = max(best, 0.92)
+            et = _core_tokens(e)
+            if ct and et:
+                inter = ct & et
+                if inter:
+                    jac = len(inter) / max(len(ct), len(et))
+                    overlap = len(inter) / min(len(ct), len(et))
+                    best = max(best, 0.55 * jac + 0.35 * overlap)
+            ratio = SequenceMatcher(None, c, e).ratio()
+            if ratio >= 0.78:
+                best = max(best, ratio * 0.90)
+    return best
+
+
+def _parse_split_line(line_str: str) -> Optional[List[float]]:
+    """
+    Parse HKJC Asian Handicap string from the BET SIDE's perspective into 1 or 2 float sub-lines.
+    Examples:
+      '0/-0.5'  -> [0.0, -0.5]
+      '-0.5/-1' -> [-0.5, -1.0]
+      '+0.5/+1' -> [0.5, 1.0]
+      '-1'      -> [-1.0]
+      '0'       -> [0.0]
+    """
+    norm = normalize_hkjc_line(line_str)
+    if not norm:
+        return None
+    parts = norm.split("/")
+    vals: List[float] = []
+    for p in parts:
+        try:
+            vals.append(float(p))
+        except ValueError:
+            return None
+    if len(vals) == 1:
+        return [vals[0], vals[0]]
+    if len(vals) == 2:
+        return [vals[0], vals[1]]
+    return None
+
+
+def compute_live_ah_status(
+    home_goals: Optional[int],
+    away_goals: Optional[int],
+    bet_side: str,
+    bet_line: str,
+    match_state: str,
+) -> Dict[str, Any]:
+    """
+    Exact HKJC Asian Handicap live status calculator:
+      - WIN       -> 🟢 贏全格
+      - HALF_WIN  -> 🟡 贏半格
+      - PUSH      -> 🟡 走盤
+      - HALF_LOSS -> 🟡 輸半格
+      - LOSS      -> 🔴 輸全格
+      - PRE       -> ⏳ 未開波
+      - UNMATCHED -> ⚪ 暫未配對比分
+    """
+    if match_state == "UNMATCHED":
+        return {"code": "UNMATCHED", "color": "slate", "label": "暫未配對比分", "detail": "免費比分源暫無此場實時數據"}
+    if match_state == "PRE" or home_goals is None or away_goals is None:
+        return {"code": "PRE", "color": "slate", "label": "未開波", "detail": "等待開賽"}
+
+    sub_lines = _parse_split_line(bet_line)
+    if not sub_lines:
+        return {"code": "UNMATCHED", "color": "slate", "label": "盤口格式異常", "detail": bet_line}
+
+    side = (bet_side or "").strip().upper()
+    team_gd = (home_goals - away_goals) if side == "HOME" else (away_goals - home_goals)
+
+    score_sum = 0
+    for ln in sub_lines:
+        adj = team_gd + ln
+        if adj > 1e-9:
+            score_sum += 1
+        elif adj < -1e-9:
+            score_sum -= 1
+
+    if score_sum == 2:
+        return {"code": "WIN", "color": "green", "label": "贏全格", "detail": "目前領先盤口，穩佔全格"}
+    if score_sum == 1:
+        return {"code": "HALF_WIN", "color": "yellow", "label": "贏半格", "detail": "目前贏半格，再入 1 球即贏全格"}
+    if score_sum == 0:
+        return {"code": "PUSH", "color": "yellow", "label": "走盤", "detail": "目前平盤退本，再入 1 球即贏"}
+    if score_sum == -1:
+        return {"code": "HALF_LOSS", "color": "yellow", "label": "輸半格", "detail": "目前輸半格，再入 1 球即可反超"}
+    return {"code": "LOSS", "color": "red", "label": "輸全格", "detail": "目前落後盤口"}
+
+
+def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
+    """
+    Parse HKJC mobile bet-slip OCR text lines (single bet or parlay e.g. 5串6 / 3串1).
+    Handles real HKJC layouts like:
+      FB0909 | 英格蘭超級聯賽
+      阿士東維拉 對 列斯聯
+      讓球
+      主[0/-0.5]@1.82
+    Also cleans common OCR artifacts like `客 [-0.5/-1]1@1.82` and `富威 -> 富咸`.
+    """
+    cleaned_lines: List[str] = []
+    for raw in lines:
+        s = (raw or "").strip()
+        if not s:
+            continue
+        # Remove spaces between CJK chars
+        s = re.sub(r"([\u4e00-\u9fff])\s+", r"\1", s)
+        s = re.sub(r"\s+([\u4e00-\u9fff])", r"\1", s)
+        s = re.sub(r"\s+", " ", s).strip()
+        if s:
+            cleaned_lines.append(s)
+
+    bet_type: Optional[str] = None
+    for s in cleaned_lines:
+        m_bt = re.search(r"過關\s*(\d+\s*串\s*\d+)", s)
+        if m_bt:
+            bet_type = f"過關 {m_bt.group(1).replace(' ', '')}"
+            break
+        m_bt2 = re.search(r"(\d+\s*串\s*\d+)", s)
+        if m_bt2:
+            bet_type = f"過關 {m_bt2.group(1).replace(' ', '')}"
+            break
+
+    legs: List[Dict[str, Any]] = []
+    cur_code: Optional[str] = None
+    cur_league: str = ""
+    cur_home: Optional[str] = None
+    cur_away: Optional[str] = None
+
+    code_re = re.compile(r"\b(FB\d{3,5})\b", re.IGNORECASE)
+    # Match lines like "主[0/-0.5]@1.82", "客 [-0.5/-1]1@1.82", "客(+0.5/+1)@1.75", "主[-1]@1.86"
+    bet_re = re.compile(
+        r"(主|客)\s*[\[\(［（]?\s*([+\-−－]?\d(?:\.5)?(?:/[+\-−－]?\d(?:\.5)?)?)\s*[\]\)］）1lI|]*\s*[@＠]\s*(\d\.\d{2})"
+    )
+
+    for s in cleaned_lines:
+        # 1. Header line with match code e.g. "FB0909 | 英格蘭超級聯賽"
+        mc = code_re.search(s)
+        if mc:
+            cur_code = mc.group(1).upper()
+            rest = s[mc.end():]
+            rest = re.sub(r"^[\s|｜/／:：\-]+", "", rest).strip()
+            if rest:
+                lg_cand = clean_hkjc_league(rest)
+                if lg_cand:
+                    cur_league = lg_cand
+            continue
+
+        # 2. Match teams line e.g. "阿士東維拉 對 列斯聯" or "阿士東維拉 vs 列斯聯"
+        if "對" in s or re.search(r"\bvs\.?\b", s, re.IGNORECASE):
+            parts = re.split(r"\s*(?:對|[vV][sS]\.?)\s*", s, maxsplit=1)
+            if len(parts) == 2:
+                ht = clean_hkjc_team(parts[0])
+                at = clean_hkjc_team(parts[1])
+                if len(ht) >= 2 and len(at) >= 2 and ht != at:
+                    cur_home, cur_away = ht, at
+                    continue
+
+        # 3. Bet line e.g. "主[0/-0.5]@1.82" or "客[-0.5/-1]1@2.06"
+        mb = bet_re.search(s)
+        if mb and cur_home and cur_away:
+            side_zh = mb.group(1)
+            raw_line = mb.group(2).replace("−", "-").replace("－", "-").replace("＋", "+")
+            norm_line = normalize_hkjc_line(raw_line)
+            try:
+                odds = round(float(mb.group(3)), 2)
+            except ValueError:
+                continue
+            if norm_line and 1.05 <= odds <= 15.0:
+                legs.append(
+                    {
+                        "match_code": cur_code,
+                        "league": cur_league or "足球賽事",
+                        "home_team": cur_home,
+                        "away_team": cur_away,
+                        "bet_side": "HOME" if side_zh == "主" else "AWAY",
+                        "bet_line": norm_line,
+                        "bet_odds": odds,
+                    }
+                )
+                # Reset per-leg fields so next leg starts cleanly
+                cur_code = None
+                cur_home = None
+                cur_away = None
+            continue
+
+        # Standalone league line without FB code (e.g. cropped top header)
+        if cur_home is None and any(k in s for k in ("聯賽", "盃", "歐霸", "歐協", "國際賽", "世盃")):
+            lg_cand = clean_hkjc_league(s)
+            if lg_cand:
+                cur_league = lg_cand
+
+    if not bet_type:
+        bet_type = "單場投注" if len(legs) == 1 else (f"過關 ({len(legs)} 場)" if len(legs) > 1 else "投注單")
+
+    return {
+        "bet_type": bet_type,
+        "legs": legs,
+    }
+
+
+def _fetch_espn_slug(slug: str, date_param: Optional[str] = None) -> List[Dict[str, Any]]:
+    cache_key = f"{slug}:{date_param or 'now'}"
+    now = time.monotonic()
+    cached = _ESPN_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _CACHE_TTL_SEC:
+        return cached[1]
+
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard"
+    params = {"dates": date_param} if date_param else None
+    out: List[Dict[str, Any]] = []
+    try:
+        resp = httpx.get(url, params=params, timeout=6.0)
+        if resp.status_code != 200:
+            _ESPN_CACHE[cache_key] = (now, [])
+            return []
+        data = resp.json()
+        for ev in data.get("events") or []:
+            comps = ev.get("competitions") or []
+            if not comps:
+                continue
+            comp = comps[0]
+            competitors = comp.get("competitors") or []
+            home_c = next((c for c in competitors if c.get("homeAway") == "home"), None)
+            away_c = next((c for c in competitors if c.get("homeAway") == "away"), None)
+            if not home_c or not away_c:
+                continue
+
+            status_obj = ev.get("status") or comp.get("status") or {}
+            st_type = status_obj.get("type") or {}
+            raw_state = str(st_type.get("state") or "pre").lower()
+            if raw_state == "in":
+                state = "LIVE"
+            elif raw_state == "post":
+                state = "FT"
+            else:
+                state = "PRE"
+
+            short_detail = str(st_type.get("shortDetail") or status_obj.get("displayClock") or "").strip()
+            display_clock = str(status_obj.get("displayClock") or "").strip()
+
+            h_score = None
+            a_score = None
+            if state in ("LIVE", "FT"):
+                try:
+                    h_score = int(str(home_c.get("score", "0")).strip())
+                    a_score = int(str(away_c.get("score", "0")).strip())
+                except ValueError:
+                    pass
+
+            ht_obj = home_c.get("team") or {}
+            at_obj = away_c.get("team") or {}
+            out.append(
+                {
+                    "espn_id": str(ev.get("id") or ""),
+                    "slug": slug,
+                    "start_iso": str(ev.get("date") or ""),
+                    "state": state,
+                    "clock": display_clock if state == "LIVE" else short_detail,
+                    "short_detail": short_detail,
+                    "home_names": [
+                        str(ht_obj.get("displayName") or ""),
+                        str(ht_obj.get("shortDisplayName") or ""),
+                        str(ht_obj.get("name") or ""),
+                    ],
+                    "away_names": [
+                        str(at_obj.get("displayName") or ""),
+                        str(at_obj.get("shortDisplayName") or ""),
+                        str(at_obj.get("name") or ""),
+                    ],
+                    "home_goals": h_score,
+                    "away_goals": a_score,
+                }
+            )
+    except Exception:
+        return []
+
+    _ESPN_CACHE[cache_key] = (now, out)
+    return out
+
+
+def fetch_live_events_for_leagues(leagues: List[str]) -> List[Dict[str, Any]]:
+    slugs: List[str] = []
+    for lg in leagues:
+        for sl in HKJC_LEAGUE_TO_ESPN.get(clean_hkjc_league(lg), []):
+            if sl not in slugs:
+                slugs.append(sl)
+    if "all" not in slugs:
+        slugs.append("all")
+
+    # Fetch default live window + yesterday UTC (for recently ended overnight matches)
+    now_utc = datetime.now(timezone.utc)
+    yest_str = (now_utc - timedelta(days=1)).strftime("%Y%m%d")
+    tasks: List[Tuple[str, Optional[str]]] = [(sl, None) for sl in slugs]
+    # Also fetch yesterday's date for specific named leagues (so overnight finished matches still match!)
+    for sl in slugs:
+        if sl != "all":
+            tasks.append((sl, yest_str))
+
+    events_by_id: Dict[str, Dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(tasks)))) as pool:
+        futs = [pool.submit(_fetch_espn_slug, sl, dp) for sl, dp in tasks]
+        for f in as_completed(futs):
+            for ev in f.result():
+                eid = ev["espn_id"]
+                if eid:
+                    # Prefer LIVE/FT over PRE if same event seen across queries
+                    prev = events_by_id.get(eid)
+                    if not prev or (prev["state"] == "PRE" and ev["state"] != "PRE"):
+                        events_by_id[eid] = ev
+    return list(events_by_id.values())
+
+
+def _match_leg_to_event(leg: Dict[str, Any], events: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    ht = str(leg.get("home_team") or "")
+    at = str(leg.get("away_team") or "")
+    pref_slugs = set(HKJC_LEAGUE_TO_ESPN.get(clean_hkjc_league(str(leg.get("league") or "")), []))
+
+    best_ev: Optional[Dict[str, Any]] = None
+    best_score = 0.0
+    for ev in events:
+        hs = _team_match_score(ht, ev["home_names"])
+        as_ = _team_match_score(at, ev["away_names"])
+        if hs < 0.45 or as_ < 0.45:
+            continue
+        score = hs + as_ + (0.15 if (pref_slugs and ev["slug"] in pref_slugs) else 0.0)
+        if score > best_score:
+            best_score = score
+            best_ev = ev
+    return best_ev if best_score >= 1.25 else None
+
+
+def _format_hk_kickoff(start_iso: str) -> Optional[str]:
+    if not start_iso:
+        return None
+    try:
+        dt = datetime.fromisoformat(start_iso.replace("Z", "+00:00"))
+        hk = dt.astimezone(timezone(timedelta(hours=8)))
+        return hk.strftime("%m/%d %H:%M")
+    except Exception:
+        return None
+
+
+def _enrich_tickets_with_live_scores(tickets: List[Dict[str, Any]]) -> Dict[str, Any]:
+    all_leagues: List[str] = []
+    for tk in tickets:
+        for lg in tk.get("legs") or []:
+            if lg.get("league"):
+                all_leagues.append(str(lg["league"]))
+
+    events = fetch_live_events_for_leagues(all_leagues) if tickets else []
+    fetched_at = datetime.now(timezone(timedelta(hours=8))).strftime("%H:%M:%S")
+
+    for tk in tickets:
+        win_cnt = half_cnt = loss_cnt = pre_cnt = unmatched_cnt = live_cnt = ft_cnt = 0
+        for leg in tk.get("legs") or []:
+            ev = _match_leg_to_event(leg, events)
+            if ev:
+                state = ev["state"]
+                hg = ev["home_goals"]
+                ag = ev["away_goals"]
+                ah = compute_live_ah_status(hg, ag, leg["bet_side"], leg["bet_line"], state)
+                leg["live"] = {
+                    "matched": True,
+                    "state": state,  # LIVE | FT | PRE
+                    "clock": ev["clock"] or ev["short_detail"],
+                    "kickoff_hk": _format_hk_kickoff(ev["start_iso"]),
+                    "home_goals": hg,
+                    "away_goals": ag,
+                    "espn_home": ev["home_names"][0],
+                    "espn_away": ev["away_names"][0],
+                    "ah_status": ah,
+                }
+                if state == "LIVE":
+                    live_cnt += 1
+                elif state == "FT":
+                    ft_cnt += 1
+            else:
+                ah = compute_live_ah_status(None, None, leg["bet_side"], leg["bet_line"], "UNMATCHED")
+                leg["live"] = {
+                    "matched": False,
+                    "state": "UNMATCHED",
+                    "clock": None,
+                    "kickoff_hk": None,
+                    "home_goals": None,
+                    "away_goals": None,
+                    "espn_home": None,
+                    "espn_away": None,
+                    "ah_status": ah,
+                }
+
+            c = leg["live"]["ah_status"]["code"]
+            if c == "WIN":
+                win_cnt += 1
+            elif c in ("HALF_WIN", "PUSH", "HALF_LOSS"):
+                half_cnt += 1
+            elif c == "LOSS":
+                loss_cnt += 1
+            elif c == "PRE":
+                pre_cnt += 1
+            else:
+                unmatched_cnt += 1
+
+        tk["summary"] = {
+            "total": len(tk.get("legs") or []),
+            "win": win_cnt,
+            "half_or_push": half_cnt,
+            "loss": loss_cnt,
+            "pre": pre_cnt,
+            "unmatched": unmatched_cnt,
+            "live_in_play": live_cnt,
+            "finished": ft_cnt,
+        }
+
+    return {
+        "fetched_at": fetched_at,
+        "tickets": tickets,
+    }
+
+
+def list_live_tickets_with_scores() -> Dict[str, Any]:
+    with db_session() as conn:
+        t_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM live_bet_tickets ORDER BY id DESC LIMIT 30"
+            ).fetchall()
+        ]
+        if not t_rows:
+            return {
+                "fetched_at": datetime.now(timezone(timedelta(hours=8))).strftime("%H:%M:%S"),
+                "tickets": [],
+            }
+        l_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM live_bet_legs ORDER BY ticket_id DESC, sort_order ASC, id ASC"
+            ).fetchall()
+        ]
+
+    legs_by_ticket: Dict[int, List[Dict[str, Any]]] = {}
+    for lr in l_rows:
+        legs_by_ticket.setdefault(int(lr["ticket_id"]), []).append(lr)
+
+    tickets: List[Dict[str, Any]] = []
+    for tr in t_rows:
+        tid = int(tr["id"])
+        tr["legs"] = legs_by_ticket.get(tid, [])
+        if tr["legs"]:
+            tickets.append(tr)
+
+    return _enrich_tickets_with_live_scores(tickets)
+
+
+def create_live_ticket_from_ocr(
+    lines: List[str],
+    filename: str = "betslip.jpg",
+    title: Optional[str] = None,
+) -> Dict[str, Any]:
+    parsed = parse_hkjc_betslip_lines(lines)
+    legs = parsed["legs"]
+    if not legs:
+        raise ValueError("未能喺截圖中辨識到馬會讓球投注場次（請確認截圖包含隊名「主 對 客」及「主/客[盤口]@賠率」）")
+
+    bet_type = parsed["bet_type"]
+    hk_now = datetime.now(timezone(timedelta(hours=8))).strftime("%m/%d %H:%M")
+    final_title = (title or "").strip() or f"{bet_type} · {hk_now}"
+
+    with db_session() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO live_bet_tickets (title, bet_type, source_image)
+            VALUES (?, ?, ?)
+            """,
+            (final_title, bet_type, filename),
+        )
+        tid = int(cur.lastrowid)
+        for idx, lg in enumerate(legs):
+            conn.execute(
+                """
+                INSERT INTO live_bet_legs (
+                    ticket_id, match_code, league, home_team, away_team,
+                    bet_side, bet_line, bet_odds, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tid,
+                    lg.get("match_code"),
+                    lg["league"],
+                    lg["home_team"],
+                    lg["away_team"],
+                    lg["bet_side"],
+                    lg["bet_line"],
+                    float(lg["bet_odds"]),
+                    idx,
+                ),
+            )
+
+    return list_live_tickets_with_scores()
+
+
+def delete_live_ticket(ticket_id: int) -> None:
+    with db_session() as conn:
+        conn.execute("DELETE FROM live_bet_legs WHERE ticket_id = ?", (ticket_id,))
+        cur = conn.execute("DELETE FROM live_bet_tickets WHERE id = ?", (ticket_id,))
+        if cur.rowcount == 0:
+            raise ValueError("搵唔到呢張追飛紀錄")
+
+
+def delete_live_leg(leg_id: int) -> None:
+    with db_session() as conn:
+        row = conn.execute("SELECT ticket_id FROM live_bet_legs WHERE id = ?", (leg_id,)).fetchone()
+        if not row:
+            raise ValueError("搵唔到呢場紀錄")
+        tid = int(row["ticket_id"])
+        conn.execute("DELETE FROM live_bet_legs WHERE id = ?", (leg_id,))
+        rem = conn.execute("SELECT COUNT(*) FROM live_bet_legs WHERE ticket_id = ?", (tid,)).fetchone()[0]
+        if int(rem) == 0:
+            conn.execute("DELETE FROM live_bet_tickets WHERE id = ?", (tid,))

@@ -422,6 +422,16 @@ export const api = {
     request<{ deleted: number }>(`/patterns/scoreboard/${logId}`, {
       method: 'DELETE',
     }),
+  getLiveBets: () => request<import('./types').LiveBetsResponse>('/live-bets'),
+  uploadLiveBetSlipOcr: (payload: { filename: string; lines: string[]; title?: string }) =>
+    request<import('./types').LiveBetsResponse>('/live-bets/from-ocr', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteLiveBetTicket: (ticketId: number) =>
+    request<{ deleted: number }>(`/live-bets/${ticketId}`, { method: 'DELETE' }),
+  deleteLiveBetLeg: (legId: number) =>
+    request<{ deleted: number }>(`/live-bets/legs/${legId}`, { method: 'DELETE' }),
   settlePatternRecord: (recordId: number, result: string, zhengFan?: string | null) =>
     request<Record<string, unknown>>(`/patterns/records/${recordId}/settle`, {
       method: 'PATCH',

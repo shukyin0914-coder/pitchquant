@@ -1451,3 +1451,58 @@ export interface HistoricalValidationResponse {
   markov_bb_pct: number;
   markov_samples: number;
 }
+
+export interface LiveBetAhStatus {
+  code: 'WIN' | 'HALF_WIN' | 'PUSH' | 'HALF_LOSS' | 'LOSS' | 'PRE' | 'UNMATCHED';
+  color: 'green' | 'yellow' | 'red' | 'slate';
+  label: string;
+  detail: string;
+}
+
+export interface LiveBetLeg {
+  id: number;
+  ticket_id: number;
+  match_code: string | null;
+  league: string;
+  home_team: string;
+  away_team: string;
+  bet_side: 'HOME' | 'AWAY';
+  bet_line: string;
+  bet_odds: number;
+  sort_order: number;
+  live: {
+    matched: boolean;
+    state: 'LIVE' | 'FT' | 'PRE' | 'UNMATCHED';
+    clock: string | null;
+    kickoff_hk: string | null;
+    home_goals: number | null;
+    away_goals: number | null;
+    espn_home: string | null;
+    espn_away: string | null;
+    ah_status: LiveBetAhStatus;
+  };
+}
+
+export interface LiveBetTicket {
+  id: number;
+  created_at: string;
+  title: string;
+  bet_type: string | null;
+  source_image: string | null;
+  legs: LiveBetLeg[];
+  summary: {
+    total: number;
+    win: number;
+    half_or_push: number;
+    loss: number;
+    pre: number;
+    unmatched: number;
+    live_in_play: number;
+    finished: number;
+  };
+}
+
+export interface LiveBetsResponse {
+  fetched_at: string;
+  tickets: LiveBetTicket[];
+}

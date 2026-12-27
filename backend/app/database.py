@@ -377,6 +377,30 @@ CREATE TABLE IF NOT EXISTS pattern_prediction_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pred_logs_date ON pattern_prediction_logs(match_date DESC);
+
+CREATE TABLE IF NOT EXISTS live_bet_tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT DEFAULT (datetime('now')),
+    title TEXT NOT NULL,
+    bet_type TEXT,
+    source_image TEXT
+);
+
+CREATE TABLE IF NOT EXISTS live_bet_legs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL,
+    match_code TEXT,
+    league TEXT NOT NULL,
+    home_team TEXT NOT NULL,
+    away_team TEXT NOT NULL,
+    bet_side TEXT NOT NULL,
+    bet_line TEXT NOT NULL,
+    bet_odds REAL NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY(ticket_id) REFERENCES live_bet_tickets(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_live_bet_legs_ticket ON live_bet_legs(ticket_id, sort_order ASC);
 """
 
 
@@ -392,7 +416,7 @@ def init_db() -> None:
     with db_session() as conn:
         if is_postgres():
             # Fast-path for serverless cold starts: 1 single roundtrip if latest schema is installed!
-            row = conn.execute("SELECT to_regclass('public.pattern_prediction_logs')").fetchone()
+            row = conn.execute("SELECT to_regclass('public.live_bet_legs')").fetchone()
             if row and row[0]:
                 return
             conn.executescript(_postgres_schema())

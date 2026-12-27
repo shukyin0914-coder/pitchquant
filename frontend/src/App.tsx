@@ -7,6 +7,7 @@ import {
   Grid3X3,
   LayoutDashboard,
   LogOut,
+  Radio,
   RefreshCw,
   Table2,
   TrendingUp,
@@ -17,13 +18,14 @@ import type { MetaResponse, OverviewResponse } from './types';
 import { OverviewView } from './components/OverviewView';
 import { SimulatorView } from './components/SimulatorView';
 import { PatternMatrixView } from './components/PatternMatrixView';
+import { LiveBetTrackerView } from './components/LiveBetTrackerView';
 import { MatchDataManagerView } from './components/MatchDataManagerView';
 import { HkjcVaultView } from './components/HkjcVaultView';
 import { ExplorerView } from './components/ExplorerView';
 import { DataLedgerView } from './components/DataLedgerView';
 import { LoginView } from './components/LoginView';
 
-type TabId = 'patterns' | 'records' | 'simulator' | 'overview' | 'explorer' | 'hkjc' | 'data';
+type TabId = 'patterns' | 'live' | 'records' | 'simulator' | 'overview' | 'explorer' | 'hkjc' | 'data';
 
 const NAV_ITEMS: {
   id: TabId;
@@ -34,6 +36,7 @@ const NAV_ITEMS: {
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
   { id: 'patterns', label: '盤路問圖', mobileLabel: '問圖', sub: 'A/B 判定 & 零誤差查盤', mobileBottom: true, icon: Grid3X3 },
+  { id: 'live', label: '即場追飛', mobileLabel: '追飛', sub: '上傳飛單 · 實時讓球生死', mobileBottom: true, icon: Radio },
   { id: 'records', label: '賽事資料庫', mobileLabel: '賽事庫', sub: '篩選 · 改 A/B · 編輯與批量', mobileBottom: true, icon: Table2 },
   { id: 'simulator', label: '模擬驗證', mobileLabel: '模擬', sub: '未來一日關聯實證', mobileBottom: true, icon: FlaskConical },
   { id: 'overview', label: '賽事總覽', mobileLabel: '總覽', sub: '30聯賽積分 & 走勢', mobileBottom: true, icon: LayoutDashboard },
@@ -274,6 +277,7 @@ export default function App() {
           )}
 
           {activeTab === 'patterns' && <PatternMatrixView />}
+          {activeTab === 'live' && <LiveBetTrackerView />}
           {activeTab === 'records' && <MatchDataManagerView />}
           {activeTab === 'simulator' && <SimulatorView />}
           {activeTab === 'overview' && (
@@ -312,7 +316,7 @@ export default function App() {
 
       {/* Mobile Bottom Tab Bar */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#0b1120]/95 backdrop-blur-lg border-t border-slate-800/90 safe-pb">
-        <div className="grid grid-cols-6 px-1 pt-1.5">
+        <div className="grid grid-cols-7 px-0.5 pt-1.5">
           {NAV_ITEMS.filter((i) => i.mobileBottom).map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

@@ -25,6 +25,12 @@ from .auth import (
 )
 from .config import AVAILABLE_SEASONS, DEFAULT_LEAGUES, DEFAULT_SEASONS, LEAGUES, SCREENSHOTS_DIR, SEASON_LABELS, STATIC_DIR
 from .database import db_session, init_db, is_postgres
+from .live_tracker import (
+    create_live_ticket_from_ocr,
+    delete_live_leg,
+    delete_live_ticket,
+    list_live_tickets_with_scores,
+)
 from .hkjc_vault import (
     delete_hkjc_fixture,
     export_hkjc_vault_csv,
@@ -1161,6 +1167,47 @@ def remove_pattern_scoreboard_item(log_id: int) -> Dict[str, int]:
     try:
         delete_prediction_log(log_id)
         return {"deleted": log_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+class LiveBetSlipOcrRequest(BaseModel):
+    filename: str = "betslip.jpg"
+    lines: List[str]
+    title: Optional[str] = None
+
+
+@app.get("/api/live-bets")
+def get_live_bets() -> Dict[str, Any]:
+    return list_live_tickets_with_scores()
+
+
+@app.post("/api/live-bets/from-ocr")
+def add_live_bet_from_ocr(req: LiveBetSlipOcrRequest) -> Dict[str, Any]:
+    try:
+        return create_live_ticket_from_ocr(
+            lines=req.lines,
+            filename=req.filename,
+            title=req.title,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/live-bets/{ticket_id}")
+def remove_live_bet_ticket(ticket_id: int) -> Dict[str, int]:
+    try:
+        delete_live_ticket(ticket_id)
+        return {"deleted": ticket_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/live-bets/legs/{leg_id}")
+def remove_live_bet_leg(leg_id: int) -> Dict[str, int]:
+    try:
+        delete_live_leg(leg_id)
+        return {"deleted": leg_id}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 

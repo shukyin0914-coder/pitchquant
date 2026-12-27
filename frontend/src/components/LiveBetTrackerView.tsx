@@ -1,0 +1,380 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Camera, Clock, Radio, RefreshCw, Trash2 } from 'lucide-react';
+import { api } from '../api';
+import { extractBetSlipLinesInBrowser } from '../browserOcr';
+import type { LiveBetAhStatus, LiveBetsResponse } from '../types';
+
+export const LiveBetTrackerView: React.FC = () => {
+  const [data, setData] = useState<LiveBetsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [ocrStatus, setOcrStatus] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [pollSeconds, setPollSeconds] = useState<number>(30); // 30s | 60s | 0 (paused)
+
+  const loadLiveBets = useCallback(async (silent = false) => {
+    if (!silent) setRefreshing(true);
+    try {
+      const res = await api.getLiveBets();
+      setData(res);
+      setError(null);
+    } catch (err) {
+      if (!silent) {
+        setError(err instanceof Error ? err.message : '拉取實時比分失敗');
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadLiveBets(false);
+  }, [loadLiveBets]);
+
+  useEffect(() => {
+    if (!pollSeconds || pollSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      loadLiveBets(true);
+    }, pollSeconds * 1000);
+    return () => window.clearInterval(timer);
+  }, [pollSeconds, loadLiveBets]);
+
+  const handleUploadSlip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    setError(null);
+    setOcrStatus('正在讀取馬會投注飛截圖...');
+    try {
+      const { filename, lines } = await extractBetSlipLinesInBrowser(file, setOcrStatus);
+      setOcrStatus('正在解析場次並拉取實時比分...');
+      const updated = await api.uploadLiveBetSlipOcr({ filename, lines });
+      setData(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '讀單失敗，請確認截圖清晰顯示隊名及讓球盤口賠率');
+    } finally {
+      setUploading(false);
+      setOcrStatus('');
+      e.target.value = '';
+    }
+  };
+
+  const handleDeleteTicket = async (ticketId: number) => {
+    try {
+      await api.deleteLiveBetTicket(ticketId);
+      setData((prev) =>
+        prev ? { ...prev, tickets: prev.tickets.filter((t) => t.id !== ticketId) } : prev
+      );
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDeleteLeg = async (ticketId: number, legId: number) => {
+    try {
+      await api.deleteLiveBetLeg(legId);
+      setData((prev) => {
+        if (!prev) return prev;
+        const nextTickets = prev.tickets
+          .map((t) =>
+            t.id === ticketId ? { ...t, legs: t.legs.filter((l) => l.id !== legId) } : t
+          )
+          .filter((t) => t.legs.length > 0);
+        return { ...prev, tickets: nextTickets };
+      });
+      loadLiveBets(true);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const renderStatusPill = (st: LiveBetAhStatus) => {
+    if (st.color === 'green') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/55 text-emerald-200 text-xs font-black shrink-0">
+          🟢 {st.label}
+        </span>
+      );
+    }
+    if (st.color === 'yellow') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400/55 text-amber-200 text-xs font-black shrink-0">
+          🟡 {st.label}
+        </span>
+      );
+    }
+    if (st.color === 'red') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-500/20 border border-rose-500/55 text-rose-200 text-xs font-black shrink-0">
+          🔴 {st.label}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-300 text-xs font-bold shrink-0">
+        {st.code === 'PRE' ? '⏳' : '⚪'} {st.label}
+      </span>
+    );
+  };
+
+  const tickets = data?.tickets || [];
+
+  return (
+    <div className="space-y-4">
+      {/* Top Upload & Live Polling Control Card */}
+      <div className="bg-gradient-to-br from-[#132236] via-[#121826] to-[#0d1320] border border-emerald-500/35 rounded-2xl p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-black text-emerald-300 inline-flex items-center gap-2">
+              <Radio className="w-5 h-5" /> 即場追飛（實時比分 · 讓球生死）
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              上傳你張馬會單場／過關飛截圖，自動讀單並每 30–60 秒實時計算每場讓球贏全／半格／走盤／輸全，方便決定派彩快。
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 font-bold">
+              {[
+                { sec: 30, label: '30秒' },
+                { sec: 60, label: '60秒' },
+                { sec: 0, label: '暫停' },
+              ].map((opt) => (
+                <button
+                  key={opt.sec}
+                  type="button"
+                  onClick={() => setPollSeconds(opt.sec)}
+                  className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                    pollSeconds === opt.sec
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/45'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => loadLiveBets(false)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold cursor-pointer touch-manipulation"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              更新
+            </button>
+          </div>
+        </div>
+
+        <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#00d084] hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition shadow-lg shadow-emerald-500/20 touch-manipulation">
+          <Camera className="w-4 h-4" />
+          {uploading ? ocrStatus || '正在讀取飛單...' : '📸 上傳馬會投注飛截圖（單場 / 過關自動讀單）'}
+          <input
+            type="file"
+            accept="image/*"
+            disabled={uploading}
+            onChange={handleUploadSlip}
+            className="hidden"
+          />
+        </label>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>🟢 贏全格</span>
+            <span>·</span>
+            <span>🟡 贏半／走盤／輸半</span>
+            <span>·</span>
+            <span>🔴 輸全格</span>
+          </div>
+          {data?.fetched_at && (
+            <span className="num text-slate-500">最後更新：{data.fetched_at}</span>
+          )}
+        </div>
+
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs">
+            ⚠️ {error}
+          </div>
+        )}
+      </div>
+
+      {/* Live Tickets List */}
+      {loading && !data ? (
+        <div className="py-12 text-center text-xs text-slate-400">載入實時比分中...</div>
+      ) : tickets.length === 0 ? (
+        <div className="bg-[#121826] border border-slate-800 rounded-2xl p-8 text-center space-y-2">
+          <div className="text-sm font-black text-slate-200">暫未上傳任何追飛截圖</div>
+          <div className="text-xs text-slate-400">
+            撳上面綠色掣上傳你買咗嘅馬會飛（例如 5 串 6、3 串 1 或單場讓球飛），系統會自動讀單並幫你實時 Mon 實入球同讓球狀態。
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {tickets.map((tk) => {
+            const s = tk.summary;
+            return (
+              <div
+                key={tk.id}
+                className="bg-[#121826] border border-slate-800 rounded-2xl overflow-hidden"
+              >
+                {/* Ticket Header & Live Survival Strip */}
+                <div className="px-4 py-3 bg-[#151e30] border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-black text-slate-100">{tk.title}</span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold num">
+                      共 {s.total} 場
+                    </span>
+                    {s.live_in_play > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/45 text-rose-200 text-[11px] font-black num">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                        {s.live_in_play} 場進行中
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-black num">
+                    {s.win > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                        🟢 贏全 {s.win}
+                      </span>
+                    )}
+                    {s.half_or_push > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-200 border border-amber-400/45">
+                        🟡 半/走 {s.half_or_push}
+                      </span>
+                    )}
+                    {s.loss > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                        🔴 輸全 {s.loss}
+                      </span>
+                    )}
+                    {s.pre > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300">
+                        ⏳ 未開 {s.pre}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTicket(tk.id)}
+                      title="刪除整張飛"
+                      className="p-1.5 rounded-lg bg-[#0a0e17] border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 cursor-pointer touch-manipulation"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Individual Legs */}
+                <div className="divide-y divide-slate-800/80">
+                  {tk.legs.map((leg) => {
+                    const lv = leg.live;
+                    const st = lv.ah_status;
+                    const isLive = lv.state === 'LIVE';
+                    const isFt = lv.state === 'FT';
+                    const isPre = lv.state === 'PRE';
+                    const hasScore = lv.home_goals !== null && lv.away_goals !== null;
+
+                    const rowTint =
+                      st.color === 'green'
+                        ? 'bg-emerald-500/[0.04]'
+                        : st.color === 'yellow'
+                        ? 'bg-amber-500/[0.04]'
+                        : st.color === 'red'
+                        ? 'bg-rose-500/[0.05]'
+                        : '';
+
+                    return (
+                      <div
+                        key={leg.id}
+                        className={`p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 ${rowTint}`}
+                      >
+                        {/* Left: Match info + bet pick */}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                            {leg.match_code && (
+                              <span className="num font-bold text-slate-500">{leg.match_code}</span>
+                            )}
+                            <span className="font-semibold text-slate-300">{leg.league}</span>
+                            {isLive ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/45 text-rose-200 font-black num text-[10px]">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                                {lv.clock || '進行中'}
+                              </span>
+                            ) : isFt ? (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-black num text-[10px]">
+                                {lv.clock || 'FT 完場'}
+                              </span>
+                            ) : isPre ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/12 border border-sky-500/30 text-sky-300 font-bold num text-[10px]">
+                                <Clock className="w-3 h-3" /> {lv.kickoff_hk || '未開波'}
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-500 text-[10px]">
+                                暫未配對即時比分
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-sm font-black text-slate-100">
+                            <span className={leg.bet_side === 'HOME' ? 'text-emerald-300' : ''}>
+                              {leg.home_team}
+                            </span>
+                            <span className="text-slate-500 font-normal text-xs mx-1.5">vs</span>
+                            <span className={leg.bet_side === 'AWAY' ? 'text-sky-300' : ''}>
+                              {leg.away_team}
+                            </span>
+                          </div>
+
+                          <div className="text-xs font-bold num">
+                            <span
+                              className={
+                                leg.bet_side === 'HOME' ? 'text-emerald-300' : 'text-sky-300'
+                              }
+                            >
+                              已買：{leg.bet_side === 'HOME' ? '主' : '客'} [{leg.bet_line}] @{Number(leg.bet_odds).toFixed(2)}
+                            </span>
+                            {st.detail && (isLive || isFt) && (
+                              <span className="text-[11px] font-normal text-slate-400 ml-2">
+                                · {st.detail}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Right: Live Score + Handicap Status Pill + Delete */}
+                        <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                          <div className="px-3 py-1.5 rounded-xl bg-[#0a0e17] border border-slate-800 min-w-[74px] text-center num">
+                            {hasScore ? (
+                              <span className="text-lg font-black text-slate-100 tracking-wider">
+                                {lv.home_goals} <span className="text-slate-500">-</span> {lv.away_goals}
+                              </span>
+                            ) : (
+                              <span className="text-sm font-bold text-slate-500">- : -</span>
+                            )}
+                          </div>
+
+                          {renderStatusPill(st)}
+
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteLeg(tk.id, leg.id)}
+                            title="移除此場"
+                            className="p-1.5 rounded-lg bg-[#0a0e17] border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-500/40 cursor-pointer touch-manipulation"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

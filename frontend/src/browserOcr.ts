@@ -540,3 +540,55 @@ export function extractOcrAndColorGridInBrowser(
   workerQueue = task.catch(() => undefined);
   return task;
 }
+
+/**
+ * Fast single-column OCR specifically tuned for HKJC bet slip screenshots (單場 / 過關 e.g. 5串6).
+ * Preserves crisp text lines like "FB0909 | 英格蘭超級聯賽", "阿士東維拉 對 列斯聯", "主[0/-0.5]@1.82".
+ */
+export function extractBetSlipLinesInBrowser(
+  file: File,
+  onStatus?: (msg: string) => void
+): Promise<{ filename: string; lines: string[] }> {
+  const task = workerQueue.then(async () => {
+    activeStatusCb = onStatus || null;
+    try {
+      const { img, cleanup } = await loadImageFromFile(file);
+      let slipCanvas: HTMLCanvasElement;
+      try {
+        // Full-width crisp grayscale canvas (handles both light & dark mode screenshots)
+        slipCanvas = buildCroppedCleanCanvas(img, 0.0, 1.0, 960);
+      } finally {
+        cleanup();
+      }
+
+      const zhWorker = await getZhWorker(onStatus);
+      const Tesseract = await import('tesseract.js');
+      try {
+        await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK });
+        const res = await zhWorker.recognize(slipCanvas, {}, { blocks: true });
+        const lines: string[] = [];
+        for (const block of res.data.blocks || []) {
+          for (const para of block.paragraphs || []) {
+            for (const line of para.lines || []) {
+              const txt = cleanZhLineText(line.text || '');
+              if (txt && line.confidence >= 25) {
+                lines.push(txt);
+              }
+            }
+          }
+        }
+        return {
+          filename: file.name || 'betslip.jpg',
+          lines,
+        };
+      } finally {
+        await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_COLUMN });
+      }
+    } finally {
+      activeStatusCb = null;
+    }
+  });
+
+  workerQueue = task.catch(() => undefined);
+  return task;
+}
