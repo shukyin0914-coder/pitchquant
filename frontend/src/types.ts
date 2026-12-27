@@ -1483,9 +1483,12 @@ export interface LiveBetLeg {
   };
 }
 
+export type LiveBetOwner = 'Leo' | 'Hints';
+
 export interface LiveBetTicket {
   id: number;
   created_at: string;
+  owner: LiveBetOwner;
   title: string;
   bet_type: string | null;
   source_image: string | null;
@@ -1504,5 +1507,10 @@ export interface LiveBetTicket {
 
 export interface LiveBetsResponse {
   fetched_at: string;
+  owner_counts?: {
+    Leo: number;
+    Hints: number;
+    ALL: number;
+  };
   tickets: LiveBetTicket[];
 }

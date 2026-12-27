@@ -30,6 +30,7 @@ from .live_tracker import (
     delete_live_leg,
     delete_live_ticket,
     list_live_tickets_with_scores,
+    update_live_ticket_owner,
 )
 from .hkjc_vault import (
     delete_hkjc_fixture,
@@ -1175,11 +1176,16 @@ class LiveBetSlipOcrRequest(BaseModel):
     filename: str = "betslip.jpg"
     lines: List[str]
     title: Optional[str] = None
+    owner: str = "Leo"
+
+
+class LiveBetOwnerRequest(BaseModel):
+    owner: str = "Leo"
 
 
 @app.get("/api/live-bets")
-def get_live_bets() -> Dict[str, Any]:
-    return list_live_tickets_with_scores()
+def get_live_bets(owner: Optional[str] = None) -> Dict[str, Any]:
+    return list_live_tickets_with_scores(owner=owner)
 
 
 @app.post("/api/live-bets/from-ocr")
@@ -1189,9 +1195,18 @@ def add_live_bet_from_ocr(req: LiveBetSlipOcrRequest) -> Dict[str, Any]:
             lines=req.lines,
             filename=req.filename,
             title=req.title,
+            owner=req.owner,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.patch("/api/live-bets/{ticket_id}/owner")
+def change_live_bet_owner(ticket_id: int, req: LiveBetOwnerRequest) -> Dict[str, Any]:
+    try:
+        return update_live_ticket_owner(ticket_id, req.owner)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.delete("/api/live-bets/{ticket_id}")

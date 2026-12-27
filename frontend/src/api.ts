@@ -422,11 +422,19 @@ export const api = {
     request<{ deleted: number }>(`/patterns/scoreboard/${logId}`, {
       method: 'DELETE',
     }),
-  getLiveBets: () => request<import('./types').LiveBetsResponse>('/live-bets'),
-  uploadLiveBetSlipOcr: (payload: { filename: string; lines: string[]; title?: string }) =>
+  getLiveBets: (owner?: 'Leo' | 'Hints' | 'ALL') => {
+    const suffix = owner && owner !== 'ALL' ? `?owner=${encodeURIComponent(owner)}` : '';
+    return request<import('./types').LiveBetsResponse>(`/live-bets${suffix}`);
+  },
+  uploadLiveBetSlipOcr: (payload: { filename: string; lines: string[]; title?: string; owner: 'Leo' | 'Hints' }) =>
     request<import('./types').LiveBetsResponse>('/live-bets/from-ocr', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  updateLiveBetOwner: (ticketId: number, owner: 'Leo' | 'Hints') =>
+    request<{ id: number; owner: 'Leo' | 'Hints' }>(`/live-bets/${ticketId}/owner`, {
+      method: 'PATCH',
+      body: JSON.stringify({ owner }),
     }),
   deleteLiveBetTicket: (ticketId: number) =>
     request<{ deleted: number }>(`/live-bets/${ticketId}`, { method: 'DELETE' }),

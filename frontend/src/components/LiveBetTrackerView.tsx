@@ -1,10 +1,29 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Camera, Clock, Radio, RefreshCw, Trash2 } from 'lucide-react';
+import { Camera, Clock, Radio, RefreshCw, Trash2, User } from 'lucide-react';
 import { api } from '../api';
 import { extractBetSlipLinesInBrowser } from '../browserOcr';
-import type { LiveBetAhStatus, LiveBetsResponse } from '../types';
+import type { LiveBetAhStatus, LiveBetOwner, LiveBetsResponse } from '../types';
+
+type OwnerTab = LiveBetOwner | 'ALL';
 
 export const LiveBetTrackerView: React.FC = () => {
+  const [ownerTab, setOwnerTab] = useState<OwnerTab>(() => {
+    try {
+      const saved = localStorage.getItem('pq_live_owner');
+      if (saved === 'Leo' || saved === 'Hints' || saved === 'ALL') return saved;
+      return 'Leo';
+    } catch {
+      return 'Leo';
+    }
+  });
+  const [uploadOwner, setUploadOwner] = useState<LiveBetOwner>(() => {
+    try {
+      const saved = localStorage.getItem('pq_live_owner');
+      return saved === 'Hints' ? 'Hints' : 'Leo';
+    } catch {
+      return 'Leo';
+    }
+  });
   const [data, setData] = useState<LiveBetsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -13,21 +32,36 @@ export const LiveBetTrackerView: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [pollSeconds, setPollSeconds] = useState<number>(30); // 30s | 60s | 0 (paused)
 
-  const loadLiveBets = useCallback(async (silent = false) => {
-    if (!silent) setRefreshing(true);
-    try {
-      const res = await api.getLiveBets();
-      setData(res);
-      setError(null);
-    } catch (err) {
-      if (!silent) {
-        setError(err instanceof Error ? err.message : '拉取實時比分失敗');
-      }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+  const handleSelectOwnerTab = (next: OwnerTab) => {
+    setOwnerTab(next);
+    if (next === 'Leo' || next === 'Hints') {
+      setUploadOwner(next);
     }
-  }, []);
+    try {
+      localStorage.setItem('pq_live_owner', next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const loadLiveBets = useCallback(
+    async (silent = false) => {
+      if (!silent) setRefreshing(true);
+      try {
+        const res = await api.getLiveBets(ownerTab);
+        setData(res);
+        setError(null);
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof Error ? err.message : '拉取實時比分失敗');
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [ownerTab]
+  );
 
   useEffect(() => {
     loadLiveBets(false);
@@ -41,6 +75,8 @@ export const LiveBetTrackerView: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [pollSeconds, loadLiveBets]);
 
+  const targetOwner: LiveBetOwner = ownerTab === 'ALL' ? uploadOwner : ownerTab;
+
   const handleUploadSlip = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -49,9 +85,9 @@ export const LiveBetTrackerView: React.FC = () => {
     setOcrStatus('正在讀取馬會投注飛截圖...');
     try {
       const { filename, lines } = await extractBetSlipLinesInBrowser(file, setOcrStatus);
-      setOcrStatus('正在解析場次並拉取實時比分...');
-      const updated = await api.uploadLiveBetSlipOcr({ filename, lines });
-      setData(updated);
+      setOcrStatus(`正在解析場次（存入 ${targetOwner}）並拉取實時比分...`);
+      await api.uploadLiveBetSlipOcr({ filename, lines, owner: targetOwner });
+      await loadLiveBets(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : '讀單失敗，請確認截圖清晰顯示隊名及讓球盤口賠率');
     } finally {
@@ -61,12 +97,23 @@ export const LiveBetTrackerView: React.FC = () => {
     }
   };
 
+  const handleSwitchTicketOwner = async (ticketId: number, currentOwner: LiveBetOwner) => {
+    const nextOwner: LiveBetOwner = currentOwner === 'Leo' ? 'Hints' : 'Leo';
+    try {
+      await api.updateLiveBetOwner(ticketId, nextOwner);
+      await loadLiveBets(true);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
   const handleDeleteTicket = async (ticketId: number) => {
     try {
       await api.deleteLiveBetTicket(ticketId);
       setData((prev) =>
         prev ? { ...prev, tickets: prev.tickets.filter((t) => t.id !== ticketId) } : prev
       );
+      loadLiveBets(true);
     } catch (err) {
       console.error(err);
     }
@@ -120,9 +167,54 @@ export const LiveBetTrackerView: React.FC = () => {
   };
 
   const tickets = data?.tickets || [];
+  const counts = data?.owner_counts || { Leo: 0, Hints: 0, ALL: tickets.length };
 
   return (
     <div className="space-y-4">
+      {/* User Switcher: Leo | Hints | ALL */}
+      <div className="grid grid-cols-3 gap-1.5 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
+        {(
+          [
+            {
+              id: 'Leo' as OwnerTab,
+              label: 'Leo',
+              cnt: counts.Leo,
+              activeCls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/60',
+            },
+            {
+              id: 'Hints' as OwnerTab,
+              label: 'Hints',
+              cnt: counts.Hints,
+              activeCls: 'bg-sky-500/20 text-sky-200 border-sky-400/60',
+            },
+            {
+              id: 'ALL' as OwnerTab,
+              label: '全部',
+              cnt: counts.ALL,
+              activeCls: 'bg-amber-500/20 text-amber-200 border-amber-400/55',
+            },
+          ] as const
+        ).map((u) => {
+          const active = ownerTab === u.id;
+          return (
+            <button
+              key={u.id}
+              type="button"
+              onClick={() => handleSelectOwnerTab(u.id)}
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs sm:text-sm font-black border cursor-pointer touch-manipulation transition ${
+                active
+                  ? u.activeCls
+                  : 'text-slate-400 border-transparent hover:text-slate-200 hover:bg-slate-800/40'
+              }`}
+            >
+              <User className="w-4 h-4 shrink-0" />
+              <span>{u.label}</span>
+              <span className="num text-[11px] opacity-85">({u.cnt})</span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Top Upload & Live Polling Control Card */}
       <div className="bg-gradient-to-br from-[#132236] via-[#121826] to-[#0d1320] border border-emerald-500/35 rounded-2xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -168,9 +260,39 @@ export const LiveBetTrackerView: React.FC = () => {
           </div>
         </div>
 
-        <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#00d084] hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition shadow-lg shadow-emerald-500/20 touch-manipulation">
+        {ownerTab === 'ALL' && (
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-slate-400 font-bold">上傳存入：</span>
+            {(['Leo', 'Hints'] as const).map((u) => (
+              <button
+                key={u}
+                type="button"
+                onClick={() => setUploadOwner(u)}
+                className={`px-2.5 py-1 rounded-lg font-black border cursor-pointer touch-manipulation transition ${
+                  uploadOwner === u
+                    ? u === 'Leo'
+                      ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60'
+                      : 'bg-sky-500/25 text-sky-200 border-sky-400/60'
+                    : 'bg-[#0a0e17] text-slate-400 border-slate-800 hover:text-slate-200'
+                }`}
+              >
+                {u}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <label
+          className={`w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-black text-sm cursor-pointer transition shadow-lg touch-manipulation ${
+            targetOwner === 'Hints'
+              ? 'bg-sky-400 hover:bg-sky-300 text-slate-950 shadow-sky-500/20'
+              : 'bg-[#00d084] hover:bg-emerald-400 text-slate-950 shadow-emerald-500/20'
+          }`}
+        >
           <Camera className="w-4 h-4" />
-          {uploading ? ocrStatus || '正在讀取飛單...' : '📸 上傳馬會投注飛截圖（單場 / 過關自動讀單）'}
+          {uploading
+            ? ocrStatus || '正在讀取飛單...'
+            : `📸 上傳馬會投注飛截圖（存入 ${targetOwner}）`}
           <input
             type="file"
             accept="image/*"
@@ -205,9 +327,11 @@ export const LiveBetTrackerView: React.FC = () => {
         <div className="py-12 text-center text-xs text-slate-400">載入實時比分中...</div>
       ) : tickets.length === 0 ? (
         <div className="bg-[#121826] border border-slate-800 rounded-2xl p-8 text-center space-y-2">
-          <div className="text-sm font-black text-slate-200">暫未上傳任何追飛截圖</div>
+          <div className="text-sm font-black text-slate-200">
+            {ownerTab === 'ALL' ? '暫未上傳任何追飛截圖' : `${ownerTab} 暫未上傳任何追飛截圖`}
+          </div>
           <div className="text-xs text-slate-400">
-            撳上面綠色掣上傳你買咗嘅馬會飛（例如 5 串 6、3 串 1 或單場讓球飛），系統會自動讀單並幫你實時 Mon 實入球同讓球狀態。
+            撳上面掣上傳買咗嘅馬會飛（例如 5 串 6、3 串 1 或單場讓球飛），系統會自動讀單並實時 Mon 實入球同讓球狀態。
           </div>
         </div>
       ) : (
@@ -222,6 +346,18 @@ export const LiveBetTrackerView: React.FC = () => {
                 {/* Ticket Header & Live Survival Strip */}
                 <div className="px-4 py-3 bg-[#151e30] border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchTicketOwner(tk.id, tk.owner)}
+                      title="撳一下切換此飛歸屬（Leo ⇄ Hints）"
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-black border cursor-pointer touch-manipulation transition ${
+                        tk.owner === 'Hints'
+                          ? 'bg-sky-500/20 text-sky-200 border-sky-400/55 hover:bg-sky-500/30'
+                          : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/55 hover:bg-emerald-500/30'
+                      }`}
+                    >
+                      👤 {tk.owner} ⇄
+                    </button>
                     <span className="text-sm font-black text-slate-100">{tk.title}</span>
                     <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold num">
                       共 {s.total} 場

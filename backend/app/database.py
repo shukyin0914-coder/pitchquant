@@ -381,6 +381,7 @@ CREATE INDEX IF NOT EXISTS idx_pred_logs_date ON pattern_prediction_logs(match_d
 CREATE TABLE IF NOT EXISTS live_bet_tickets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT DEFAULT (datetime('now')),
+    owner TEXT NOT NULL DEFAULT 'Leo',
     title TEXT NOT NULL,
     bet_type TEXT,
     source_image TEXT
@@ -416,14 +417,20 @@ def init_db() -> None:
     with db_session() as conn:
         if is_postgres():
             # Fast-path for serverless cold starts: 1 single roundtrip if latest schema is installed!
-            row = conn.execute("SELECT to_regclass('public.live_bet_legs')").fetchone()
+            row = conn.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='live_bet_tickets' AND column_name='owner'"
+            ).fetchone()
             if row and row[0]:
                 return
             conn.executescript(_postgres_schema())
+            conn.execute("ALTER TABLE live_bet_tickets ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT 'Leo'")
             conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
             conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
         else:
             conn.executescript(_SQLITE_SCHEMA)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(live_bet_tickets)").fetchall()}
+            if "owner" not in cols:
+                conn.execute("ALTER TABLE live_bet_tickets ADD COLUMN owner TEXT NOT NULL DEFAULT 'Leo'")
             conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
             conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
 

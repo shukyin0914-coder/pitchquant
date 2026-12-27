@@ -671,17 +671,28 @@ def _enrich_tickets_with_live_scores(tickets: List[Dict[str, Any]]) -> Dict[str,
     }
 
 
-def list_live_tickets_with_scores() -> Dict[str, Any]:
+ALLOWED_LIVE_OWNERS = ("Leo", "Hints")
+
+
+def normalize_live_owner(owner: Optional[str]) -> str:
+    s = (owner or "").strip().lower()
+    if s == "hints":
+        return "Hints"
+    return "Leo"
+
+
+def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]:
     with db_session() as conn:
         t_rows = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM live_bet_tickets ORDER BY id DESC LIMIT 30"
+                "SELECT * FROM live_bet_tickets ORDER BY id DESC LIMIT 60"
             ).fetchall()
         ]
         if not t_rows:
             return {
                 "fetched_at": datetime.now(timezone(timedelta(hours=8))).strftime("%H:%M:%S"),
+                "owner_counts": {"Leo": 0, "Hints": 0, "ALL": 0},
                 "tickets": [],
             }
         l_rows = [
@@ -695,26 +706,39 @@ def list_live_tickets_with_scores() -> Dict[str, Any]:
     for lr in l_rows:
         legs_by_ticket.setdefault(int(lr["ticket_id"]), []).append(lr)
 
+    owner_filter = (owner or "ALL").strip()
+    owner_counts = {"Leo": 0, "Hints": 0, "ALL": 0}
     tickets: List[Dict[str, Any]] = []
     for tr in t_rows:
         tid = int(tr["id"])
-        tr["legs"] = legs_by_ticket.get(tid, [])
-        if tr["legs"]:
+        legs = legs_by_ticket.get(tid, [])
+        if not legs:
+            continue
+        norm_owner = normalize_live_owner(tr.get("owner"))
+        tr["owner"] = norm_owner
+        tr["legs"] = legs
+        owner_counts[norm_owner] = owner_counts.get(norm_owner, 0) + 1
+        owner_counts["ALL"] += 1
+        if owner_filter.upper() == "ALL" or norm_owner.lower() == owner_filter.lower():
             tickets.append(tr)
 
-    return _enrich_tickets_with_live_scores(tickets)
+    out = _enrich_tickets_with_live_scores(tickets)
+    out["owner_counts"] = owner_counts
+    return out
 
 
 def create_live_ticket_from_ocr(
     lines: List[str],
     filename: str = "betslip.jpg",
     title: Optional[str] = None,
+    owner: Optional[str] = "Leo",
 ) -> Dict[str, Any]:
     parsed = parse_hkjc_betslip_lines(lines)
     legs = parsed["legs"]
     if not legs:
         raise ValueError("未能喺截圖中辨識到馬會讓球投注場次（請確認截圖包含隊名「主 對 客」及「主/客[盤口]@賠率」）")
 
+    norm_owner = normalize_live_owner(owner)
     bet_type = parsed["bet_type"]
     hk_now = datetime.now(timezone(timedelta(hours=8))).strftime("%m/%d %H:%M")
     final_title = (title or "").strip() or f"{bet_type} · {hk_now}"
@@ -722,10 +746,10 @@ def create_live_ticket_from_ocr(
     with db_session() as conn:
         cur = conn.execute(
             """
-            INSERT INTO live_bet_tickets (title, bet_type, source_image)
-            VALUES (?, ?, ?)
+            INSERT INTO live_bet_tickets (owner, title, bet_type, source_image)
+            VALUES (?, ?, ?, ?)
             """,
-            (final_title, bet_type, filename),
+            (norm_owner, final_title, bet_type, filename),
         )
         tid = int(cur.lastrowid)
         for idx, lg in enumerate(legs):
@@ -749,7 +773,19 @@ def create_live_ticket_from_ocr(
                 ),
             )
 
-    return list_live_tickets_with_scores()
+    return list_live_tickets_with_scores(owner=norm_owner)
+
+
+def update_live_ticket_owner(ticket_id: int, owner: str) -> Dict[str, Any]:
+    norm_owner = normalize_live_owner(owner)
+    with db_session() as conn:
+        cur = conn.execute(
+            "UPDATE live_bet_tickets SET owner = ? WHERE id = ?",
+            (norm_owner, ticket_id),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("搵唔到呢張追飛紀錄")
+    return {"id": ticket_id, "owner": norm_owner}
 
 
 def delete_live_ticket(ticket_id: int) -> None:
