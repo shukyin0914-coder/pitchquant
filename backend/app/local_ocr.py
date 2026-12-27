@@ -622,11 +622,11 @@ def parse_hkjc_from_ocr_payload(
         elif (
             not expect_annotations
             and len(non_time_left) == 2
-            and abs(non_time_left[0]["y"] - odds_y) <= row_step * 0.25
-            and abs(non_time_left[1]["y"] - odds_y) <= row_step * 0.25
+            and abs(non_time_left[0]["y"] - odds_y) <= row_step * 0.32
+            and abs(non_time_left[1]["y"] - odds_y) <= row_step * 0.32
         ):
             # Pre-match Ask-Image fallback when faint grey league header dropped out on compressed screenshot
-            league = "未知聯賽"
+            league = records[-1]["league"] if records else "未知聯賽"
             home_team = clean_hkjc_team(non_time_left[0]["text"])
             away_team = clean_hkjc_team(non_time_left[1]["text"])
             if is_corrupted_text(home_team) or is_corrupted_text(away_team) or home_team == away_team:

@@ -308,6 +308,85 @@ export function extractOcrAndColorGridInBrowser(
         }
       }
 
+      // Compute dynamic rowStep once for both right-column line rescue & left-column team rescue
+      let rowStep = 0.105;
+      if (oddsAnchors.length >= 2) {
+        let minGap = 1.0;
+        for (let i = 0; i < oddsAnchors.length - 1; i++) {
+          const g = oddsAnchors[i + 1] - oddsAnchors[i];
+          if (g > 0.04 && g < minGap) minGap = g;
+        }
+        if (minGap < 1.0) rowStep = Math.max(0.082, Math.min(0.145, minGap));
+      }
+
+      // Pass 1b: Right-Column Handicap Line Rescue (catches short lines like [-1] / [+1] / [0] dropped by PSM 11!)
+      const looksLikeLine = (raw: string): boolean => {
+        const s = raw.replace(/[\[\]()（）\s]/g, '');
+        return /^[+-]?\d(?:\.5)?(?:\/[+-]?\d(?:\.5)?)?$/.test(s);
+      };
+      if (oddsAnchors.length > 0) {
+        const missingLineAnchors: number[] = [];
+        for (const oy of oddsAnchors) {
+          const hasLine = texts.some(
+            (t) =>
+              t.x >= 0.44 &&
+              t.x <= 0.96 &&
+              t.y >= oy - rowStep * 0.42 &&
+              t.y <= oy - 0.004 &&
+              looksLikeLine(t.text)
+          );
+          if (!hasLine) missingLineAnchors.push(oy);
+        }
+        if (missingLineAnchors.length > 0) {
+          const Tesseract = await import('tesseract.js');
+          try {
+            await engWorker.setParameters({
+              tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK,
+              tessedit_char_whitelist: '0123456789.+-/[]()',
+            });
+            const padY = 18;
+            for (const oy of missingLineAnchors) {
+              const bandTop = Math.max(0.05, oy - rowStep * 0.44);
+              const bandBot = Math.max(bandTop + 0.015, oy - 0.002);
+              const rTop = Math.max(0, Math.floor(bandTop * rh));
+              const rH = Math.max(18, Math.min(rh - rTop, Math.ceil((bandBot - bandTop) * rh)));
+              const lineCanvas = document.createElement('canvas');
+              lineCanvas.width = rw;
+              lineCanvas.height = rH + padY * 2;
+              const lCtx = lineCanvas.getContext('2d');
+              if (!lCtx) continue;
+              lCtx.fillStyle = '#ffffff';
+              lCtx.fillRect(0, 0, lineCanvas.width, lineCanvas.height);
+              lCtx.drawImage(rightCanvas, 0, rTop, rw, rH, 0, padY, rw, rH);
+              const lRes = await engWorker.recognize(lineCanvas, {}, { blocks: true });
+              for (const block of lRes.data.blocks || []) {
+                for (const para of block.paragraphs || []) {
+                  for (const line of para.lines || []) {
+                    for (const word of line.words || []) {
+                      const txt = (word.text || '').trim();
+                      if (!txt || word.confidence < 15 || !looksLikeLine(txt)) continue;
+                      const { x0, y0, x1, y1 } = word.bbox;
+                      texts.push({
+                        text: txt,
+                        x: rightX0 + (x0 / rw) * rightSpan,
+                        y: (rTop + Math.max(0, y0 - padY)) / rh,
+                        w: ((x1 - x0) / rw) * rightSpan,
+                        h: (y1 - y0) / rh,
+                      });
+                    }
+                  }
+                }
+              }
+            }
+          } finally {
+            await engWorker.setParameters({
+              tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
+              tessedit_char_whitelist: '0123456789.+-/[]()',
+            });
+          }
+        }
+      }
+
       // Pass 2: Left Column (HKJC Traditional Chinese leagues, teams, dates, kickoff times)
       const zhWorker = await getZhWorker(onStatus);
       const leftRes = await zhWorker.recognize(leftCanvas, {}, { blocks: true });
@@ -333,19 +412,10 @@ export function extractOcrAndColorGridInBrowser(
         }
       }
 
-      // Pass 2b: Automatic Single-Row Rescue (PSM 6) for any match row whose teams/league were dropped by full-column PSM 4!
+      // Pass 2b: Automatic Single-Row Rescue (tight white-padded crop + non-destructive merge)
+      // Catches any match row whose teams/league (e.g. 狼隊 / 史雲斯 / 熱刺) were dropped by full-column PSM 4!
       if (oddsAnchors.length > 0) {
-        let rowStep = 0.105;
-        if (oddsAnchors.length >= 2) {
-          let minGap = 1.0;
-          for (let i = 0; i < oddsAnchors.length - 1; i++) {
-            const g = oddsAnchors[i + 1] - oddsAnchors[i];
-            if (g > 0.04 && g < minGap) minGap = g;
-          }
-          if (minGap < 1.0) rowStep = Math.max(0.082, Math.min(0.145, minGap));
-        }
-
-        const cjkRe = /[\u4e00-\u9fff]/;
+        const cjkRe = /[\u4e00-\u9fff]{2,}/;
         const dateTimeRe = /(\d{2}\/\d{2}\/\d{4}|\d{1,2}:\d{2})/;
         const missingBands: { top: number; bot: number }[] = [];
 
@@ -372,49 +442,78 @@ export function extractOcrAndColorGridInBrowser(
         if (missingBands.length > 0) {
           const Tesseract = await import('tesseract.js');
           onStatus?.(`補掃漏網賽事 (${missingBands.length} 場)...`);
+          // Crop tightly around the actual left text column (x=0..0.38 of screenshot) so 2-char club names aren't dwarfed by empty space
+          const cropW = Math.max(120, Math.min(lw, Math.round(lw * 0.80)));
+          const padX = 16;
+          const padY = 18;
+          const runRowRecognize = async (
+            rowCanvas: HTMLCanvasElement,
+            rectTop: number,
+            psm: (typeof Tesseract.PSM)[keyof typeof Tesseract.PSM]
+          ) => {
+            await zhWorker.setParameters({ tessedit_pageseg_mode: psm });
+            const rRes = await zhWorker.recognize(rowCanvas, {}, { blocks: true });
+            const found: { text: string; x: number; y: number; w: number; h: number }[] = [];
+            for (const block of rRes.data.blocks || []) {
+              for (const para of block.paragraphs || []) {
+                for (const line of para.lines || []) {
+                  const txt = cleanZhLineText(line.text || '');
+                  if (!txt || line.confidence < 20) continue;
+                  const { x0, y0, x1, y1 } = line.bbox;
+                  found.push({
+                    text: txt,
+                    x: leftX0 + (Math.max(0, x0 - padX) / lw) * leftSpan,
+                    y: (rectTop + Math.max(0, y0 - padY)) / lh,
+                    w: ((x1 - x0) / lw) * leftSpan,
+                    h: (y1 - y0) / lh,
+                  });
+                }
+              }
+            }
+            return found;
+          };
+
           try {
-            await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK });
-            const padY = 16;
             for (const band of missingBands) {
               const rectTop = Math.max(0, Math.floor(band.top * lh));
               const rectH = Math.max(24, Math.min(lh - rectTop, Math.ceil((band.bot - band.top) * lh)));
-              // IMPORTANT: Crop into a standalone padded mini-canvas instead of using Tesseract's
-              // `rectangle` option (which corrupts coordinates/text on tall upscaled canvases!).
               const rowCanvas = document.createElement('canvas');
-              rowCanvas.width = lw;
+              rowCanvas.width = cropW + padX * 2;
               rowCanvas.height = rectH + padY * 2;
               const rCtx = rowCanvas.getContext('2d');
               if (!rCtx) continue;
               rCtx.fillStyle = '#ffffff';
               rCtx.fillRect(0, 0, rowCanvas.width, rowCanvas.height);
-              rCtx.drawImage(leftCanvas, 0, rectTop, lw, rectH, 0, padY, lw, rectH);
+              rCtx.drawImage(leftCanvas, 0, rectTop, cropW, rectH, padX, padY, cropW, rectH);
 
-              const rRes = await zhWorker.recognize(rowCanvas, {}, { blocks: true });
-              const rescued: { text: string; x: number; y: number; w: number; h: number }[] = [];
-              for (const block of rRes.data.blocks || []) {
-                for (const para of block.paragraphs || []) {
-                  for (const line of para.lines || []) {
-                    const txt = cleanZhLineText(line.text || '');
-                    if (!txt || line.confidence < 22) continue;
-                    const { x0, y0, x1, y1 } = line.bbox;
-                    rescued.push({
-                      text: txt,
-                      x: leftX0 + (x0 / lw) * leftSpan,
-                      y: (rectTop + Math.max(0, y0 - padY)) / lh,
-                      w: ((x1 - x0) / lw) * leftSpan,
-                      h: (y1 - y0) / lh,
-                    });
-                  }
+              let rescued = await runRowRecognize(rowCanvas, rectTop, Tesseract.PSM.SINGLE_BLOCK);
+              const validCount = (arr: typeof rescued) =>
+                arr.filter((t) => t.x < 0.25 && cjkRe.test(t.text) && !dateTimeRe.test(t.text)).length;
+
+              // Second fallback with PSM 4 on the tight mini-canvas if PSM 6 missed a line
+              if (validCount(rescued) < 3) {
+                const alt = await runRowRecognize(rowCanvas, rectTop, Tesseract.PSM.SINGLE_COLUMN);
+                if (validCount(alt) > validCount(rescued)) {
+                  rescued = alt;
                 }
               }
+
               if (rescued.length > 0) {
-                // Keep existing lines outside this band and replace incomplete band with rescued lines
+                // Non-destructive Y-merge: keep any existing line in this band that rescue missed!
+                const existingInBand = leftTexts.filter((t) => t.y >= band.top && t.y <= band.bot);
                 for (let j = leftTexts.length - 1; j >= 0; j--) {
                   if (leftTexts[j].y >= band.top && leftTexts[j].y <= band.bot) {
                     leftTexts.splice(j, 1);
                   }
                 }
-                leftTexts.push(...rescued);
+                const merged = [...rescued];
+                for (const ex of existingInBand) {
+                  const hasNear = merged.some((m) => Math.abs(m.y - ex.y) < 0.012);
+                  if (!hasNear && cjkRe.test(ex.text) && !dateTimeRe.test(ex.text)) {
+                    merged.push(ex);
+                  }
+                }
+                leftTexts.push(...merged);
               }
             }
           } finally {
