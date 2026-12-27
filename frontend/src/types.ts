@@ -1459,6 +1459,23 @@ export interface LiveBetAhStatus {
   detail: string;
 }
 
+export interface LiveBetViewRate {
+  home_prob_pct: number;
+  away_prob_pct: number;
+  bet_prob_pct: number;
+  rec_side: 'HOME' | 'AWAY' | 'NEUTRAL';
+  rec_prob_pct: number;
+  aligned: boolean | null;
+  tier: string;
+}
+
+export interface LiveBetSystemRates {
+  cycle_code: 'A' | 'B' | null;
+  odds_source: 'db_exact' | 'betslip_single';
+  strict_dir: LiveBetViewRate;
+  legacy: LiveBetViewRate;
+}
+
 export interface LiveBetLeg {
   id: number;
   ticket_id: number;
@@ -1471,11 +1488,13 @@ export interface LiveBetLeg {
   bet_odds: number;
   kickoff_hk?: string | null;
   sort_order: number;
+  system_rates?: LiveBetSystemRates | null;
   live: {
     matched: boolean;
     state: 'LIVE' | 'FT' | 'PRE' | 'UNMATCHED';
     clock: string | null;
     kickoff_hk: string | null;
+    kickoff_sort_key?: string | null;
     home_goals: number | null;
     away_goals: number | null;
     espn_home: string | null;
@@ -1493,6 +1512,7 @@ export interface LiveBetTicket {
   title: string;
   bet_type: string | null;
   source_image: string | null;
+  earliest_kickoff_sort_key?: string | null;
   legs: LiveBetLeg[];
   summary: {
     total: number;

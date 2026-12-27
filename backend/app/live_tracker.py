@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from .ab_engine import fit_ab_intelligence_context, normalize_ab_code, predict_fixture_with_ab_engine
 from .database import db_session
 from .hkjc_zh_cleaner import clean_hkjc_league, clean_hkjc_team
 from .pattern_matrix import normalize_hkjc_line
@@ -207,6 +208,9 @@ _STOP_WORDS = {
 # Short in-memory cache so 30s polling stays fast and polite to ESPN
 _ESPN_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _CACHE_TTL_SEC = 22.0
+# In-memory cache for fitted A/B engine context (keyed by settled count + max id)
+_AB_CTX_CACHE: Optional[Tuple[float, int, int, Dict[str, Any]]] = None
+_AB_CTX_TTL_SEC = 120.0
 
 
 def _norm_en(s: str) -> str:
@@ -628,6 +632,17 @@ def _format_hk_kickoff(start_iso: str) -> Optional[str]:
         return None
 
 
+def _format_hk_sort_key(start_iso: str) -> Optional[str]:
+    if not start_iso:
+        return None
+    try:
+        dt = datetime.fromisoformat(start_iso.replace("Z", "+00:00"))
+        hk = dt.astimezone(timezone(timedelta(hours=8)))
+        return hk.strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return None
+
+
 def _format_db_kickoff(match_date: Optional[str], kickoff_time: Optional[str]) -> Optional[str]:
     md = (match_date or "").strip()
     kt = (kickoff_time or "").strip()
@@ -644,6 +659,212 @@ def _format_db_kickoff(match_date: Optional[str], kickoff_time: Optional[str]) -
     if hh_mm:
         return hh_mm
     return mm_dd
+
+
+def _format_db_sort_key(match_date: Optional[str], kickoff_time: Optional[str]) -> Optional[str]:
+    md = (match_date or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", md):
+        return None
+    kt = (kickoff_time or "").strip()
+    m_time = re.match(r"^(\d{1,2}):(\d{2})", kt)
+    if m_time:
+        return f"{md} {int(m_time.group(1)):02d}:{m_time.group(2)}"
+    return f"{md} 99:99"
+
+
+def _infer_sort_key_from_mmdd(kickoff_hk: Optional[str]) -> str:
+    if not kickoff_hk:
+        return "9999-99-99 99:99"
+    m = re.match(r"^(\d{2})/(\d{2})(?:\s+(\d{2}):(\d{2}))?$", kickoff_hk.strip())
+    if not m:
+        return "9999-99-99 99:99"
+    mm, dd = int(m.group(1)), int(m.group(2))
+    hh, mi = m.group(3) or "99", m.group(4) or "99"
+    now_hk = datetime.now(timezone(timedelta(hours=8)))
+    yr = now_hk.year
+    # Handle Dec <-> Jan year rollover cleanly
+    if now_hk.month == 12 and mm == 1:
+        yr += 1
+    elif now_hk.month == 1 and mm == 12:
+        yr -= 1
+    return f"{yr:04d}-{mm:02d}-{dd:02d} {hh}:{mi}"
+
+
+def _invert_hkjc_line(line_str: str) -> str:
+    norm = normalize_hkjc_line(line_str) or "0"
+    parts = norm.split("/")
+    inv: List[str] = []
+    for p in parts:
+        p = p.strip()
+        if p in ("0", "+0", "-0"):
+            inv.append("0")
+        elif p.startswith("+"):
+            inv.append("-" + p[1:])
+        elif p.startswith("-"):
+            inv.append("+" + p[1:])
+        else:
+            inv.append("-" + p)
+    return "/".join(inv)
+
+
+def _get_cached_ab_context(conn: Any) -> Optional[Dict[str, Any]]:
+    global _AB_CTX_CACHE
+    try:
+        meta = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN')"
+        ).fetchone()
+        cnt = int(meta[0] or 0)
+        max_id = int(meta[1] or 0)
+    except Exception:
+        return None
+    if cnt == 0:
+        return None
+
+    now = time.monotonic()
+    if (
+        _AB_CTX_CACHE is not None
+        and (now - _AB_CTX_CACHE[0]) < _AB_CTX_TTL_SEC
+        and _AB_CTX_CACHE[1] == cnt
+        and _AB_CTX_CACHE[2] == max_id
+    ):
+        return _AB_CTX_CACHE[3]
+
+    decided_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
+        ).fetchall()
+    ]
+    for r in decided_rows:
+        r["zheng_fan"] = normalize_ab_code(r.get("zheng_fan"))
+    ctx = fit_ab_intelligence_context(decided_rows)
+    _AB_CTX_CACHE = (now, cnt, max_id, ctx)
+    return ctx
+
+
+def _extract_view_rate(
+    bet_side: str,
+    cycle_code: Optional[str],
+    direct_home: float,
+    direct_away: float,
+    direct_rec: str,
+    ab_cond_map: Optional[Dict[str, Any]],
+    loop_tiers_map: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    cond = (ab_cond_map or {}).get(cycle_code) if cycle_code in ("A", "B") else None
+    tier_obj = (loop_tiers_map or {}).get(cycle_code) if cycle_code in ("A", "B") else None
+    has_tier = bool(
+        tier_obj
+        and tier_obj.get("tier") not in (None, "NONE")
+        and tier_obj.get("side") in ("HOME", "AWAY")
+    )
+    home_pct = float(cond["home_prob_pct"]) if cond else float(direct_home)
+    away_pct = float(cond["away_prob_pct"]) if cond else float(direct_away)
+    if has_tier:
+        rec_side = str(tier_obj["side"])
+        tier_code = str(tier_obj["tier"])
+    elif cond:
+        rec_side = str(cond.get("recommendation") or "NEUTRAL")
+        tier_code = "DIRECT" if rec_side in ("HOME", "AWAY") else "NONE"
+    else:
+        rec_side = str(direct_rec or "NEUTRAL")
+        tier_code = "DIRECT" if rec_side in ("HOME", "AWAY") else "NONE"
+
+    side_u = (bet_side or "").strip().upper()
+    bet_prob_pct = home_pct if side_u == "HOME" else away_pct
+    rec_prob_pct = home_pct if rec_side == "HOME" else (away_pct if rec_side == "AWAY" else max(home_pct, away_pct))
+    aligned: Optional[bool] = None
+    if rec_side in ("HOME", "AWAY"):
+        aligned = rec_side == side_u
+
+    return {
+        "home_prob_pct": round(home_pct, 1),
+        "away_prob_pct": round(away_pct, 1),
+        "bet_prob_pct": round(bet_prob_pct, 1),
+        "rec_side": rec_side,
+        "rec_prob_pct": round(rec_prob_pct, 1),
+        "aligned": aligned,
+        "tier": tier_code,
+    }
+
+
+def _compute_leg_system_rates(
+    leg: Dict[str, Any],
+    db_rec: Optional[Dict[str, Any]],
+    ab_ctx: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    if not ab_ctx:
+        return None
+
+    bet_side = str(leg.get("bet_side") or "HOME").upper()
+    has_db_odds = bool(
+        db_rec
+        and db_rec.get("home_line") is not None
+        and db_rec.get("away_line") is not None
+        and db_rec.get("home_odds") is not None
+        and db_rec.get("away_odds") is not None
+    )
+    if has_db_odds:
+        h_line = normalize_hkjc_line(str(db_rec["home_line"]))
+        a_line = normalize_hkjc_line(str(db_rec["away_line"]))
+        h_odds = float(db_rec["home_odds"])
+        a_odds = float(db_rec["away_odds"])
+        odds_source = "db_exact"
+    else:
+        b_line = normalize_hkjc_line(str(leg.get("bet_line") or "0"))
+        b_odds = float(leg.get("bet_odds") or 1.9)
+        opp_line = _invert_hkjc_line(b_line)
+        opp_odds = round(max(1.20, min(3.80, 3.76 - b_odds)), 2)
+        if bet_side == "HOME":
+            h_line, h_odds, a_line, a_odds = b_line, b_odds, opp_line, opp_odds
+        else:
+            h_line, h_odds, a_line, a_odds = opp_line, opp_odds, b_line, b_odds
+        odds_source = "betslip_single"
+
+    fx_norm = {
+        "match_date": str((db_rec or {}).get("match_date") or datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")),
+        "kickoff_time": (db_rec or {}).get("kickoff_time"),
+        "league": str(leg.get("league") or (db_rec or {}).get("league") or "足球賽事"),
+        "home_team": str(leg.get("home_team") or ""),
+        "away_team": str(leg.get("away_team") or ""),
+        "home_line": h_line,
+        "away_line": a_line,
+        "home_odds": h_odds,
+        "away_odds": a_odds,
+    }
+    try:
+        pred = predict_fixture_with_ab_engine(fx_norm, ab_ctx, include_league_model=False)
+    except Exception:
+        return None
+
+    cs = pred.get("league_cycle_state")
+    cycle_code = cs.get("current_code") if isinstance(cs, dict) else None
+    sd = pred.get("strict_dir_view") or {}
+
+    strict_info = _extract_view_rate(
+        bet_side=bet_side,
+        cycle_code=cycle_code,
+        direct_home=float(sd.get("home_prob_pct", 50.0)),
+        direct_away=float(sd.get("away_prob_pct", 50.0)),
+        direct_rec=str(sd.get("recommendation") or "NEUTRAL"),
+        ab_cond_map=sd.get("ab_conditional"),
+        loop_tiers_map=sd.get("loop_tiers"),
+    )
+    legacy_info = _extract_view_rate(
+        bet_side=bet_side,
+        cycle_code=cycle_code,
+        direct_home=float(pred.get("home_prob_pct", 50.0)),
+        direct_away=float(pred.get("away_prob_pct", 50.0)),
+        direct_rec=str(pred.get("recommendation") or "NEUTRAL"),
+        ab_cond_map=pred.get("ab_conditional"),
+        loop_tiers_map=pred.get("loop_tiers"),
+    )
+    return {
+        "cycle_code": cycle_code,
+        "odds_source": odds_source,
+        "strict_dir": strict_info,
+        "legacy": legacy_info,
+    }
 
 
 def _zh_team_sim(a: str, b: str) -> float:
@@ -692,7 +913,8 @@ def _fetch_recent_pattern_records(conn: Any) -> List[Dict[str, Any]]:
     try:
         rows = conn.execute(
             """
-            SELECT match_date, kickoff_time, league, home_team, away_team, result
+            SELECT match_date, kickoff_time, league, home_team, away_team,
+                   home_line, home_odds, away_line, away_odds, result
             FROM hkjc_pattern_records
             WHERE result = 'PENDING' OR match_date >= ?
             ORDER BY CASE WHEN result = 'PENDING' THEN 0 ELSE 1 END ASC,
@@ -707,7 +929,8 @@ def _fetch_recent_pattern_records(conn: Any) -> List[Dict[str, Any]]:
     try:
         log_rows = conn.execute(
             """
-            SELECT match_date, kickoff_time, league, home_team, away_team, actual_result AS result
+            SELECT match_date, kickoff_time, league, home_team, away_team,
+                   home_line, home_odds, away_line, away_odds, actual_result AS result
             FROM pattern_prediction_logs
             WHERE actual_result = 'PENDING' OR match_date >= ?
             ORDER BY CASE WHEN actual_result = 'PENDING' THEN 0 ELSE 1 END ASC,
@@ -725,6 +948,7 @@ def _fetch_recent_pattern_records(conn: Any) -> List[Dict[str, Any]]:
 def _enrich_tickets_with_live_scores(
     tickets: List[Dict[str, Any]],
     db_records: Optional[List[Dict[str, Any]]] = None,
+    ab_ctx: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     db_pool = db_records or []
     db_match_by_leg_id: Dict[int, Dict[str, Any]] = {}
@@ -755,7 +979,15 @@ def _enrich_tickets_with_live_scores(
                 if db_rec
                 else None
             )
+            db_sort_key = (
+                _format_db_sort_key(db_rec.get("match_date"), db_rec.get("kickoff_time"))
+                if db_rec
+                else None
+            )
             saved_kickoff = (leg.get("kickoff_hk") or "").strip() or None
+
+            # Compute system win rates for BOTH New View (strict_dir) & Old View (legacy)
+            leg["system_rates"] = _compute_leg_system_rates(leg, db_rec, ab_ctx)
 
             ev = _match_leg_to_event(leg, events)
             if ev:
@@ -764,11 +996,17 @@ def _enrich_tickets_with_live_scores(
                 ag = ev["away_goals"]
                 ah = compute_live_ah_status(hg, ag, leg["bet_side"], leg["bet_line"], state)
                 kickoff_hk = _format_hk_kickoff(ev["start_iso"]) or db_kickoff or saved_kickoff
+                kickoff_sort_key = (
+                    _format_hk_sort_key(ev["start_iso"])
+                    or db_sort_key
+                    or _infer_sort_key_from_mmdd(kickoff_hk)
+                )
                 leg["live"] = {
                     "matched": True,
                     "state": state,  # LIVE | FT | PRE
                     "clock": ev["clock"] or ev["short_detail"],
                     "kickoff_hk": kickoff_hk,
+                    "kickoff_sort_key": kickoff_sort_key,
                     "home_goals": hg,
                     "away_goals": ag,
                     "espn_home": ev["home_names"][0],
@@ -781,11 +1019,14 @@ def _enrich_tickets_with_live_scores(
                     ft_cnt += 1
             else:
                 ah = compute_live_ah_status(None, None, leg["bet_side"], leg["bet_line"], "UNMATCHED")
+                kickoff_hk = db_kickoff or saved_kickoff
+                kickoff_sort_key = db_sort_key or _infer_sort_key_from_mmdd(kickoff_hk)
                 leg["live"] = {
                     "matched": False,
                     "state": "UNMATCHED",
                     "clock": None,
-                    "kickoff_hk": db_kickoff or saved_kickoff,
+                    "kickoff_hk": kickoff_hk,
+                    "kickoff_sort_key": kickoff_sort_key,
                     "home_goals": None,
                     "away_goals": None,
                     "espn_home": None,
@@ -805,6 +1046,18 @@ def _enrich_tickets_with_live_scores(
             else:
                 unmatched_cnt += 1
 
+        # Sort legs chronologically by kickoff time (earliest first)
+        tk["legs"].sort(
+            key=lambda lg: (
+                str((lg.get("live") or {}).get("kickoff_sort_key") or "9999-99-99 99:99"),
+                int(lg.get("sort_order") or 0),
+                int(lg.get("id") or 0),
+            )
+        )
+        tk["earliest_kickoff_sort_key"] = min(
+            (str((lg.get("live") or {}).get("kickoff_sort_key") or "9999-99-99 99:99") for lg in tk["legs"]),
+            default="9999-99-99 99:99",
+        )
         tk["summary"] = {
             "total": len(tk.get("legs") or []),
             "win": win_cnt,
@@ -815,6 +1068,9 @@ def _enrich_tickets_with_live_scores(
             "live_in_play": live_cnt,
             "finished": ft_cnt,
         }
+
+    # Sort tickets chronologically by earliest leg kickoff time (nearest kickoff first)
+    tickets.sort(key=lambda tk: (str(tk.get("earliest_kickoff_sort_key") or "9999-99-99 99:99"), -int(tk.get("id") or 0)))
 
     return {
         "fetched_at": fetched_at,
@@ -853,6 +1109,7 @@ def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]
             ).fetchall()
         ]
         db_records = _fetch_recent_pattern_records(conn)
+        ab_ctx = _get_cached_ab_context(conn)
 
     legs_by_ticket: Dict[int, List[Dict[str, Any]]] = {}
     for lr in l_rows:
@@ -874,7 +1131,7 @@ def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]
         if owner_filter.upper() == "ALL" or norm_owner.lower() == owner_filter.lower():
             tickets.append(tr)
 
-    out = _enrich_tickets_with_live_scores(tickets, db_records=db_records)
+    out = _enrich_tickets_with_live_scores(tickets, db_records=db_records, ab_ctx=ab_ctx)
     out["owner_counts"] = owner_counts
     return out
 

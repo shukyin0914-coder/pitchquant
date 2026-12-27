@@ -2,7 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Camera, Clock, Radio, RefreshCw, Trash2, User } from 'lucide-react';
 import { api } from '../api';
 import { extractBetSlipLinesInBrowser } from '../browserOcr';
-import type { LiveBetAhStatus, LiveBetOwner, LiveBetsResponse } from '../types';
+import type {
+  LiveBetAhStatus,
+  LiveBetOwner,
+  LiveBetsResponse,
+  LiveBetViewRate,
+} from '../types';
 
 export const LiveBetTrackerView: React.FC = () => {
   const [ownerTab, setOwnerTab] = useState<LiveBetOwner>(() => {
@@ -20,6 +25,7 @@ export const LiveBetTrackerView: React.FC = () => {
   const [ocrStatus, setOcrStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pollSeconds, setPollSeconds] = useState<number>(30); // 30s | 60s | 0 (paused)
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc'); // asc = nearest kickoff first
 
   const handleSelectOwnerTab = (next: LiveBetOwner) => {
     setOwnerTab(next);
@@ -150,7 +156,62 @@ export const LiveBetTrackerView: React.FC = () => {
     );
   };
 
-  const tickets = data?.tickets || [];
+  const renderSystemRatePill = (prefix: string, view: LiveBetViewRate, isStrict: boolean) => {
+    const recSideZh = view.rec_side === 'HOME' ? '主' : view.rec_side === 'AWAY' ? '客' : '';
+    let cls = 'bg-slate-800/85 border-slate-700/80 text-slate-300';
+    let text = `${prefix} 觀望 (已買 ${view.bet_prob_pct.toFixed(1)}%)`;
+
+    if (view.aligned === true) {
+      cls = isStrict
+        ? 'bg-emerald-500/18 border-emerald-400/55 text-emerald-200'
+        : 'bg-sky-500/18 border-sky-400/55 text-sky-200';
+      text = `${prefix} 買${recSideZh} ${view.bet_prob_pct.toFixed(1)}% ✓`;
+    } else if (view.aligned === false) {
+      cls = 'bg-rose-500/15 border-rose-500/45 text-rose-200';
+      text = `${prefix} 推買${recSideZh} ${view.rec_prob_pct.toFixed(1)}% (已買 ${view.bet_prob_pct.toFixed(1)}%)`;
+    }
+
+    return (
+      <span
+        className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[10.5px] font-bold num ${cls}`}
+      >
+        {text}
+      </span>
+    );
+  };
+
+  const getLegSortKey = (leg: LiveBetsResponse['tickets'][number]['legs'][number]) => {
+    const k = (leg.live.kickoff_sort_key || '').trim();
+    return k && k !== '9999-99-99 99:99' ? k : null;
+  };
+
+  const compareSortKeys = (ka: string | null, kb: string | null) => {
+    if (ka && kb) {
+      const cmp = ka.localeCompare(kb);
+      return sortOrder === 'asc' ? cmp : -cmp;
+    }
+    if (ka && !kb) return -1; // Known kickoff always before unknown
+    if (!ka && kb) return 1;
+    return 0;
+  };
+
+  const rawTickets = data?.tickets || [];
+  const tickets = rawTickets
+    .map((tk) => {
+      const sortedLegs = [...tk.legs].sort((a, b) => {
+        const cmp = compareSortKeys(getLegSortKey(a), getLegSortKey(b));
+        if (cmp !== 0) return cmp;
+        return a.sort_order - b.sort_order || a.id - b.id;
+      });
+      return { ...tk, legs: sortedLegs };
+    })
+    .sort((a, b) => {
+      const aKey = a.legs.length > 0 ? getLegSortKey(a.legs[0]) : null;
+      const bKey = b.legs.length > 0 ? getLegSortKey(b.legs[0]) : null;
+      const cmp = compareSortKeys(aKey, bKey);
+      if (cmp !== 0) return cmp;
+      return b.id - a.id;
+    });
   const counts = data?.owner_counts || { Leo: 0, Hints: 0, ALL: tickets.length };
 
   return (
@@ -226,6 +287,14 @@ export const LiveBetTrackerView: React.FC = () => {
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+              title="按比賽時間排序（近 → 遠 / 遠 → 近）"
+              className="px-2.5 py-1.5 rounded-xl bg-[#0a0e17] hover:bg-slate-800 border border-slate-700 text-sky-300 font-black cursor-pointer touch-manipulation transition"
+            >
+              {sortOrder === 'asc' ? '⏱️ 時間：近 → 遠' : '⏱️ 時間：遠 → 近'}
+            </button>
             <button
               type="button"
               onClick={() => loadLiveBets(false)}
@@ -439,6 +508,24 @@ export const LiveBetTrackerView: React.FC = () => {
                               </span>
                             )}
                           </div>
+
+                          {leg.system_rates && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {leg.system_rates.cycle_code && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-black border ${
+                                    leg.system_rates.cycle_code === 'A'
+                                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                                      : 'bg-violet-500/20 text-violet-200 border-violet-400/50'
+                                  }`}
+                                >
+                                  {leg.system_rates.cycle_code}盤
+                                </span>
+                              )}
+                              {renderSystemRatePill('🎯 新睇法', leg.system_rates.strict_dir, true)}
+                              {renderSystemRatePill('🔄 舊睇法', leg.system_rates.legacy, false)}
+                            </div>
+                          )}
                         </div>
 
                         {/* Right: Live Score + Handicap Status Pill + Delete */}
