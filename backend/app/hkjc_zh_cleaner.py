@@ -256,6 +256,10 @@ _TEAM_EXACT_MAP: Dict[str, str] = {
     "錫菲陛": "錫菲聯",
     "錫菲連": "錫菲聯",
     "FC沙迎": "FC沙迦",
+    "FC沙迥": "FC沙迦",
+    "ZEDFC": "ZED FC",
+    "ETOFC": "ETO FC",
+    "O&MFC": "O&M FC",
     "AC卡陸比亞": "AC卡薩比亞",
     "AC卡障比亞": "AC卡薩比亞",
     "夏洛特FG": "夏洛特FC",
@@ -268,7 +272,26 @@ _DATE_RE = re.compile(r"\d{2}/\d{2}/\d{4}")
 _TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
 
 # Known valid uppercase club acronyms allowed without CJK
-_ALLOWED_LATIN_TEAMS = {"NAC", "AVS", "PAOK", "AIK", "AZ", "PSV", "AEK", "ETO FC", "O&M FC"}
+_ALLOWED_LATIN_TEAMS = {
+    "NAC", "AVS", "PAOK", "AIK", "AZ", "PSV", "AEK",
+    "ETO FC", "ETOFC", "O&M FC", "O&MFC", "ZED FC", "ZEDFC",
+    "LAFC", "CSKA", "BATE", "QPR", "WBA", "RKC", "NEC", "PEC", "HSV", "TSG",
+}
+_LATIN_CLUB_WITH_TAG_RE = re.compile(
+    r"^(?:(?:FC|SC|CF|AC|AFC)\s*[A-Z0-9&\-]{2,14}|[A-Z0-9&\-]{2,14}\s*(?:FC|SC|CF|AC|AFC))$"
+)
+
+
+def _is_valid_latin_club(s: str) -> bool:
+    u = re.sub(r"\s+", " ", (s or "").strip()).upper()
+    if not u:
+        return False
+    if u in _ALLOWED_LATIN_TEAMS:
+        return True
+    # Must be strictly uppercase (no lowercase OCR garbage) and carry a real club tag (FC/SC/CF/AC/AFC)
+    if s.strip() == u and _LATIN_CLUB_WITH_TAG_RE.match(u):
+        return True
+    return False
 
 
 def is_corrupted_text(raw: str) -> bool:
@@ -286,8 +309,8 @@ def is_corrupted_text(raw: str) -> bool:
         return True
     if s in {"正", "反", "A", "B", "DL", "DE", "E/1", "215", "621", "，下", "正々", "怎と", "々士民名"}:
         return True
-    # Must contain CJK or be a known club acronym
-    if not _CJK_RE.search(s) and s.upper() not in _ALLOWED_LATIN_TEAMS:
+    # Must contain CJK or be a valid uppercase Latin football club name (e.g. ZED FC, PSV, PAOK)
+    if not _CJK_RE.search(s) and not _is_valid_latin_club(s):
         return True
     return False
 

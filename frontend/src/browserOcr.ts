@@ -416,7 +416,10 @@ export function extractOcrAndColorGridInBrowser(
       // Catches any match row whose teams/league (e.g. 狼隊 / 史雲斯 / 熱刺) were dropped by full-column PSM 4!
       if (oddsAnchors.length > 0) {
         const cjkRe = /[\u4e00-\u9fff]{2,}/;
+        const latinClubRe = /^(?:(?:FC|SC|CF|AC|AFC)\s*[A-Z0-9&\-]{2,14}|[A-Z0-9&\-]{2,14}\s*(?:FC|SC|CF|AC|AFC)|NAC|AVS|PAOK|AIK|AZ|PSV|AEK|CSKA|BATE|QPR|WBA|RKC|NEC|PEC|HSV|TSG)$/;
         const dateTimeRe = /(\d{2}\/\d{2}\/\d{4}|\d{1,2}:\d{2})/;
+        const isTeamOrLeagueLine = (txt: string) =>
+          (cjkRe.test(txt) || latinClubRe.test(txt.trim())) && !dateTimeRe.test(txt);
         const missingBands: { top: number; bot: number }[] = [];
 
         for (let i = 0; i < oddsAnchors.length; i++) {
@@ -431,8 +434,7 @@ export function extractOcrAndColorGridInBrowser(
               t.x < 0.25 &&
               t.y >= top &&
               t.y <= bot &&
-              cjkRe.test(t.text) &&
-              !dateTimeRe.test(t.text)
+              isTeamOrLeagueLine(t.text)
           );
           if (cjkLinesInRow.length < 3) {
             missingBands.push({ top, bot });
@@ -488,7 +490,7 @@ export function extractOcrAndColorGridInBrowser(
 
               let rescued = await runRowRecognize(rowCanvas, rectTop, Tesseract.PSM.SINGLE_BLOCK);
               const validCount = (arr: typeof rescued) =>
-                arr.filter((t) => t.x < 0.25 && cjkRe.test(t.text) && !dateTimeRe.test(t.text)).length;
+                arr.filter((t) => t.x < 0.25 && isTeamOrLeagueLine(t.text)).length;
 
               // Second fallback with PSM 4 on the tight mini-canvas if PSM 6 missed a line
               if (validCount(rescued) < 3) {
@@ -509,7 +511,7 @@ export function extractOcrAndColorGridInBrowser(
                 const merged = [...rescued];
                 for (const ex of existingInBand) {
                   const hasNear = merged.some((m) => Math.abs(m.y - ex.y) < 0.012);
-                  if (!hasNear && cjkRe.test(ex.text) && !dateTimeRe.test(ex.text)) {
+                  if (!hasNear && isTeamOrLeagueLine(ex.text)) {
                     merged.push(ex);
                   }
                 }
