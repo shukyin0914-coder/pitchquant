@@ -1469,6 +1469,7 @@ export interface LiveBetLeg {
   bet_side: 'HOME' | 'AWAY';
   bet_line: string;
   bet_odds: number;
+  kickoff_hk?: string | null;
   sort_order: number;
   live: {
     matched: boolean;

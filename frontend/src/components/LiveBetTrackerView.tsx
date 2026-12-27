@@ -367,6 +367,7 @@ export const LiveBetTrackerView: React.FC = () => {
                     const isFt = lv.state === 'FT';
                     const isPre = lv.state === 'PRE';
                     const hasScore = lv.home_goals !== null && lv.away_goals !== null;
+                    const kickoffLabel = lv.kickoff_hk || leg.kickoff_hk || null;
 
                     const rowTint =
                       st.color === 'green'
@@ -389,6 +390,11 @@ export const LiveBetTrackerView: React.FC = () => {
                               <span className="num font-bold text-slate-500">{leg.match_code}</span>
                             )}
                             <span className="font-semibold text-slate-300">{leg.league}</span>
+                            {kickoffLabel && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/12 border border-sky-500/30 text-sky-300 font-bold num text-[10px]">
+                                <Clock className="w-3 h-3" /> {kickoffLabel}
+                              </span>
+                            )}
                             {isLive ? (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/45 text-rose-200 font-black num text-[10px]">
                                 <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
@@ -399,8 +405,8 @@ export const LiveBetTrackerView: React.FC = () => {
                                 {lv.clock || 'FT 完場'}
                               </span>
                             ) : isPre ? (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/12 border border-sky-500/30 text-sky-300 font-bold num text-[10px]">
-                                <Clock className="w-3 h-3" /> {lv.kickoff_hk || '未開波'}
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-300 font-bold text-[10px]">
+                                未開波
                               </span>
                             ) : (
                               <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-500 text-[10px]">

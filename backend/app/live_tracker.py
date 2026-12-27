@@ -189,6 +189,13 @@ _EXTRA_ZH_TO_EN: Dict[str, List[str]] = {
     "威靈頓鳳凰": ["wellington phoenix"],
     "奧克蘭FC": ["auckland fc"],
     "FC麥克阿瑟": ["macarthur fc"],
+    "金字塔FC": ["pyramids fc", "pyramids"],
+    "扎馬雷克": ["zamalek"],
+    "艾阿里": ["al ahly"],
+    "埃及石油": ["enppi"],
+    "埃及國家銀行": ["national bank of egypt", "bank al ahly"],
+    "華迪戴加": ["wadi degla"],
+    "阿拉伯建築": ["arab contractors", "al mokawloon"],
 }
 
 _STOP_WORDS = {
@@ -379,23 +386,48 @@ def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
     cur_league: str = ""
     cur_home: Optional[str] = None
     cur_away: Optional[str] = None
+    cur_kickoff: Optional[str] = None
 
     code_re = re.compile(r"\b(FB\d{3,5})\b", re.IGNORECASE)
+    # Explicit date+time only (avoids phone status-bar clock false positives like "12:05")
+    dt_dmy_re = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\s+(\d{1,2}:\d{2})\b")
+    dt_ymd_re = re.compile(r"\b\d{4}-(\d{2})-(\d{2})\s+(\d{1,2}:\d{2})\b")
     # Match lines like "主[0/-0.5]@1.82", "客 [-0.5/-1]1@1.82", "客(+0.5/+1)@1.75", "主[-1]@1.86"
     bet_re = re.compile(
         r"(主|客)\s*[\[\(［（]?\s*([+\-−－]?\d(?:\.5)?(?:/[+\-−－]?\d(?:\.5)?)?)\s*[\]\)］）1lI|]*\s*[@＠]\s*(\d\.\d{2})"
     )
 
+    def _extract_kickoff_from_line(text: str) -> Optional[str]:
+        m1 = dt_dmy_re.search(text)
+        if m1:
+            dd, mm, hm = int(m1.group(1)), int(m1.group(2)), m1.group(3)
+            if 1 <= mm <= 12 and 1 <= dd <= 31:
+                hh, mi = hm.split(":")
+                return f"{mm:02d}/{dd:02d} {int(hh):02d}:{mi}"
+        m2 = dt_ymd_re.search(text)
+        if m2:
+            mm, dd, hm = int(m2.group(1)), int(m2.group(2)), m2.group(3)
+            if 1 <= mm <= 12 and 1 <= dd <= 31:
+                hh, mi = hm.split(":")
+                return f"{mm:02d}/{dd:02d} {int(hh):02d}:{mi}"
+        return None
+
     for s in cleaned_lines:
+        ko_in_line = _extract_kickoff_from_line(s)
+        if ko_in_line:
+            cur_kickoff = ko_in_line
+
         # 1. Header line with match code e.g. "FB0909 | 英格蘭超級聯賽"
         mc = code_re.search(s)
         if mc:
             cur_code = mc.group(1).upper()
             rest = s[mc.end():]
+            rest = dt_dmy_re.sub("", rest)
+            rest = dt_ymd_re.sub("", rest)
             rest = re.sub(r"^[\s|｜/／:：\-]+", "", rest).strip()
-            if rest:
+            if rest and re.search(r"[\u4e00-\u9fff]", rest):
                 lg_cand = clean_hkjc_league(rest)
-                if lg_cand:
+                if lg_cand and re.search(r"[\u4e00-\u9fff]", lg_cand):
                     cur_league = lg_cand
             continue
 
@@ -429,12 +461,14 @@ def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
                         "bet_side": "HOME" if side_zh == "主" else "AWAY",
                         "bet_line": norm_line,
                         "bet_odds": odds,
+                        "kickoff_hk": cur_kickoff,
                     }
                 )
                 # Reset per-leg fields so next leg starts cleanly
                 cur_code = None
                 cur_home = None
                 cur_away = None
+                cur_kickoff = None
             continue
 
         # Standalone league line without FB code (e.g. cropped top header)
@@ -594,10 +628,118 @@ def _format_hk_kickoff(start_iso: str) -> Optional[str]:
         return None
 
 
-def _enrich_tickets_with_live_scores(tickets: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _format_db_kickoff(match_date: Optional[str], kickoff_time: Optional[str]) -> Optional[str]:
+    md = (match_date or "").strip()
+    kt = (kickoff_time or "").strip()
+    mm_dd = None
+    m_date = re.match(r"^\d{4}-(\d{2})-(\d{2})$", md)
+    if m_date:
+        mm_dd = f"{m_date.group(1)}/{m_date.group(2)}"
+    hh_mm = None
+    m_time = re.match(r"^(\d{1,2}):(\d{2})", kt)
+    if m_time:
+        hh_mm = f"{int(m_time.group(1)):02d}:{m_time.group(2)}"
+    if mm_dd and hh_mm:
+        return f"{mm_dd} {hh_mm}"
+    if hh_mm:
+        return hh_mm
+    return mm_dd
+
+
+def _zh_team_sim(a: str, b: str) -> float:
+    na = re.sub(r"\s+", "", clean_hkjc_team(a or ""))
+    nb = re.sub(r"\s+", "", clean_hkjc_team(b or ""))
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if min(len(na), len(nb)) >= 3 and (na in nb or nb in na):
+        return 0.92
+    return SequenceMatcher(None, na, nb).ratio()
+
+
+def _match_leg_to_db_record(
+    leg: Dict[str, Any], db_records: List[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    ht = str(leg.get("home_team") or "")
+    at = str(leg.get("away_team") or "")
+    if not ht or not at or not db_records:
+        return None
+
+    best_rec: Optional[Dict[str, Any]] = None
+    best_score = 0.0
+    for rec in db_records:
+        hs = _zh_team_sim(ht, str(rec.get("home_team") or ""))
+        if hs < 0.70:
+            continue
+        as_ = _zh_team_sim(at, str(rec.get("away_team") or ""))
+        if as_ < 0.70:
+            continue
+        score = hs + as_
+        if rec.get("kickoff_time"):
+            score += 0.12
+        if rec.get("result") == "PENDING":
+            score += 0.08
+        if score > best_score:
+            best_score = score
+            best_rec = rec
+    return best_rec if best_score >= 1.55 else None
+
+
+def _fetch_recent_pattern_records(conn: Any) -> List[Dict[str, Any]]:
+    cutoff = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=7)).strftime("%Y-%m-%d")
+    out: List[Dict[str, Any]] = []
+    try:
+        rows = conn.execute(
+            """
+            SELECT match_date, kickoff_time, league, home_team, away_team, result
+            FROM hkjc_pattern_records
+            WHERE result = 'PENDING' OR match_date >= ?
+            ORDER BY CASE WHEN result = 'PENDING' THEN 0 ELSE 1 END ASC,
+                     match_date DESC, id DESC
+            LIMIT 500
+            """,
+            (cutoff,),
+        ).fetchall()
+        out.extend(dict(r) for r in rows)
+    except Exception:
+        pass
+    try:
+        log_rows = conn.execute(
+            """
+            SELECT match_date, kickoff_time, league, home_team, away_team, actual_result AS result
+            FROM pattern_prediction_logs
+            WHERE actual_result = 'PENDING' OR match_date >= ?
+            ORDER BY CASE WHEN actual_result = 'PENDING' THEN 0 ELSE 1 END ASC,
+                     match_date DESC, id DESC
+            LIMIT 300
+            """,
+            (cutoff,),
+        ).fetchall()
+        out.extend(dict(r) for r in log_rows)
+    except Exception:
+        pass
+    return out
+
+
+def _enrich_tickets_with_live_scores(
+    tickets: List[Dict[str, Any]],
+    db_records: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    db_pool = db_records or []
+    db_match_by_leg_id: Dict[int, Dict[str, Any]] = {}
     all_leagues: List[str] = []
+
+    # Step 1: Cross-match against our own HKJC DB first (fills kickoff time & upgrades generic "足球賽事" -> real league!)
     for tk in tickets:
         for lg in tk.get("legs") or []:
+            db_rec = _match_leg_to_db_record(lg, db_pool)
+            if db_rec:
+                db_match_by_leg_id[int(lg["id"])] = db_rec
+                cur_lg = str(lg.get("league") or "").strip()
+                db_lg = str(db_rec.get("league") or "").strip()
+                if (not cur_lg or cur_lg == "足球賽事") and db_lg and db_lg != "足球賽事":
+                    lg["league"] = db_lg
             if lg.get("league"):
                 all_leagues.append(str(lg["league"]))
 
@@ -607,17 +749,26 @@ def _enrich_tickets_with_live_scores(tickets: List[Dict[str, Any]]) -> Dict[str,
     for tk in tickets:
         win_cnt = half_cnt = loss_cnt = pre_cnt = unmatched_cnt = live_cnt = ft_cnt = 0
         for leg in tk.get("legs") or []:
+            db_rec = db_match_by_leg_id.get(int(leg["id"]))
+            db_kickoff = (
+                _format_db_kickoff(db_rec.get("match_date"), db_rec.get("kickoff_time"))
+                if db_rec
+                else None
+            )
+            saved_kickoff = (leg.get("kickoff_hk") or "").strip() or None
+
             ev = _match_leg_to_event(leg, events)
             if ev:
                 state = ev["state"]
                 hg = ev["home_goals"]
                 ag = ev["away_goals"]
                 ah = compute_live_ah_status(hg, ag, leg["bet_side"], leg["bet_line"], state)
+                kickoff_hk = _format_hk_kickoff(ev["start_iso"]) or db_kickoff or saved_kickoff
                 leg["live"] = {
                     "matched": True,
                     "state": state,  # LIVE | FT | PRE
                     "clock": ev["clock"] or ev["short_detail"],
-                    "kickoff_hk": _format_hk_kickoff(ev["start_iso"]),
+                    "kickoff_hk": kickoff_hk,
                     "home_goals": hg,
                     "away_goals": ag,
                     "espn_home": ev["home_names"][0],
@@ -634,7 +785,7 @@ def _enrich_tickets_with_live_scores(tickets: List[Dict[str, Any]]) -> Dict[str,
                     "matched": False,
                     "state": "UNMATCHED",
                     "clock": None,
-                    "kickoff_hk": None,
+                    "kickoff_hk": db_kickoff or saved_kickoff,
                     "home_goals": None,
                     "away_goals": None,
                     "espn_home": None,
@@ -701,6 +852,7 @@ def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]
                 "SELECT * FROM live_bet_legs ORDER BY ticket_id DESC, sort_order ASC, id ASC"
             ).fetchall()
         ]
+        db_records = _fetch_recent_pattern_records(conn)
 
     legs_by_ticket: Dict[int, List[Dict[str, Any]]] = {}
     for lr in l_rows:
@@ -722,7 +874,7 @@ def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]
         if owner_filter.upper() == "ALL" or norm_owner.lower() == owner_filter.lower():
             tickets.append(tr)
 
-    out = _enrich_tickets_with_live_scores(tickets)
+    out = _enrich_tickets_with_live_scores(tickets, db_records=db_records)
     out["owner_counts"] = owner_counts
     return out
 
@@ -744,6 +896,7 @@ def create_live_ticket_from_ocr(
     final_title = (title or "").strip() or f"{bet_type} · {hk_now}"
 
     with db_session() as conn:
+        db_records = _fetch_recent_pattern_records(conn)
         cur = conn.execute(
             """
             INSERT INTO live_bet_tickets (owner, title, bet_type, source_image)
@@ -753,22 +906,32 @@ def create_live_ticket_from_ocr(
         )
         tid = int(cur.lastrowid)
         for idx, lg in enumerate(legs):
+            db_rec = _match_leg_to_db_record(lg, db_records)
+            final_league = lg["league"]
+            if (not final_league or final_league == "足球賽事") and db_rec and db_rec.get("league"):
+                final_league = str(db_rec["league"])
+            final_kickoff = lg.get("kickoff_hk") or (
+                _format_db_kickoff(db_rec.get("match_date"), db_rec.get("kickoff_time"))
+                if db_rec
+                else None
+            )
             conn.execute(
                 """
                 INSERT INTO live_bet_legs (
                     ticket_id, match_code, league, home_team, away_team,
-                    bet_side, bet_line, bet_odds, sort_order
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    bet_side, bet_line, bet_odds, kickoff_hk, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tid,
                     lg.get("match_code"),
-                    lg["league"],
+                    final_league,
                     lg["home_team"],
                     lg["away_team"],
                     lg["bet_side"],
                     lg["bet_line"],
                     float(lg["bet_odds"]),
+                    final_kickoff,
                     idx,
                 ),
             )

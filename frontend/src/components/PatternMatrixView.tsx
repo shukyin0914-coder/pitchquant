@@ -293,9 +293,10 @@ export const PatternMatrixView: React.FC = () => {
     });
   };
 
-  // Mode 2: Pending Settle A/B selection + filter + time sort + Step-3 auto-cycle feedback
+  // Mode 2: Pending Settle A/B selection + filter + league filter + time sort + Step-3 auto-cycle feedback
   const [pendingCode, setPendingCode] = useState<Record<number, string>>({});
   const [pendingFilter, setPendingFilter] = useState<'all' | 'recommended'>('all');
+  const [pendingLeagueFilter, setPendingLeagueFilter] = useState<string>('ALL');
   const [pendingSortOrder, setPendingSortOrder] = useState<'asc' | 'desc'>('asc');
   const [cycleFeedback, setCycleFeedback] = useState<CycleFeedback | null>(null);
 
@@ -1968,7 +1969,23 @@ export const PatternMatrixView: React.FC = () => {
           if (cmp !== 0) return pendingSortOrder === 'asc' ? cmp : -cmp;
           return pendingSortOrder === 'asc' ? a.id - b.id : b.id - a.id;
         });
-        const recPending = allPending.filter((r) => {
+        const pendingLeagueCountMap: Record<string, number> = {};
+        for (const r of allPending) {
+          const lg = (r.league || '未分類').trim();
+          pendingLeagueCountMap[lg] = (pendingLeagueCountMap[lg] || 0) + 1;
+        }
+        const pendingLeagueOptions = Object.entries(pendingLeagueCountMap).sort(
+          (a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-Hant')
+        );
+        const effectivePendingLeague =
+          pendingLeagueFilter !== 'ALL' && pendingLeagueCountMap[pendingLeagueFilter]
+            ? pendingLeagueFilter
+            : 'ALL';
+        const leagueScopedPending =
+          effectivePendingLeague === 'ALL'
+            ? allPending
+            : allPending.filter((r) => (r.league || '未分類').trim() === effectivePendingLeague);
+        const recPending = leagueScopedPending.filter((r) => {
           const s = r.suggestion;
           if (!s) return false;
           const isStrict = oddsViewMode === 'strict_dir' && !!s.strict_dir_view;
@@ -1985,7 +2002,7 @@ export const PatternMatrixView: React.FC = () => {
           const effR = cond ? cond.recommendation : s.recommendation;
           return effR === 'HOME' || effR === 'AWAY' || s.league_polarity_signal?.triggered;
         });
-        const visiblePending = pendingFilter === 'recommended' ? recPending : allPending;
+        const visiblePending = pendingFilter === 'recommended' ? recPending : leagueScopedPending;
 
         return (
         <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-4">
@@ -1993,6 +2010,11 @@ export const PatternMatrixView: React.FC = () => {
             <div>
               <h2 className="text-base font-black text-slate-100 inline-flex items-center gap-2">
                 <Clock className="w-5 h-5 text-amber-400" /> 待補錄 ({pendingCount})
+                {effectivePendingLeague !== 'ALL' && (
+                  <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-bold num">
+                    {effectivePendingLeague} · {leagueScopedPending.length}場
+                  </span>
+                )}
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
                 {oddsViewMode === 'strict_dir'
@@ -2063,7 +2085,7 @@ export const PatternMatrixView: React.FC = () => {
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    全部 ({allPending.length})
+                    全部 ({leagueScopedPending.length})
                   </button>
                   <button
                     type="button"
@@ -2078,6 +2100,36 @@ export const PatternMatrixView: React.FC = () => {
                   </button>
                 </div>
               )}
+              {pendingLeagueOptions.length > 1 && (
+                <div className="inline-flex items-center gap-1.5 bg-[#0a0e17] px-2.5 py-1.5 rounded-xl border border-slate-700 text-[11px]">
+                  <Filter className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <select
+                    value={effectivePendingLeague}
+                    onChange={(e) => setPendingLeagueFilter(e.target.value)}
+                    aria-label="篩選待補錄聯賽"
+                    className="bg-transparent text-slate-100 font-bold outline-none cursor-pointer max-w-[175px]"
+                  >
+                    <option value="ALL" className="bg-[#0a0e17]">
+                      全部聯賽 ({allPending.length}場)
+                    </option>
+                    {pendingLeagueOptions.map(([lg, cnt]) => (
+                      <option key={lg} value={lg} className="bg-[#0a0e17]">
+                        {lg} ({cnt}場)
+                      </option>
+                    ))}
+                  </select>
+                  {effectivePendingLeague !== 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() => setPendingLeagueFilter('ALL')}
+                      title="清除聯賽篩選"
+                      className="text-slate-400 hover:text-white font-black px-0.5 cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              )}
               {allPending.length > 1 && (
                 <button
                   type="button"
@@ -2090,6 +2142,40 @@ export const PatternMatrixView: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* Mobile-friendly 1-tap quick league filter pills */}
+          {pendingLeagueOptions.length > 1 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <button
+                type="button"
+                onClick={() => setPendingLeagueFilter('ALL')}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-black border whitespace-nowrap shrink-0 cursor-pointer touch-manipulation transition ${
+                  effectivePendingLeague === 'ALL'
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/55'
+                    : 'bg-[#0a0e17] text-slate-400 border-slate-800 hover:text-slate-200'
+                }`}
+              >
+                全部聯賽 ({allPending.length})
+              </button>
+              {pendingLeagueOptions.map(([lg, cnt]) => {
+                const active = effectivePendingLeague === lg;
+                return (
+                  <button
+                    key={lg}
+                    type="button"
+                    onClick={() => setPendingLeagueFilter(active ? 'ALL' : lg)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border whitespace-nowrap shrink-0 cursor-pointer touch-manipulation transition ${
+                      active
+                        ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
+                        : 'bg-[#0a0e17] text-slate-300 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    {lg} <span className="num opacity-75">({cnt})</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {cycleFeedback && (
             <div
