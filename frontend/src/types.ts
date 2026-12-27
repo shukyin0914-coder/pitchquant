@@ -596,6 +596,21 @@ export interface CycleFeedback {
   message: string;
 }
 
+export interface StrictDirView {
+  home_prob_pct: number;
+  away_prob_pct: number;
+  win_prob_pct: number;
+  recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
+  rec_label: string;
+  is_golden_pair: boolean;
+  unique_match_count: number;
+  is_sparse_sample: boolean;
+  pair_ab_nature?: 'UNIVERSAL' | 'FLIP' | 'ONE_SIDE' | 'NEUTRAL';
+  loop_tiers?: Record<'A' | 'B', LoopTierBranch>;
+  ab_conditional?: Record<'A' | 'B', AbConditionalBranch>;
+  raw_evidence?: RawEvidenceData | null;
+}
+
 export interface PendingRecordSuggestion {
   home_prob_pct: number;
   away_prob_pct: number;
@@ -615,6 +630,7 @@ export interface PendingRecordSuggestion {
   ab_conditional?: Record<'A' | 'B', AbConditionalBranch>;
   league_polarity_signal?: LeaguePolaritySignal | null;
   raw_evidence?: RawEvidenceData | null;
+  strict_dir_view?: StrictDirView | null;
 }
 
 export interface PatternRawRecord {
@@ -649,6 +665,7 @@ export interface PatternRecordCompareResponse {
   loop_tiers?: Record<'A' | 'B', LoopTierBranch>;
   league_cycle_state?: LeagueCycleState | null;
   raw_evidence?: RawEvidenceData | null;
+  strict_dir_view?: StrictDirView | null;
 }
 
 export interface PatternRecordsListResponse {
@@ -698,6 +715,11 @@ export interface PredictionLogItem {
   is_hit: number | null;
   pnl: number | null;
   settled_at: string | null;
+  strict_dir_side?: 'HOME' | 'AWAY' | 'NEUTRAL';
+  strict_dir_tier?: string;
+  strict_dir_label?: string;
+  strict_dir_hit?: number | null;
+  strict_dir_pnl?: number | null;
 }
 
 export interface PredictionDailyRow {
@@ -739,6 +761,7 @@ export interface PredictionLeagueRow {
 }
 
 export interface PredictionScoreboardResponse {
+  view_mode?: 'legacy' | 'strict_dir';
   summary: {
     total_submitted: number;
     total_picked: number;
@@ -754,6 +777,18 @@ export interface PredictionScoreboardResponse {
     direct_hits: number;
     direct_hit_rate_pct: number | null;
     direct_pnl: number;
+    strict_dir_picked?: number;
+    strict_dir_settled?: number;
+    strict_dir_hits?: number;
+    strict_dir_hit_rate_pct?: number | null;
+    strict_dir_pnl?: number;
+    strict_dir_roi_pct?: number | null;
+    legacy_picked?: number;
+    legacy_settled?: number;
+    legacy_hits?: number;
+    legacy_hit_rate_pct?: number | null;
+    legacy_pnl?: number;
+    legacy_roi_pct?: number | null;
   };
   by_source: {
     source: string;
@@ -949,6 +984,7 @@ export interface UpcomingAnalysisMatch {
   away_prev_match?: TeamPrevOpeningMatch | null;
   league_polarity_signal?: LeaguePolaritySignal | null;
   raw_evidence?: RawEvidenceData | null;
+  strict_dir_view?: StrictDirView | null;
   pair_matches: {
     date: string;
     league: string;

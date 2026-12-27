@@ -574,6 +574,19 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
             "matches": [],
         }
     )
+    side_exact_dir: Dict[Tuple[str, str, str], Dict[str, Any]] = defaultdict(
+        lambda: {
+            "pass": 0,
+            "fail": 0,
+            "code_a": 0,
+            "code_b": 0,
+            "a_pass": 0,
+            "a_fail": 0,
+            "b_pass": 0,
+            "b_fail": 0,
+            "matches": [],
+        }
+    )
     side_exact_league: Dict[Tuple[str, str, str], Dict[str, Any]] = defaultdict(
         lambda: {
             "pass": 0,
@@ -712,30 +725,31 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
             }
         )
 
-        # Update exact single-side indices (store lightweight match refs in side_exact_all for strict deduplication)
-        for side_zh, ln_s, od_s, won in (
-            ("主", hl, ho_s, res == "HOME_WIN"),
-            ("客", al, ao_s, res == "AWAY_WIN"),
+        # Update exact single-side indices (store lightweight match refs in side_exact_all & side_exact_dir for strict deduplication)
+        for side_zh, side_key, ln_s, od_s, won in (
+            ("主", "H", hl, ho_s, res == "HOME_WIN"),
+            ("客", "A", al, ao_s, res == "AWAY_WIN"),
         ):
+            match_ref = {
+                "id": mid,
+                "date": str(r.get("match_date", "")),
+                "league": lg,
+                "home_team": ht,
+                "away_team": at,
+                "home_line": hl,
+                "home_odds": ho,
+                "away_line": al,
+                "away_odds": ao,
+                "result": res,
+                "code": code,
+                "matched_as": side_zh,
+                "matched_side_won": bool(won),
+            }
             all_b = side_exact_all[(ln_s, od_s)]
-            all_b["matches"].append(
-                {
-                    "id": mid,
-                    "date": str(r.get("match_date", "")),
-                    "league": lg,
-                    "home_team": ht,
-                    "away_team": at,
-                    "home_line": hl,
-                    "home_odds": ho,
-                    "away_line": al,
-                    "away_odds": ao,
-                    "result": res,
-                    "code": code,
-                    "matched_as": side_zh,
-                    "matched_side_won": bool(won),
-                }
-            )
-            for bucket in (all_b, side_exact_league[(lg, ln_s, od_s)]):
+            dir_b = side_exact_dir[(side_key, ln_s, od_s)]
+            all_b["matches"].append(match_ref)
+            dir_b["matches"].append(match_ref)
+            for bucket in (all_b, dir_b, side_exact_league[(lg, ln_s, od_s)]):
                 if won:
                     bucket["pass"] += 1
                 else:
@@ -842,6 +856,7 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
         "odds_band_ab": odds_band_ab,
         "pair_index": pair_index,
         "side_exact_all": side_exact_all,
+        "side_exact_dir": side_exact_dir,
         "side_exact_league": side_exact_league,
         "league_cycle_states": league_cycle_states,
         "logreg_weights": logreg_weights,
@@ -1849,6 +1864,338 @@ def predict_fixture_with_ab_engine(
 
     league_cycle_state = ctx.get("league_cycle_states", {}).get(league)
 
+    # ==================== NEW VIEW: STRICT HOME/AWAY + 0.00 ZERO-ERROR (NO MIRROR) ====================
+    dir_pair_matches = [m for m in all_pair_matches if m.get("match_type") == "完全同邊"]
+    dir_pair_ids: set[int] = {int(m.get("id", 0)) for m in dir_pair_matches}
+    dir_p_hw = sum(1 for m in dir_pair_matches if m.get("mapped_side_won") == "主")
+    dir_p_aw = len(dir_pair_matches) - dir_p_hw
+    dir_p_tot = len(dir_pair_matches)
+
+    dir_pair_ab: Dict[str, Dict[str, int]] = {"A": {"hw": 0, "aw": 0}, "B": {"hw": 0, "aw": 0}}
+    for m in dir_pair_matches:
+        mc = m.get("code")
+        if mc in ("A", "B"):
+            if m.get("mapped_side_won") == "主":
+                dir_pair_ab[mc]["hw"] += 1
+            else:
+                dir_pair_ab[mc]["aw"] += 1
+
+    dir_side_map = ctx.get("side_exact_dir") or {}
+    h_dir_rec = dir_side_map.get(("H", home_line, ho_s), zero_side)
+    a_dir_rec = dir_side_map.get(("A", away_line, ao_s), zero_side)
+    h_dir_clean = [m for m in h_dir_rec.get("matches", []) if not _is_self_match(m)]
+    a_dir_clean = [m for m in a_dir_rec.get("matches", []) if not _is_self_match(m)]
+
+    def _count_4col_from_matches(ms: List[Dict[str, Any]]) -> Dict[str, Any]:
+        ap = af = bp = bf = 0
+        for m in ms:
+            mc = m.get("code")
+            won = bool(m.get("matched_side_won"))
+            if mc == "A":
+                if won:
+                    ap += 1
+                else:
+                    af += 1
+            elif mc == "B":
+                if won:
+                    bp += 1
+                else:
+                    bf += 1
+        return classify_side_ab_4col(ap, af, bp, bf)
+
+    h_dir_4c = _count_4col_from_matches(h_dir_clean)
+    a_dir_4c = _count_4col_from_matches(a_dir_clean)
+
+    dir_extra_home = sorted(
+        [m for m in h_dir_clean if int(m.get("id", 0)) not in dir_pair_ids],
+        key=lambda x: (str(x.get("date", "")), int(x.get("id", 0))),
+        reverse=True,
+    )
+    dir_extra_away = sorted(
+        [m for m in a_dir_clean if int(m.get("id", 0)) not in dir_pair_ids],
+        key=lambda x: (str(x.get("date", "")), int(x.get("id", 0))),
+        reverse=True,
+    )
+
+    dir_eff_h = 0.0
+    dir_eff_a = 0.0
+    dir_same_lg_ids: set[int] = set()
+    for m in dir_pair_matches:
+        same_lg = m["league"] == league
+        if same_lg:
+            dir_same_lg_ids.add(int(m.get("id", 0)))
+        w = W_PAIR_SAME_LG if same_lg else W_PAIR_BASE
+        if m["mapped_side_won"] == "主":
+            dir_eff_h += w
+        else:
+            dir_eff_a += w
+
+    dir_ex_h_pass = dir_ex_h_fail = 0
+    for m in dir_extra_home:
+        same_lg = m["league"] == league
+        if same_lg:
+            dir_same_lg_ids.add(int(m.get("id", 0)))
+        w = W_EXTRA_SAME_LG if same_lg else W_EXTRA_BASE
+        if m["matched_side_won"]:
+            dir_ex_h_pass += 1
+            dir_eff_h += w
+        else:
+            dir_ex_h_fail += 1
+            dir_eff_a += w
+
+    dir_ex_a_pass = dir_ex_a_fail = 0
+    for m in dir_extra_away:
+        same_lg = m["league"] == league
+        if same_lg:
+            dir_same_lg_ids.add(int(m.get("id", 0)))
+        w = W_EXTRA_SAME_LG if same_lg else W_EXTRA_BASE
+        if m["matched_side_won"]:
+            dir_ex_a_pass += 1
+            dir_eff_a += w
+        else:
+            dir_ex_a_fail += 1
+            dir_eff_h += w
+
+    dir_unique_ids = (
+        set(dir_pair_ids)
+        | {int(m.get("id", 0)) for m in dir_extra_home}
+        | {int(m.get("id", 0)) for m in dir_extra_away}
+    )
+    dir_unique_n = len(dir_unique_ids)
+    dir_prob_h = (dir_eff_h + PRIOR_K_MAIN * 0.50) / (dir_eff_h + dir_eff_a + PRIOR_K_MAIN)
+    dir_home_pct = round(min(94.0, max(6.0, dir_prob_h * 100.0)), 1)
+    dir_away_pct = round(100.0 - dir_home_pct, 1)
+    dir_win_pct = max(dir_home_pct, dir_away_pct)
+    dir_is_golden = bool(dir_p_tot >= 3 and (max(dir_p_hw, dir_p_aw) / dir_p_tot) >= 0.75)
+
+    if dir_unique_n < 2:
+        dir_direct_rec = "NEUTRAL"
+        dir_direct_label = f"同方向樣本不足（僅 {dir_unique_n} 場）" if dir_unique_n == 1 else "同主客方向暫無樣本"
+    elif dir_home_pct >= 58.0:
+        dir_direct_rec = "HOME"
+        dir_direct_label = f"買主：{home_team} [{home_line}]"
+    elif dir_away_pct >= 58.0:
+        dir_direct_rec = "AWAY"
+        dir_direct_label = f"買客：{away_team} [{away_line}]"
+    else:
+        dir_direct_rec = "NEUTRAL"
+        dir_direct_label = "觀望（同方向未達門檻）"
+
+    dir_pa_tot = dir_pair_ab["A"]["hw"] + dir_pair_ab["A"]["aw"]
+    dir_pb_tot = dir_pair_ab["B"]["hw"] + dir_pair_ab["B"]["aw"]
+    dir_pair_nature = "NEUTRAL"
+    if dir_pa_tot >= 2 and dir_pb_tot >= 2:
+        d_ahr = dir_pair_ab["A"]["hw"] / dir_pa_tot
+        d_bhr = dir_pair_ab["B"]["hw"] / dir_pb_tot
+        if (d_ahr >= 0.65 and d_bhr >= 0.65) or (d_ahr <= 0.35 and d_bhr <= 0.35):
+            dir_pair_nature = "UNIVERSAL"
+        elif (d_ahr >= 0.65 and d_bhr <= 0.35) or (d_ahr <= 0.35 and d_bhr >= 0.65):
+            dir_pair_nature = "FLIP"
+    elif dir_pa_tot >= 2 or dir_pb_tot >= 2:
+        dir_pair_nature = "ONE_SIDE"
+
+    dir_loop_tiers: Dict[str, Any] = {}
+    dir_ab_cond: Dict[str, Any] = {}
+    for code_tag in ("A", "B"):
+        opp_tag = "B" if code_tag == "A" else "A"
+        c_k = "a" if code_tag == "A" else "b"
+        o_k = "b" if code_tag == "A" else "a"
+
+        cp_hw = dir_pair_ab[code_tag]["hw"]
+        cp_aw = dir_pair_ab[code_tag]["aw"]
+        cp_tot = cp_hw + cp_aw
+
+        h_ct, h_cp, h_cf = h_dir_4c[f"{c_k}_total"], h_dir_4c[f"{c_k}_pass"], h_dir_4c[f"{c_k}_fail"]
+        a_ct, a_cp, a_cf = a_dir_4c[f"{c_k}_total"], a_dir_4c[f"{c_k}_pass"], a_dir_4c[f"{c_k}_fail"]
+        h_ot, h_op, h_of = h_dir_4c[f"{o_k}_total"], h_dir_4c[f"{o_k}_pass"], h_dir_4c[f"{o_k}_fail"]
+        a_ot, a_op, a_of = a_dir_4c[f"{o_k}_total"], a_dir_4c[f"{o_k}_pass"], a_dir_4c[f"{o_k}_fail"]
+
+        h_c_rate = (h_cp / h_ct) if h_ct > 0 else None
+        a_c_rate = (a_cp / a_ct) if a_ct > 0 else None
+        h_o_fail_rate = (h_of / h_ot) if h_ot > 0 else None
+        a_o_fail_rate = (a_of / a_ot) if a_ot > 0 else None
+
+        d_tier = "NONE"
+        d_side: Optional[str] = None
+        d_tier_label = "觀望（同主客方向樣本不足）"
+        d_reason: Optional[str] = None
+        d_odds_tag: Optional[str] = None
+
+        if dir_pair_nature == "UNIVERSAL":
+            u_side = "HOME" if dir_p_hw >= dir_p_aw else "AWAY"
+            d_tier = "UNIVERSAL"
+            d_side = u_side
+            d_tier_label = "★ 同向通殺（主客同邊 A/B 皆過）"
+            d_odds_tag = f"主[{home_line}]@{ho_s}" if u_side == "HOME" else f"客[{away_line}]@{ao_s}"
+            d_reason = f"完全同主客方向 0.00 配對 A/B 皆過 {d_odds_tag}（{max(dir_p_hw, dir_p_aw)}/{dir_p_tot}）"
+        else:
+            p1_pair_side: Optional[str] = None
+            if cp_tot >= 2:
+                if cp_hw / cp_tot >= 0.75:
+                    p1_pair_side = "HOME"
+                elif cp_aw / cp_tot >= 0.75:
+                    p1_pair_side = "AWAY"
+
+            if p1_pair_side is not None:
+                d_tier = "P1"
+                d_side = p1_pair_side
+                d_tier_label = f"① 優先：同向 {code_tag} 盤精準配對"
+                d_odds_tag = f"主[{home_line}]@{ho_s}" if p1_pair_side == "HOME" else f"客[{away_line}]@{ao_s}"
+                pw = cp_hw if p1_pair_side == "HOME" else cp_aw
+                d_reason = f"同主客方向 {code_tag} 盤 0.00 配對過 {d_odds_tag} {pw}/{cp_tot} ({round(pw/cp_tot*100)}%)"
+            else:
+                h_p1_ok = bool(h_ct >= 3 and h_c_rate is not None and h_c_rate >= 0.70 and not (cp_tot >= 2 and cp_aw > cp_hw))
+                a_p1_ok = bool(a_ct >= 3 and a_c_rate is not None and a_c_rate >= 0.70 and not (cp_tot >= 2 and cp_hw > cp_aw))
+                if h_p1_ok and not a_p1_ok:
+                    d_tier = "P1"
+                    d_side = "HOME"
+                    d_tier_label = f"① 優先：同向 {code_tag} 盤主單邊"
+                    d_odds_tag = f"主[{home_line}]@{ho_s}"
+                    d_reason = f"{d_odds_tag} 在 {code_tag} 盤 {h_cp}過/{h_cf}唔過 ({round(h_c_rate*100)}%) · {opp_tag} 盤 {h_op}過/{h_of}唔過"
+                elif a_p1_ok and not h_p1_ok:
+                    d_tier = "P1"
+                    d_side = "AWAY"
+                    d_tier_label = f"① 優先：同向 {code_tag} 盤客單邊"
+                    d_odds_tag = f"客[{away_line}]@{ao_s}"
+                    d_reason = f"{d_odds_tag} 在 {code_tag} 盤 {a_cp}過/{a_cf}唔過 ({round(a_c_rate*100)}%) · {opp_tag} 盤 {a_op}過/{a_of}唔過"
+
+            if d_tier == "NONE":
+                h_p2_ok = bool(
+                    h_ot >= 3
+                    and h_o_fail_rate is not None
+                    and h_o_fail_rate >= 0.70
+                    and h_dir_4c["ab_class"] != "COLD"
+                    and a_dir_4c["ab_class"] != "UNIVERSAL"
+                    and not (cp_tot >= 2 and cp_aw > cp_hw)
+                )
+                a_p2_ok = bool(
+                    a_ot >= 3
+                    and a_o_fail_rate is not None
+                    and a_o_fail_rate >= 0.70
+                    and a_dir_4c["ab_class"] != "COLD"
+                    and h_dir_4c["ab_class"] != "UNIVERSAL"
+                    and not (cp_tot >= 2 and cp_hw > cp_aw)
+                )
+                if h_p2_ok and not a_p2_ok:
+                    d_tier = "P2"
+                    d_side = "HOME"
+                    d_tier_label = f"② 次選：同向 {opp_tag} 盤主常唔過反推"
+                    d_odds_tag = f"主[{home_line}]@{ho_s}"
+                    d_reason = f"{d_odds_tag} 在 {opp_tag} 盤 {h_op}過/{h_of}唔過（唔過率 {round(h_o_fail_rate*100)}%）→ {code_tag} 盤傾向過關"
+                elif a_p2_ok and not h_p2_ok:
+                    d_tier = "P2"
+                    d_side = "AWAY"
+                    d_tier_label = f"② 次選：同向 {opp_tag} 盤客常唔過反推"
+                    d_odds_tag = f"客[{away_line}]@{ao_s}"
+                    d_reason = f"{d_odds_tag} 在 {opp_tag} 盤 {a_op}過/{a_of}唔過（唔過率 {round(a_o_fail_rate*100)}%）→ {code_tag} 盤傾向過關"
+
+        # Same-direction conditional probability for code_tag
+        eh_c_p = sum(1 for m in dir_extra_home if m.get("code") == code_tag and m.get("matched_side_won"))
+        eh_c_f = sum(1 for m in dir_extra_home if m.get("code") == code_tag and not m.get("matched_side_won"))
+        ea_c_p = sum(1 for m in dir_extra_away if m.get("code") == code_tag and m.get("matched_side_won"))
+        ea_c_f = sum(1 for m in dir_extra_away if m.get("code") == code_tag and not m.get("matched_side_won"))
+
+        dc_h = cp_hw * 1.15 + eh_c_p * 0.75 + ea_c_f * 0.75
+        dc_a = cp_aw * 1.15 + ea_c_p * 0.75 + eh_c_f * 0.75
+        if d_tier == "P2":
+            if d_side == "HOME":
+                dc_h += h_of * 0.65
+                dc_a += h_op * 0.65
+            elif d_side == "AWAY":
+                dc_a += a_of * 0.65
+                dc_h += a_op * 0.65
+        elif d_tier == "UNIVERSAL":
+            dc_h = dir_p_hw * 1.15
+            dc_a = dir_p_aw * 1.15
+
+        dc_k = 2.8
+        dc_prob_h = (dc_h + dc_k * 0.50) / (dc_h + dc_a + dc_k)
+        dc_hp = round(min(92.0, max(8.0, dc_prob_h * 100.0)), 1)
+        dc_ap = round(100.0 - dc_hp, 1)
+
+        d_side_lbl = None
+        if d_side == "HOME":
+            d_side_lbl = f"買主：{home_team} [{home_line}]"
+        elif d_side == "AWAY":
+            d_side_lbl = f"買客：{away_team} [{away_line}]"
+
+        dir_loop_tiers[code_tag] = {
+            "code": code_tag,
+            "tier": d_tier,
+            "tier_label": d_tier_label,
+            "side": d_side,
+            "side_label": d_side_lbl,
+            "target_odds_tag": d_odds_tag,
+            "reason": d_reason,
+            "home_4col": h_dir_4c,
+            "away_4col": a_dir_4c,
+        }
+        dir_ab_cond[code_tag] = {
+            "exact_pair_home": cp_hw,
+            "exact_pair_away": cp_aw,
+            "exact_home_wins": h_cp,
+            "exact_away_wins": a_cp,
+            "same_league_home": 0,
+            "same_league_away": 0,
+            "league_code_home": 0,
+            "league_code_away": 0,
+            "team_code_samples": 0,
+            "unique_matches": cp_tot + eh_c_p + eh_c_f + ea_c_p + ea_c_f,
+            "used_opposite_flip": d_tier == "P2",
+            "single_side_conflict": False,
+            "has_pair_support": cp_tot >= 2 or d_tier != "NONE",
+            "flip_note": None,
+            "ab_guard_note": None if d_tier != "NONE" else f"⏸️ 主客分家 0.00：此場喺 {code_tag} 盤暫無足夠同方向紀錄（已屏蔽鏡像干擾），建議觀望",
+            "home_prob_pct": dc_hp,
+            "away_prob_pct": dc_ap,
+            "recommendation": d_side if d_side in ("HOME", "AWAY") else "NEUTRAL",
+            "rec_label": d_side_lbl if d_side_lbl else "觀望（同方向樣本不足）",
+        }
+
+    dir_formula_summary = (
+        f"【主客分家 0.00】共 {dir_unique_n} 場同主客方向原場紀錄："
+        f"完全同邊配對 主{dir_p_hw}:客{dir_p_aw}（{dir_p_tot} 場）"
+        f" ＋ 額外主單邊 {len(dir_extra_home)} 場({dir_ex_h_pass}過/{dir_ex_h_fail}未過)"
+        f" · 額外客單邊 {len(dir_extra_away)} 場({dir_ex_a_pass}過/{dir_ex_a_fail}未過)"
+        f"（嚴格不借鏡像、不設容差）"
+    )
+    dir_raw_evidence = {
+        "unique_match_count": dir_unique_n,
+        "is_sparse_sample": bool(dir_unique_n <= 2),
+        "pair_total": dir_p_tot,
+        "pair_home_wins": dir_p_hw,
+        "pair_away_wins": dir_p_aw,
+        "extra_home_total": len(dir_extra_home),
+        "extra_home_pass": dir_ex_h_pass,
+        "extra_home_fail": dir_ex_h_fail,
+        "extra_away_total": len(dir_extra_away),
+        "extra_away_pass": dir_ex_a_pass,
+        "extra_away_fail": dir_ex_a_fail,
+        "same_league_count": len(dir_same_lg_ids),
+        "eff_home_weight": round(dir_eff_h, 2),
+        "eff_away_weight": round(dir_eff_a, 2),
+        "prior_weight": PRIOR_K_MAIN,
+        "formula_summary": dir_formula_summary,
+        "pair_matches": dir_pair_matches[:25],
+        "extra_home_matches": dir_extra_home[:15],
+        "extra_away_matches": dir_extra_away[:15],
+    }
+
+    strict_dir_view = {
+        "home_prob_pct": dir_home_pct,
+        "away_prob_pct": dir_away_pct,
+        "win_prob_pct": dir_win_pct,
+        "recommendation": dir_direct_rec,
+        "rec_label": dir_direct_label,
+        "is_golden_pair": dir_is_golden,
+        "unique_match_count": dir_unique_n,
+        "is_sparse_sample": bool(dir_unique_n <= 2),
+        "pair_ab_nature": dir_pair_nature,
+        "loop_tiers": dir_loop_tiers,
+        "ab_conditional": dir_ab_cond,
+        "raw_evidence": dir_raw_evidence,
+    }
+
     return {
         "match_date": match_date,
         "kickoff_time": fx.get("kickoff_time"),
@@ -1873,6 +2220,7 @@ def predict_fixture_with_ab_engine(
         "loop_tiers": loop_tiers,
         "league_cycle_state": league_cycle_state,
         "raw_evidence": raw_evidence,
+        "strict_dir_view": strict_dir_view,
         "odds_polarity": odds_polarity,
         "league_polarity_signal": league_polarity_signal,
         "ab_prediction": {

@@ -251,6 +251,22 @@ export const PatternMatrixView: React.FC = () => {
       // ignore
     }
   };
+  const [oddsViewMode, setOddsViewMode] = useState<'strict_dir' | 'legacy'>(() => {
+    try {
+      const saved = localStorage.getItem('pq_odds_view_mode');
+      return saved === 'legacy' ? 'legacy' : 'strict_dir';
+    } catch {
+      return 'strict_dir';
+    }
+  });
+  const toggleOddsViewMode = (next: 'strict_dir' | 'legacy') => {
+    setOddsViewMode(next);
+    try {
+      localStorage.setItem('pq_odds_view_mode', next);
+    } catch {
+      // ignore
+    }
+  };
   const [leagueCodeLocks, setLeagueCodeLocks] = useState<Record<string, 'A' | 'B'>>(() => {
     try {
       const raw = localStorage.getItem('pq_league_ab_locks');
@@ -1025,19 +1041,47 @@ export const PatternMatrixView: React.FC = () => {
                   <Camera className="w-5 h-5" /> 截圖問盤（純馬會 0.00 精確對照）
                 </h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  只用你嘅馬會截圖庫，自動篩出 ★ 黃金配對 與 ⚡ 聯賽×極性共振。
+                  {oddsViewMode === 'strict_dir'
+                    ? '🎯 新睇法：主客徹底分家・零誤差 0.00（絕不借用反方向鏡像，專篩過關核心）'
+                    : '🔄 舊睇法：主客鏡像通用（保留原本全庫鏡像對照，可隨時一鍵切換新睇法對比）'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setGoldenSubTab('dict');
-                  setMode('golden');
-                }}
-                className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-300 text-xs font-black cursor-pointer touch-manipulation"
-              >
-                📖 早場探路 / A·B 密碼表 →
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
+                  <button
+                    type="button"
+                    onClick={() => toggleOddsViewMode('strict_dir')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                      oddsViewMode === 'strict_dir'
+                        ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    🎯 新睇法·分主客
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleOddsViewMode('legacy')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                      oddsViewMode === 'legacy'
+                        ? 'bg-amber-500/25 text-amber-200 border border-amber-400/55'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    🔄 舊睇法·鏡像
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGoldenSubTab('dict');
+                    setMode('golden');
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-300 text-xs font-black cursor-pointer touch-manipulation"
+                >
+                  📖 早場探路 / A·B 密碼表 →
+                </button>
+              </div>
             </div>
 
             {cycleFeedback && (
@@ -1157,12 +1201,35 @@ export const PatternMatrixView: React.FC = () => {
                     </h3>
                     <div className="text-[11px] text-slate-400 mt-0.5">
                       資料庫 {askResult.db_settled_matches.toLocaleString()} 場 ·{' '}
-                      {autoCycleMode
-                        ? '🔄 已開啟聯賽自動循環（自動跟各聯賽上輪 A/B → ①優先同盤成功 → ②次選異盤唔過）'
-                        : '🎯 純直球盤口模式'}
+                      {oddsViewMode === 'strict_dir' ? '🎯 新睇法（嚴格分主客 0.00）' : '🔄 舊睇法（主客鏡像）'} ·{' '}
+                      {autoCycleMode ? '聯賽自動循環' : '純直球盤口'}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
+                      <button
+                        type="button"
+                        onClick={() => toggleOddsViewMode('strict_dir')}
+                        className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                          oddsViewMode === 'strict_dir'
+                            ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        🎯 新睇法·分主客
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleOddsViewMode('legacy')}
+                        className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                          oddsViewMode === 'legacy'
+                            ? 'bg-amber-500/25 text-amber-200 border border-amber-400/55'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        🔄 舊睇法·鏡像
+                      </button>
+                    </div>
                     <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
                       <button
                         type="button"
@@ -1216,21 +1283,42 @@ export const PatternMatrixView: React.FC = () => {
                         : autoCycleCode
                         ? 'AUTO_CYCLE'
                         : 'NONE';
-                    const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
-                    const activeTier = lockMode !== 'AUTO' ? m.loop_tiers?.[lockMode] : null;
+                    const isStrict = oddsViewMode === 'strict_dir' && !!m.strict_dir_view;
+                    const sd = m.strict_dir_view;
+                    const activeAbCondMap = isStrict ? sd?.ab_conditional : m.ab_conditional;
+                    const activeLoopTiersMap = isStrict ? sd?.loop_tiers : m.loop_tiers;
+                    const lockedCond = lockMode !== 'AUTO' ? activeAbCondMap?.[lockMode] : null;
+                    const activeTier = lockMode !== 'AUTO' ? activeLoopTiersMap?.[lockMode] : null;
                     const hasTierPick = !!(
                       activeTier &&
                       activeTier.tier !== 'NONE' &&
                       (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
                     );
-                    const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
-                    const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
+                    const effHome = lockedCond ? lockedCond.home_prob_pct : isStrict ? sd!.home_prob_pct : m.home_prob_pct;
+                    const effAway = lockedCond ? lockedCond.away_prob_pct : isStrict ? sd!.away_prob_pct : m.away_prob_pct;
                     const effWin = Math.max(effHome, effAway);
                     const effRec = hasTierPick
                       ? activeTier!.side!
                       : lockedCond
                       ? lockedCond.recommendation
+                      : isStrict
+                      ? sd!.recommendation
                       : m.recommendation;
+                    const legTier = lockMode !== 'AUTO' ? m.loop_tiers?.[lockMode] : null;
+                    const legCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
+                    const legRec =
+                      legTier && legTier.tier !== 'NONE' && (legTier.side === 'HOME' || legTier.side === 'AWAY')
+                        ? legTier.side
+                        : legCond
+                        ? legCond.recommendation
+                        : m.recommendation;
+                    const sdTier = lockMode !== 'AUTO' ? sd?.loop_tiers?.[lockMode] : null;
+                    const sdRec =
+                      sdTier && sdTier.tier !== 'NONE' && (sdTier.side === 'HOME' || sdTier.side === 'AWAY')
+                        ? sdTier.side
+                        : lockMode !== 'AUTO'
+                        ? 'NEUTRAL'
+                        : sd?.recommendation || 'NEUTRAL';
                     const dos = m.direct_odds_summary;
                     return (
                       <div
@@ -1305,13 +1393,28 @@ export const PatternMatrixView: React.FC = () => {
                               ⚡ 聯賽×極性
                             </span>
                           ) : null}
+                          {isStrict && sdRec === 'NEUTRAL' && legRec !== 'NEUTRAL' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/40 font-bold text-[10px]">
+                              🛡️ 已避鏡像
+                            </span>
+                          )}
+                          {!isStrict && legRec !== 'NEUTRAL' && sdRec === legRec && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 font-black text-[10px]">
+                              🎯 分主客確認
+                            </span>
+                          )}
+                          {!isStrict && legRec !== 'NEUTRAL' && sdRec === 'NEUTRAL' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/40 font-bold text-[10px]">
+                              ⚠️ 僅鏡像
+                            </span>
+                          )}
                           <span
                             className={`px-2 py-0.5 rounded-md font-black num text-[11px] ${
                               effRec === 'HOME'
                                 ? 'bg-emerald-500/20 text-emerald-300'
                                 : effRec === 'AWAY'
                                 ? 'bg-sky-500/20 text-sky-300'
-                                : m.league_polarity_signal?.triggered
+                                : !isStrict && m.league_polarity_signal?.triggered
                                 ? 'bg-sky-500/15 text-sky-200'
                                 : 'bg-slate-800 text-slate-400'
                             }`}
@@ -1320,7 +1423,7 @@ export const PatternMatrixView: React.FC = () => {
                               ? `買主 ${effHome}%`
                               : effRec === 'AWAY'
                               ? `買客 ${effAway}%`
-                              : m.league_polarity_signal?.triggered
+                              : !isStrict && m.league_polarity_signal?.triggered
                               ? `⚡買${m.league_polarity_signal.side === 'HOME' ? '主' : '客'}`
                               : `觀望 ${effWin}%`}
                           </span>
@@ -1349,20 +1452,28 @@ export const PatternMatrixView: React.FC = () => {
                     : autoCycleCode
                     ? 'AUTO_CYCLE'
                     : 'NONE';
-                const lockedCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
-                const activeTier = lockMode !== 'AUTO' ? m.loop_tiers?.[lockMode] : null;
+                const isStrict = oddsViewMode === 'strict_dir' && !!m.strict_dir_view;
+                const sd = m.strict_dir_view;
+                const activeAbCondMap = isStrict ? sd?.ab_conditional : m.ab_conditional;
+                const activeLoopTiersMap = isStrict ? sd?.loop_tiers : m.loop_tiers;
+                const activeRawEvidence = isStrict ? sd?.raw_evidence : m.raw_evidence;
+                const activePairNature = isStrict ? sd?.pair_ab_nature : m.pair_ab_nature;
+                const lockedCond = lockMode !== 'AUTO' ? activeAbCondMap?.[lockMode] : null;
+                const activeTier = lockMode !== 'AUTO' ? activeLoopTiersMap?.[lockMode] : null;
                 const hasTierPick = !!(
                   activeTier &&
                   activeTier.tier !== 'NONE' &&
                   (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
                 );
-                const effHome = lockedCond ? lockedCond.home_prob_pct : m.home_prob_pct;
-                const effAway = lockedCond ? lockedCond.away_prob_pct : m.away_prob_pct;
+                const effHome = lockedCond ? lockedCond.home_prob_pct : isStrict ? sd!.home_prob_pct : m.home_prob_pct;
+                const effAway = lockedCond ? lockedCond.away_prob_pct : isStrict ? sd!.away_prob_pct : m.away_prob_pct;
                 const effWin = Math.max(effHome, effAway);
                 const effRec = hasTierPick
                   ? activeTier!.side!
                   : lockedCond
                   ? lockedCond.recommendation
+                  : isStrict
+                  ? sd!.recommendation
                   : m.recommendation;
                 const effRecLabel = hasTierPick
                   ? activeTier!.side_label || (effRec === 'HOME' ? `買主：${m.home_team}` : `買客：${m.away_team}`)
@@ -1372,7 +1483,69 @@ export const PatternMatrixView: React.FC = () => {
                     : effRec === 'AWAY'
                     ? `買客：${m.away_team} [${m.away_line}]`
                     : lockedCond.rec_label
+                  : isStrict
+                  ? sd!.rec_label
                   : m.rec_label;
+                // Compute cross-comparison between New View (strict_dir) & Old View (legacy)
+                const legTier = lockMode !== 'AUTO' ? m.loop_tiers?.[lockMode] : null;
+                const legCond = lockMode !== 'AUTO' ? m.ab_conditional[lockMode] : null;
+                const legRec =
+                  legTier && legTier.tier !== 'NONE' && (legTier.side === 'HOME' || legTier.side === 'AWAY')
+                    ? legTier.side
+                    : legCond
+                    ? legCond.recommendation
+                    : m.recommendation;
+                const legWinPct = legCond
+                  ? Math.max(legCond.home_prob_pct, legCond.away_prob_pct)
+                  : m.win_prob_pct;
+                const sdTier = lockMode !== 'AUTO' ? sd?.loop_tiers?.[lockMode] : null;
+                const sdRec =
+                  sdTier && sdTier.tier !== 'NONE' && (sdTier.side === 'HOME' || sdTier.side === 'AWAY')
+                    ? sdTier.side
+                    : lockMode !== 'AUTO'
+                    ? 'NEUTRAL'
+                    : sd?.recommendation || 'NEUTRAL';
+                const crossNote: { tone: 'emerald' | 'amber' | 'rose' | 'sky'; text: string } | null = (() => {
+                  if (!sd) return null;
+                  if (isStrict) {
+                    if (sdRec !== 'NEUTRAL' && legRec === sdRec) {
+                      return { tone: 'emerald', text: '✅ 與舊睇法一致（主客分家＋鏡像雙重確認 · 過關核心）' };
+                    }
+                    if (sdRec === 'NEUTRAL' && legRec !== 'NEUTRAL') {
+                      return {
+                        tone: 'amber',
+                        text: `🛡️ 新睇法已避雷：舊睇法推買${legRec === 'HOME' ? '主' : '客'} (${legWinPct}%)，但同主客方向 0.00 數據不足 → 建議跳過`,
+                      };
+                    }
+                    if (sdRec !== 'NEUTRAL' && legRec !== 'NEUTRAL' && sdRec !== legRec) {
+                      return {
+                        tone: 'rose',
+                        text: `⚡ 新舊睇法反方向：舊睇法（鏡像）推買${legRec === 'HOME' ? '主' : '客'}，此場主客位置方向相反`,
+                      };
+                    }
+                    if (sdRec !== 'NEUTRAL' && legRec === 'NEUTRAL') {
+                      return { tone: 'sky', text: '🎯 新睇法獨門訊號（同主客方向已達標，舊睇法因鏡像互相抵消判觀望）' };
+                    }
+                    return null;
+                  } else {
+                    if (legRec !== 'NEUTRAL' && sdRec === legRec) {
+                      return { tone: 'emerald', text: '🎯 新睇法（主客分家 0.00）亦同向確認 → 高勝率核心' };
+                    }
+                    if (legRec !== 'NEUTRAL' && sdRec === 'NEUTRAL') {
+                      return { tone: 'amber', text: '⚠️ 新睇法（主客分家 0.00）判觀望：此場靠鏡像補出，建議慎入過關' };
+                    }
+                    if (legRec !== 'NEUTRAL' && sdRec !== 'NEUTRAL' && sdRec !== legRec) {
+                      return {
+                        tone: 'rose',
+                        text: `⚡ 新睇法（主客分家 0.00）指向相反：買${sdRec === 'HOME' ? '主' : '客'}`,
+                      };
+                    }
+                    if (legRec === 'NEUTRAL' && sdRec !== 'NEUTRAL') {
+                      return { tone: 'sky', text: `🎯 新睇法（主客分家 0.00）建議買${sdRec === 'HOME' ? '主' : '客'}` };
+                    }
+                    return null;
+                  }
+                })();
                 const dos = m.direct_odds_summary;
                 const abOpen = !!openAbDrawer[idx];
                 const cs = m.league_cycle_state;
@@ -1534,22 +1707,46 @@ export const PatternMatrixView: React.FC = () => {
                   </div>
 
                   {/* Step 2 Two-Tier Priority Banner (① 優先同盤成功 → ② 次選異盤唔過) when locked to A/B */}
-                  {lockMode !== 'AUTO' && m.loop_tiers?.[lockMode] && m.loop_tiers[lockMode].tier !== 'NONE' && (
+                  {lockMode !== 'AUTO' && activeTier && activeTier.tier !== 'NONE' && (
                     <div
                       className={`px-3 py-2 rounded-xl border text-[11px] font-semibold leading-relaxed ${
-                        m.loop_tiers[lockMode].tier === 'P1'
+                        activeTier.tier === 'P1'
                           ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-200'
-                          : m.loop_tiers[lockMode].tier === 'P2'
+                          : activeTier.tier === 'P2'
                           ? 'bg-sky-500/12 border-sky-500/40 text-sky-200'
                           : 'bg-amber-500/12 border-amber-500/40 text-amber-200'
                       }`}
                     >
                       <span className="font-black mr-1.5">
-                        {m.loop_tiers[lockMode].tier_label} → {m.loop_tiers[lockMode].side_label}
+                        {activeTier.tier_label} → {activeTier.side_label}
                       </span>
-                      {m.loop_tiers[lockMode].reason && (
-                        <span className="opacity-85 num">（{m.loop_tiers[lockMode].reason}）</span>
+                      {activeTier.reason && (
+                        <span className="opacity-85 num">（{activeTier.reason}）</span>
                       )}
+                    </div>
+                  )}
+
+                  {/* Dual-View Cross-Check Strip (New Strict Home/Away vs Old Legacy Mirror) */}
+                  {crossNote && (
+                    <div
+                      className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold flex flex-wrap items-center justify-between gap-2 ${
+                        crossNote.tone === 'emerald'
+                          ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                          : crossNote.tone === 'amber'
+                          ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                          : crossNote.tone === 'rose'
+                          ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                          : 'bg-sky-500/10 border-sky-500/35 text-sky-200'
+                      }`}
+                    >
+                      <span>{crossNote.text}</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleOddsViewMode(isStrict ? 'legacy' : 'strict_dir')}
+                        className="text-[10.5px] underline opacity-85 hover:opacity-100 cursor-pointer shrink-0"
+                      >
+                        切換睇{isStrict ? '舊睇法' : '新睇法'} →
+                      </button>
                     </div>
                   )}
 
@@ -1570,14 +1767,14 @@ export const PatternMatrixView: React.FC = () => {
                       {lockedCond.ab_guard_note}
                     </div>
                   )}
-                  {lockMode !== 'AUTO' && m.pair_ab_nature === 'UNIVERSAL' && (
+                  {lockMode !== 'AUTO' && activePairNature === 'UNIVERSAL' && (
                     <div className="px-3 py-2 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-[11px] text-emerald-200 font-semibold">
                       ★ 黃金通殺盤：此組 A / B 兩盤皆過同一邊，已自動維持正買方向（切勿反買）
                     </div>
                   )}
 
                   {/* Silent Dual-Core League×Polarity Alert (ONLY renders when triggered & not already locked!) */}
-                  {lockMode === 'AUTO' && m.league_polarity_signal?.triggered && m.league_polarity_signal.summary && (
+                  {!isStrict && lockMode === 'AUTO' && m.league_polarity_signal?.triggered && m.league_polarity_signal.summary && (
                     <div className="px-3 py-2 rounded-xl bg-sky-500/10 border border-sky-500/35 text-[11px] text-sky-200 flex items-center justify-between gap-2">
                       <span className="font-bold">⚡ 聯賽×極性共振：{m.league_polarity_signal.summary}</span>
                     </div>
@@ -1585,7 +1782,7 @@ export const PatternMatrixView: React.FC = () => {
 
                   {/* Expandable Raw Data Evidence Supporting This % */}
                   <RawEvidenceDrawer
-                    evidence={m.raw_evidence}
+                    evidence={activeRawEvidence}
                     homeLine={m.home_line}
                     homeOdds={m.home_odds}
                     awayLine={m.away_line}
@@ -1671,7 +1868,7 @@ export const PatternMatrixView: React.FC = () => {
                         {/* A vs B Conditional Cards */}
                         <div className="grid grid-cols-2 gap-2">
                           {(['A', 'B'] as const).map((codeTag) => {
-                            const z = m.ab_conditional[codeTag];
+                            const z = activeAbCondMap?.[codeTag];
                             if (!z) return null;
                             const isLocked = lockMode === codeTag;
                             const isHome = z.recommendation === 'HOME';
@@ -1762,10 +1959,16 @@ export const PatternMatrixView: React.FC = () => {
         const recPending = allPending.filter((r) => {
           const s = r.suggestion;
           if (!s) return false;
+          const isStrict = oddsViewMode === 'strict_dir' && !!s.strict_dir_view;
+          const sd = s.strict_dir_view;
           const lgLk = leagueCodeLocks[r.league];
           const effCode = lgLk || (autoCycleMode ? s.league_cycle_state?.current_code : undefined);
-          const lt = effCode ? s.loop_tiers?.[effCode] : null;
+          const lt = effCode ? (isStrict ? sd?.loop_tiers?.[effCode] : s.loop_tiers?.[effCode]) : null;
           if (lt && lt.tier !== 'NONE' && (lt.side === 'HOME' || lt.side === 'AWAY')) return true;
+          if (isStrict) {
+            if (effCode) return false;
+            return sd?.recommendation === 'HOME' || sd?.recommendation === 'AWAY';
+          }
           const cond = effCode && s.ab_conditional ? s.ab_conditional[effCode] : null;
           const effR = cond ? cond.recommendation : s.recommendation;
           return effR === 'HOME' || effR === 'AWAY' || s.league_polarity_signal?.triggered;
@@ -1780,13 +1983,39 @@ export const PatternMatrixView: React.FC = () => {
                 <Clock className="w-5 h-5 text-amber-400" /> 待補錄 ({pendingCount})
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                {autoCycleMode
-                  ? '🔄 自動跟隨各聯賽上輪 A/B 盤推薦 · 完場直接撳「主/客勝出」免標 A/B 自動判盤＆偵測轉盤'
-                  : '🎯 純直球盤口模式 · 完場一撳「主勝出 ✓ / 客勝出 ✓」即入庫'}
+                {oddsViewMode === 'strict_dir'
+                  ? '🎯 新睇法（主客分家 0.00）· 完場直接撳「主/客勝出」免標 A/B 自動判盤＆偵測轉盤'
+                  : autoCycleMode
+                  ? '🔄 舊睇法（主客鏡像 · 聯賽循環）· 完場直接撳「主/客勝出」免標 A/B 自動判盤'
+                  : '🎯 舊睇法（純直球盤口）· 完場一撳「主勝出 ✓ / 客勝出 ✓」即入庫'}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-1 rounded-xl border border-slate-800 text-[11px] font-black">
+                <button
+                  type="button"
+                  onClick={() => toggleOddsViewMode('strict_dir')}
+                  className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                    oddsViewMode === 'strict_dir'
+                      ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  🎯 新睇法·分主客
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleOddsViewMode('legacy')}
+                  className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                    oddsViewMode === 'legacy'
+                      ? 'bg-amber-500/25 text-amber-200 border border-amber-400/55'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  🔄 舊睇法·鏡像
+                </button>
+              </div>
               <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-1 rounded-xl border border-slate-800 text-[11px] font-black">
                 <button
                   type="button"
@@ -1893,24 +2122,44 @@ export const PatternMatrixView: React.FC = () => {
               {visiblePending.map((r) => {
                 const codeVal = pendingCode[r.id] || '';
                 const sug = r.suggestion;
+                const isStrict = oddsViewMode === 'strict_dir' && !!sug?.strict_dir_view;
+                const sd = sug?.strict_dir_view;
                 const cs = sug?.league_cycle_state;
                 const lgLk = leagueCodeLocks[r.league];
                 const effCode = lgLk || (autoCycleMode ? cs?.current_code : undefined);
-                const cond = effCode && sug?.ab_conditional ? sug.ab_conditional[effCode] : null;
-                const activeTier = effCode ? sug?.loop_tiers?.[effCode] : null;
+                const cond = effCode ? (isStrict ? sd?.ab_conditional?.[effCode] : sug?.ab_conditional?.[effCode]) : null;
+                const activeTier = effCode ? (isStrict ? sd?.loop_tiers?.[effCode] : sug?.loop_tiers?.[effCode]) : null;
                 const hasTierPick = !!(
                   activeTier &&
                   activeTier.tier !== 'NONE' &&
                   (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
                 );
-                const effHome = cond ? cond.home_prob_pct : sug?.home_prob_pct;
-                const effAway = cond ? cond.away_prob_pct : sug?.away_prob_pct;
-                const effWin = cond ? Math.max(cond.home_prob_pct, cond.away_prob_pct) : sug?.win_prob_pct;
+                const effHome = cond ? cond.home_prob_pct : isStrict ? sd?.home_prob_pct : sug?.home_prob_pct;
+                const effAway = cond ? cond.away_prob_pct : isStrict ? sd?.away_prob_pct : sug?.away_prob_pct;
+                const effWin = cond ? Math.max(cond.home_prob_pct, cond.away_prob_pct) : isStrict ? sd?.win_prob_pct : sug?.win_prob_pct;
                 const effRec = hasTierPick
                   ? activeTier!.side!
                   : cond
                   ? cond.recommendation
+                  : isStrict
+                  ? sd?.recommendation
                   : sug?.recommendation;
+                const legTier = effCode ? sug?.loop_tiers?.[effCode] : null;
+                const legCond = effCode ? sug?.ab_conditional?.[effCode] : null;
+                const legRec =
+                  legTier && legTier.tier !== 'NONE' && (legTier.side === 'HOME' || legTier.side === 'AWAY')
+                    ? legTier.side
+                    : legCond
+                    ? legCond.recommendation
+                    : sug?.recommendation || 'NEUTRAL';
+                const sdTier = effCode ? sd?.loop_tiers?.[effCode] : null;
+                const sdRec =
+                  sdTier && sdTier.tier !== 'NONE' && (sdTier.side === 'HOME' || sdTier.side === 'AWAY')
+                    ? sdTier.side
+                    : effCode
+                    ? 'NEUTRAL'
+                    : sd?.recommendation || 'NEUTRAL';
+                const activeRawEv = isStrict ? sd?.raw_evidence : sug?.raw_evidence;
                 const isHomeRec = effRec === 'HOME';
                 const isAwayRec = effRec === 'AWAY';
 
@@ -2002,6 +2251,22 @@ export const PatternMatrixView: React.FC = () => {
                           </span>
                         ) : null}
 
+                        {isStrict && sdRec === 'NEUTRAL' && legRec !== 'NEUTRAL' && (
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
+                            🛡️ 已避鏡像（舊推{legRec === 'HOME' ? '主' : '客'}）
+                          </span>
+                        )}
+                        {!isStrict && legRec !== 'NEUTRAL' && sdRec === legRec && (
+                          <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 text-[10px] font-black">
+                            🎯 新睇法同向
+                          </span>
+                        )}
+                        {!isStrict && legRec !== 'NEUTRAL' && sdRec === 'NEUTRAL' && (
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
+                            ⚠️ 僅鏡像（慎入串關）
+                          </span>
+                        )}
+
                         {sug && (
                           <span
                             className={`px-2.5 py-1 rounded-lg text-xs font-black num border ${
@@ -2009,7 +2274,7 @@ export const PatternMatrixView: React.FC = () => {
                                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
                                 : isAwayRec
                                 ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
-                                : !lgLk && sug.league_polarity_signal?.triggered
+                                : !isStrict && !lgLk && sug.league_polarity_signal?.triggered
                                 ? 'bg-sky-500/15 text-sky-200 border-sky-400/45'
                                 : 'bg-slate-800/90 text-slate-300 border-slate-700'
                             }`}
@@ -2018,7 +2283,7 @@ export const PatternMatrixView: React.FC = () => {
                               ? `買主 (${effHome}%)`
                               : isAwayRec
                               ? `買客 (${effAway}%)`
-                              : !lgLk && sug.league_polarity_signal?.triggered
+                              : !isStrict && !lgLk && sug.league_polarity_signal?.triggered
                               ? `⚡ 買${sug.league_polarity_signal.side === 'HOME' ? '主' : '客'}`
                               : cond
                               ? `${cond.rec_label} (${effWin}%)`
@@ -2136,9 +2401,9 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
 
                     {/* Expandable Raw Data Supporting This Suggestion */}
-                    {sug?.raw_evidence && (
+                    {activeRawEv && (
                       <RawEvidenceDrawer
-                        evidence={sug.raw_evidence}
+                        evidence={activeRawEv}
                         homeLine={r.home_line}
                         homeOdds={r.home_odds}
                         awayLine={r.away_line}

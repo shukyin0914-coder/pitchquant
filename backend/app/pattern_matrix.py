@@ -13,6 +13,7 @@ import httpx
 from scipy.stats import binomtest
 
 from .ab_engine import (
+    classify_side_ab_4col,
     fit_ab_intelligence_context,
     infer_settled_match_code,
     normalize_ab_code,
@@ -300,6 +301,7 @@ def compute_pattern_matrix(
                     "ab_conditional": pred.get("ab_conditional"),
                     "league_polarity_signal": pred.get("league_polarity_signal"),
                     "raw_evidence": pred["raw_evidence"],
+                    "strict_dir_view": pred.get("strict_dir_view"),
                 }
             except Exception:
                 pr["suggestion"] = None
@@ -1418,6 +1420,7 @@ def get_pattern_record_compare(
         "loop_tiers": pred.get("loop_tiers"),
         "league_cycle_state": pred.get("league_cycle_state"),
         "raw_evidence": pred.get("raw_evidence"),
+        "strict_dir_view": pred.get("strict_dir_view"),
     }
 
 
@@ -1796,10 +1799,13 @@ def get_prediction_scoreboard(
     date_to: Optional[str] = None,
     league: Optional[str] = None,
     source: Optional[str] = None,
+    view_mode: str = "legacy",
 ) -> Dict[str, Any]:
     """
     Daily & cumulative live scoreboard comparing frozen pre-match system picks vs final results.
+    Supports `view_mode='legacy'` (現行主客鏡像) and `view_mode='strict_dir'` (新睇法：主客分家 0.00).
     """
+    is_strict_mode = str(view_mode or "legacy").strip().lower() == "strict_dir"
     with db_session() as conn:
         all_logs = [
             dict(r)
@@ -1824,6 +1830,122 @@ def get_prediction_scoreboard(
         else {}
     )
 
+    # Zero-leakage chronological sweep: compute Strict Home/Away (0.00) New View benchmark for every log row!
+    if all_logs:
+        logs_asc = sorted(all_logs, key=lambda x: (str(x.get("match_date") or ""), int(x.get("id") or 0)))
+        pair_dir_b: Dict[Tuple[str, str, str, str], Dict[str, List[int]]] = defaultdict(
+            lambda: {"A": [0, 0], "B": [0, 0]}
+        )
+        side_dir_b: Dict[Tuple[str, str, str], Dict[str, List[int]]] = defaultdict(
+            lambda: {"A": [0, 0], "B": [0, 0]}
+        )
+        lg_latest_b: Dict[str, str] = {}
+        p_idx = 0
+        n_settled = len(settled_pattern_rows)
+
+        for r in logs_asc:
+            md = str(r.get("match_date") or "")
+            while p_idx < n_settled and str(settled_pattern_rows[p_idx].get("match_date") or "") < md:
+                sr = settled_pattern_rows[p_idx]
+                p_idx += 1
+                sab = normalize_ab_code(sr.get("zheng_fan"))
+                if sab not in ("A", "B"):
+                    continue
+                slg = str(sr.get("league") or "").strip()
+                if slg:
+                    lg_latest_b[slg] = sab
+                shl = normalize_hkjc_line(str(sr.get("home_line") or ""))
+                sal = normalize_hkjc_line(str(sr.get("away_line") or ""))
+                sho = f"{round(float(sr['home_odds']), 2):.2f}"
+                sao = f"{round(float(sr['away_odds']), 2):.2f}"
+                shw = sr.get("result") == "HOME_WIN"
+                pair_dir_b[(shl, sho, sal, sao)][sab][0 if shw else 1] += 1
+                side_dir_b[("H", shl, sho)][sab][0 if shw else 1] += 1
+                side_dir_b[("A", sal, sao)][sab][1 if shw else 0] += 1
+
+            cy = normalize_ab_code(r.get("cycle_code")) or lg_latest_b.get(str(r.get("league") or "").strip())
+            sd_side = "NEUTRAL"
+            sd_tier = "NONE"
+            sd_label = "觀望"
+            if cy in ("A", "B"):
+                opp = "B" if cy == "A" else "A"
+                hl = normalize_hkjc_line(str(r.get("home_line") or ""))
+                al = normalize_hkjc_line(str(r.get("away_line") or ""))
+                ho_s = f"{round(float(r['home_odds']), 2):.2f}"
+                ao_s = f"{round(float(r['away_odds']), 2):.2f}"
+                p_cur = pair_dir_b[(hl, ho_s, al, ao_s)][cy]
+                p_opp = pair_dir_b[(hl, ho_s, al, ao_s)][opp]
+                p_a = pair_dir_b[(hl, ho_s, al, ao_s)]["A"]
+                p_b = pair_dir_b[(hl, ho_s, al, ao_s)]["B"]
+                hs_a, hs_b = side_dir_b[("H", hl, ho_s)]["A"], side_dir_b[("H", hl, ho_s)]["B"]
+                as_a, as_b = side_dir_b[("A", al, ao_s)]["A"], side_dir_b[("A", al, ao_s)]["B"]
+                h4 = classify_side_ab_4col(hs_a[0], hs_a[1], hs_b[0], hs_b[1])
+                a4 = classify_side_ab_4col(as_a[0], as_a[1], as_b[0], as_b[1])
+                pa_tot, pb_tot = p_a[0] + p_a[1], p_b[0] + p_b[1]
+                is_univ = False
+                if pa_tot >= 2 and pb_tot >= 2:
+                    if (p_a[0] / pa_tot >= 0.65 and p_b[0] / pb_tot >= 0.65) or (
+                        p_a[0] / pa_tot <= 0.35 and p_b[0] / pb_tot <= 0.35
+                    ):
+                        is_univ = True
+                if is_univ:
+                    sd_side = "HOME" if (p_a[0] + p_b[0]) >= (p_a[1] + p_b[1]) else "AWAY"
+                    sd_tier = "UNIVERSAL"
+                    sd_label = "★ 同向通殺"
+                else:
+                    ptot = p_cur[0] + p_cur[1]
+                    if ptot >= 2 and p_cur[0] / ptot >= 0.75:
+                        sd_side, sd_tier, sd_label = "HOME", "P1", f"① 同向{cy}盤配對"
+                    elif ptot >= 2 and p_cur[1] / ptot >= 0.75:
+                        sd_side, sd_tier, sd_label = "AWAY", "P1", f"① 同向{cy}盤配對"
+                    else:
+                        hs_c = hs_a if cy == "A" else hs_b
+                        as_c = as_a if cy == "A" else as_b
+                        ht, at = hs_c[0] + hs_c[1], as_c[0] + as_c[1]
+                        h_p1 = ht >= 3 and (hs_c[0] / ht) >= 0.70 and not (ptot >= 2 and p_cur[1] > p_cur[0])
+                        a_p1 = at >= 3 and (as_c[0] / at) >= 0.70 and not (ptot >= 2 and p_cur[0] > p_cur[1])
+                        if h_p1 and not a_p1:
+                            sd_side, sd_tier, sd_label = "HOME", "P1", f"① 同向{cy}盤主單邊"
+                        elif a_p1 and not h_p1:
+                            sd_side, sd_tier, sd_label = "AWAY", "P1", f"① 同向{cy}盤客單邊"
+                        else:
+                            hs_o = hs_b if cy == "A" else hs_a
+                            as_o = as_b if cy == "A" else as_a
+                            hot, aot = hs_o[0] + hs_o[1], as_o[0] + as_o[1]
+                            h_p2 = (
+                                hot >= 3
+                                and (hs_o[1] / hot) >= 0.70
+                                and h4["ab_class"] != "COLD"
+                                and a4["ab_class"] != "UNIVERSAL"
+                                and not (ptot >= 2 and p_cur[1] > p_cur[0])
+                            )
+                            a_p2 = (
+                                aot >= 3
+                                and (as_o[1] / aot) >= 0.70
+                                and a4["ab_class"] != "COLD"
+                                and h4["ab_class"] != "UNIVERSAL"
+                                and not (ptot >= 2 and p_cur[0] > p_cur[1])
+                            )
+                            if h_p2 and not a_p2:
+                                sd_side, sd_tier, sd_label = "HOME", "P2", f"② 同向{opp}盤主唔過"
+                            elif a_p2 and not h_p2:
+                                sd_side, sd_tier, sd_label = "AWAY", "P2", f"② 同向{opp}盤客唔過"
+
+            ar = str(r.get("actual_result") or "PENDING")
+            sd_hit = None
+            sd_pnl = None
+            if sd_side in ("HOME", "AWAY") and ar in ("HOME_WIN", "AWAY_WIN"):
+                win_s = "HOME" if ar == "HOME_WIN" else "AWAY"
+                sd_hit = 1 if sd_side == win_s else 0
+                sd_od = float(r["home_odds"]) if sd_side == "HOME" else float(r["away_odds"])
+                sd_pnl = round(sd_od - 1.0, 2) if sd_hit == 1 else -1.0
+
+            r["strict_dir_side"] = sd_side
+            r["strict_dir_tier"] = sd_tier
+            r["strict_dir_label"] = sd_label
+            r["strict_dir_hit"] = sd_hit
+            r["strict_dir_pnl"] = sd_pnl
+
     all_leagues = sorted({str(r["league"]) for r in all_logs if r.get("league")})
     lg_flt = clean_hkjc_league(league) if (league and league != "ALL") else None
     src_flt = (source or "ALL").strip().upper()
@@ -1839,11 +1961,16 @@ def get_prediction_scoreboard(
         if d_to and md > d_to:
             continue
         if src_flt != "ALL":
-            if src_flt == "PICKED" and r.get("pred_side") not in ("HOME", "AWAY"):
+            active_side_flt = r.get("strict_dir_side") if is_strict_mode else r.get("pred_side")
+            if src_flt == "PICKED" and active_side_flt not in ("HOME", "AWAY"):
+                continue
+            elif src_flt == "STRICT_DIR" and r.get("strict_dir_side") not in ("HOME", "AWAY"):
                 continue
             elif src_flt == "CYCLE" and not str(r.get("pred_source") or "").startswith("CYCLE_"):
                 continue
-            elif src_flt not in ("PICKED", "CYCLE") and str(r.get("pred_source") or "") != src_flt:
+            elif src_flt not in ("PICKED", "STRICT_DIR", "CYCLE") and (
+                str(r.get("strict_dir_tier") or "") != src_flt if is_strict_mode else str(r.get("pred_source") or "") != src_flt
+            ):
                 continue
         league_scope_rows.append(r)
         if lg_flt and str(r.get("league") or "") != lg_flt:
@@ -1860,6 +1987,14 @@ def get_prediction_scoreboard(
     direct_hits = 0
     direct_settled = 0
     direct_pnl = 0.0
+    strict_dir_picked = 0
+    strict_dir_settled = 0
+    strict_dir_hits = 0
+    strict_dir_pnl = 0.0
+    legacy_picked = 0
+    legacy_settled = 0
+    legacy_hits = 0
+    legacy_pnl = 0.0
 
     by_day: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     source_stats: Dict[str, Dict[str, Any]] = defaultdict(
@@ -1874,14 +2009,26 @@ def get_prediction_scoreboard(
         "GOLDEN": "★ 黃金配對",
         "RESONANCE": "⚡ 聯賽×極性共振",
         "DIRECT": "🎯 直球盤口",
+        "P1": "🎯 同向 ①優先",
+        "P2": "🎯 同向 ②次選反推",
+        "UNIVERSAL": "★ 同向通殺",
     }
 
     for r in filtered:
         md = str(r.get("match_date") or "未知日期")
         by_day[md].append(r)
-        ps = str(r.get("pred_side") or "NEUTRAL")
         ar = str(r.get("actual_result") or "PENDING")
-        src_k = str(r.get("pred_source") or "NEUTRAL")
+
+        if is_strict_mode:
+            ps = str(r.get("strict_dir_side") or "NEUTRAL")
+            src_k = str(r.get("strict_dir_tier") or "NONE")
+            row_hit = r.get("strict_dir_hit")
+            row_pnl = r.get("strict_dir_pnl")
+        else:
+            ps = str(r.get("pred_side") or "NEUTRAL")
+            src_k = str(r.get("pred_source") or "NEUTRAL")
+            row_hit = r.get("is_hit")
+            row_pnl = r.get("pnl")
 
         if ar == "PENDING":
             pending_count += 1
@@ -1893,17 +2040,36 @@ def get_prediction_scoreboard(
             st["picked"] += 1
             if ar in ("HOME_WIN", "AWAY_WIN"):
                 st["settled"] += 1
-                if r.get("is_hit") == 1:
+                if row_hit == 1:
                     hits += 1
                     st["hits"] += 1
-                elif r.get("is_hit") == 0:
+                elif row_hit == 0:
                     misses += 1
                     st["misses"] += 1
-                p_val = float(r.get("pnl") or 0.0)
+                p_val = float(row_pnl or 0.0)
                 total_pnl += p_val
                 st["pnl"] += p_val
         else:
             total_neutral += 1
+
+        # Always compute BOTH benchmarks on the exact same matches for instant comparison
+        lps = str(r.get("pred_side") or "NEUTRAL")
+        if lps in ("HOME", "AWAY"):
+            legacy_picked += 1
+            if r.get("is_hit") in (0, 1):
+                legacy_settled += 1
+                if r.get("is_hit") == 1:
+                    legacy_hits += 1
+                legacy_pnl += float(r.get("pnl") or 0.0)
+
+        sds = str(r.get("strict_dir_side") or "NEUTRAL")
+        if sds in ("HOME", "AWAY"):
+            strict_dir_picked += 1
+            if r.get("strict_dir_hit") in (0, 1):
+                strict_dir_settled += 1
+                if r.get("strict_dir_hit") == 1:
+                    strict_dir_hits += 1
+                strict_dir_pnl += float(r.get("strict_dir_pnl") or 0.0)
 
         # Parallel direct-odds benchmark on the same submitted matches
         ds = str(r.get("direct_side") or "NEUTRAL")
@@ -1925,13 +2091,19 @@ def get_prediction_scoreboard(
     for md in sorted(by_day.keys(), reverse=True):
         items = by_day[md]
         d_sub = len(items)
-        d_pick = sum(1 for x in items if x.get("pred_side") in ("HOME", "AWAY"))
+        if is_strict_mode:
+            d_pick = sum(1 for x in items if x.get("strict_dir_side") in ("HOME", "AWAY"))
+            d_hits = sum(1 for x in items if x.get("strict_dir_hit") == 1)
+            d_miss = sum(1 for x in items if x.get("strict_dir_hit") == 0)
+            d_pnl = round(sum(float(x.get("strict_dir_pnl") or 0.0) for x in items if x.get("strict_dir_hit") in (0, 1)), 2)
+        else:
+            d_pick = sum(1 for x in items if x.get("pred_side") in ("HOME", "AWAY"))
+            d_hits = sum(1 for x in items if x.get("is_hit") == 1)
+            d_miss = sum(1 for x in items if x.get("is_hit") == 0)
+            d_pnl = round(sum(float(x.get("pnl") or 0.0) for x in items if x.get("is_hit") in (0, 1)), 2)
         d_neu = d_sub - d_pick
         d_pend = sum(1 for x in items if x.get("actual_result") == "PENDING")
-        d_hits = sum(1 for x in items if x.get("is_hit") == 1)
-        d_miss = sum(1 for x in items if x.get("is_hit") == 0)
         d_dec = d_hits + d_miss
-        d_pnl = round(sum(float(x.get("pnl") or 0.0) for x in items if x.get("is_hit") in (0, 1)), 2)
         daily_rows.append(
             {
                 "date": md,
@@ -1984,7 +2156,9 @@ def get_prediction_scoreboard(
         ls = league_stats[lg_name]
         ls["league"] = lg_name
         ls["submitted"] += 1
-        ps = str(r.get("pred_side") or "NEUTRAL")
+        ps = str((r.get("strict_dir_side") if is_strict_mode else r.get("pred_side")) or "NEUTRAL")
+        r_hit = r.get("strict_dir_hit") if is_strict_mode else r.get("is_hit")
+        r_pnl = r.get("strict_dir_pnl") if is_strict_mode else r.get("pnl")
         ar = str(r.get("actual_result") or "PENDING")
         if ar == "PENDING":
             ls["pending"] += 1
@@ -1992,11 +2166,11 @@ def get_prediction_scoreboard(
             ls["picked"] += 1
             if ar in ("HOME_WIN", "AWAY_WIN"):
                 ls["settled"] += 1
-                if r.get("is_hit") == 1:
+                if r_hit == 1:
                     ls["hits"] += 1
-                elif r.get("is_hit") == 0:
+                elif r_hit == 0:
                     ls["misses"] += 1
-                ls["pnl"] += float(r.get("pnl") or 0.0)
+                ls["pnl"] += float(r_pnl or 0.0)
 
     by_league_out = []
     for ls in league_stats.values():
@@ -2030,6 +2204,7 @@ def get_prediction_scoreboard(
     by_league_out.sort(key=lambda x: (-x["pnl"], -x["hits"], -x["settled"], x["league"]))
 
     return {
+        "view_mode": "strict_dir" if is_strict_mode else "legacy",
         "summary": {
             "total_submitted": total_submitted,
             "total_picked": total_picked,
@@ -2045,6 +2220,18 @@ def get_prediction_scoreboard(
             "direct_hits": direct_hits,
             "direct_hit_rate_pct": round(direct_hits / direct_settled * 100.0, 1) if direct_settled > 0 else None,
             "direct_pnl": round(direct_pnl, 2),
+            "strict_dir_picked": strict_dir_picked,
+            "strict_dir_settled": strict_dir_settled,
+            "strict_dir_hits": strict_dir_hits,
+            "strict_dir_hit_rate_pct": round(strict_dir_hits / strict_dir_settled * 100.0, 1) if strict_dir_settled > 0 else None,
+            "strict_dir_pnl": round(strict_dir_pnl, 2),
+            "strict_dir_roi_pct": round(strict_dir_pnl / strict_dir_settled * 100.0, 1) if strict_dir_settled > 0 else None,
+            "legacy_picked": legacy_picked,
+            "legacy_settled": legacy_settled,
+            "legacy_hits": legacy_hits,
+            "legacy_hit_rate_pct": round(legacy_hits / legacy_settled * 100.0, 1) if legacy_settled > 0 else None,
+            "legacy_pnl": round(legacy_pnl, 2),
+            "legacy_roi_pct": round(legacy_pnl / legacy_settled * 100.0, 1) if legacy_settled > 0 else None,
         },
         "by_source": by_source_out,
         "by_league": by_league_out,

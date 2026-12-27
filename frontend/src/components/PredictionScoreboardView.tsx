@@ -34,6 +34,23 @@ export const PredictionScoreboardView: React.FC<Props> = ({
   const [dateTo, setDateTo] = useState('');
   const [league, setLeague] = useState('ALL');
   const [source, setSource] = useState('ALL');
+  const [viewMode, setViewMode] = useState<'strict_dir' | 'legacy'>(() => {
+    try {
+      const saved = localStorage.getItem('pq_odds_view_mode');
+      return saved === 'legacy' ? 'legacy' : 'strict_dir';
+    } catch {
+      return 'strict_dir';
+    }
+  });
+  const handleChangeViewMode = (next: 'strict_dir' | 'legacy') => {
+    setViewMode(next);
+    setSource('ALL');
+    try {
+      localStorage.setItem('pq_odds_view_mode', next);
+    } catch {
+      // ignore
+    }
+  };
   const [expandedDates, setExpandedDates] = useState<Record<string, boolean>>({});
   const [activeLeagueMetric, setActiveLeagueMetric] = useState<LeagueMetricTab | null>(null);
   const [minTwoSettled, setMinTwoSettled] = useState(false);
@@ -47,11 +64,12 @@ export const PredictionScoreboardView: React.FC<Props> = ({
         date_to: dateTo,
         league,
         source,
+        view_mode: viewMode,
       })
       .then(setData)
       .catch(console.error)
       .finally(() => setLoading(false));
-  }, [dateFrom, dateTo, league, source]);
+  }, [dateFrom, dateTo, league, source, viewMode]);
 
   useEffect(() => {
     loadScoreboard();
@@ -136,10 +154,36 @@ export const PredictionScoreboardView: React.FC<Props> = ({
               <BarChart3 className="w-5 h-5" /> 實戰戰績帳本（每日對數表）
             </h2>
             <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-              問圖分析時自動鎖死開波前原先推薦買邊隊；完場去「待補錄」或「賽事資料庫」補交賽果後，即自動核對過關／輸波次數與盈虧。
+              {viewMode === 'strict_dir'
+                ? '🎯 新睇法模式：只統計「主客分家・零誤差 0.00」出飛場次，零偷睇未來，即時對比舊睇法勝率。'
+                : '🔄 舊睇法模式：統計開波前原先鎖死之現行推薦（含主客鏡像），下方同步對照新睇法成績。'}
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('strict_dir')}
+                className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                  viewMode === 'strict_dir'
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                🎯 新睇法·分主客
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('legacy')}
+                className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                  viewMode === 'legacy'
+                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/55'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                🔄 舊睇法·鏡像
+              </button>
+            </div>
             {onGoToPending && (
               <button
                 type="button"
@@ -538,20 +582,60 @@ export const PredictionScoreboardView: React.FC<Props> = ({
         {/* Parallel Direct-Odds Benchmark Note + Quick League Breakdown Button */}
         {s && (s.direct_settled > 0 || leaguePreviews.settledCount > 0) && (
           <div className="px-3 py-1.5 rounded-xl bg-[#0a0e17] border border-slate-800 text-[11px] text-slate-400 num flex flex-wrap items-center justify-between gap-2">
-            {s.direct_settled > 0 ? (
-              <span>
-                對照參考（同一批比賽如果只跟純直球盤口）：命中{' '}
-                <strong className="text-slate-200">
-                  {s.direct_hits}/{s.direct_settled} ({s.direct_hit_rate_pct}%)
-                </strong>{' '}
-                · 盈虧{' '}
-                <strong className={s.direct_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-                  {s.direct_pnl > 0 ? `+${s.direct_pnl.toFixed(2)}u` : `${s.direct_pnl.toFixed(2)}u`}
-                </strong>
-              </span>
-            ) : (
-              <span>點擊上方 4 張數據卡，即時拆解各聯賽表現</span>
-            )}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {viewMode === 'legacy' && (s.strict_dir_settled ?? 0) > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => handleChangeViewMode('strict_dir')}
+                  className="text-left hover:underline cursor-pointer"
+                >
+                  🎯 <strong className="text-emerald-300">新睇法對照（主客分家 0.00）</strong>：命中{' '}
+                  <strong className="text-emerald-200">
+                    {s.strict_dir_hits}/{s.strict_dir_settled} ({s.strict_dir_hit_rate_pct}%)
+                  </strong>{' '}
+                  · 盈虧{' '}
+                  <strong className={(s.strict_dir_pnl ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                    {(s.strict_dir_pnl ?? 0) > 0 ? `+${(s.strict_dir_pnl ?? 0).toFixed(2)}u` : `${(s.strict_dir_pnl ?? 0).toFixed(2)}u`}
+                  </strong>
+                  {s.strict_dir_roi_pct !== null && s.strict_dir_roi_pct !== undefined
+                    ? ` (ROI ${s.strict_dir_roi_pct > 0 ? '+' : ''}${s.strict_dir_roi_pct}%)`
+                    : ''}
+                  <span className="text-sky-400 ml-1">切換 →</span>
+                </button>
+              ) : viewMode === 'strict_dir' && (s.legacy_settled ?? 0) > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => handleChangeViewMode('legacy')}
+                  className="text-left hover:underline cursor-pointer"
+                >
+                  🔄 <strong className="text-amber-300">舊睇法對照（主客鏡像）</strong>：命中{' '}
+                  <strong className="text-slate-200">
+                    {s.legacy_hits}/{s.legacy_settled} ({s.legacy_hit_rate_pct}%)
+                  </strong>{' '}
+                  · 盈虧{' '}
+                  <strong className={(s.legacy_pnl ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                    {(s.legacy_pnl ?? 0) > 0 ? `+${(s.legacy_pnl ?? 0).toFixed(2)}u` : `${(s.legacy_pnl ?? 0).toFixed(2)}u`}
+                  </strong>
+                  {s.legacy_roi_pct !== null && s.legacy_roi_pct !== undefined
+                    ? ` (ROI ${s.legacy_roi_pct > 0 ? '+' : ''}${s.legacy_roi_pct}%)`
+                    : ''}
+                  <span className="text-sky-400 ml-1">切換 →</span>
+                </button>
+              ) : s.direct_settled > 0 ? (
+                <span>
+                  對照參考（純直球盤口）：命中{' '}
+                  <strong className="text-slate-200">
+                    {s.direct_hits}/{s.direct_settled} ({s.direct_hit_rate_pct}%)
+                  </strong>{' '}
+                  · 盈虧{' '}
+                  <strong className={s.direct_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                    {s.direct_pnl > 0 ? `+${s.direct_pnl.toFixed(2)}u` : `${s.direct_pnl.toFixed(2)}u`}
+                  </strong>
+                </span>
+              ) : (
+                <span>點擊上方 4 張數據卡，即時拆解各聯賽表現</span>
+              )}
+            </div>
             {leaguePreviews.settledCount > 0 && (
               <button
                 type="button"
@@ -629,10 +713,20 @@ export const PredictionScoreboardView: React.FC<Props> = ({
         >
           <option value="ALL">全部紀錄（含觀望）</option>
           <option value="PICKED">只睇有出飛場次</option>
-          <option value="CYCLE">🔄 只睇聯賽循環推薦</option>
-          <option value="CYCLE_P1">🔄 只睇循環 ①優先</option>
-          <option value="CYCLE_P2">🔄 只睇循環 ②次選</option>
-          <option value="GOLDEN">★ 只睇黃金配對</option>
+          {viewMode === 'strict_dir' ? (
+            <>
+              <option value="P1">🎯 只睇同向 ①優先</option>
+              <option value="P2">🎯 只睇同向 ②次選反推</option>
+            </>
+          ) : (
+            <>
+              <option value="STRICT_DIR">🎯 只睇新睇法同時有出飛</option>
+              <option value="CYCLE">🔄 只睇聯賽循環推薦</option>
+              <option value="CYCLE_P1">🔄 只睇循環 ①優先</option>
+              <option value="CYCLE_P2">🔄 只睇循環 ②次選</option>
+              <option value="GOLDEN">★ 只睇黃金配對</option>
+            </>
+          )}
         </select>
         {hasFilter && (
           <button
@@ -746,22 +840,38 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                 {isOpen && (
                   <div className="divide-y divide-slate-800/75">
                     {day.items.map((it) => {
-                      const isPicked = it.pred_side === 'HOME' || it.pred_side === 'AWAY';
+                      const isStrictMode = viewMode === 'strict_dir';
+                      const activeSide = isStrictMode ? (it.strict_dir_side || 'NEUTRAL') : it.pred_side;
+                      const activeHit = isStrictMode ? (it.strict_dir_hit ?? null) : it.is_hit;
+                      const activePnl = isStrictMode ? (it.strict_dir_pnl ?? null) : it.pnl;
+                      const activeLabel = isStrictMode
+                        ? it.strict_dir_side === 'HOME' || it.strict_dir_side === 'AWAY'
+                          ? `🎯 ${it.strict_dir_label || '主客分家 0.00'}`
+                          : '⏸️ 分主客觀望'
+                        : it.pred_label;
+                      const activeTeam =
+                        activeSide === 'HOME'
+                          ? it.home_team
+                          : activeSide === 'AWAY'
+                          ? it.away_team
+                          : null;
+                      const isPicked = activeSide === 'HOME' || activeSide === 'AWAY';
                       const isHomeWin = it.actual_result === 'HOME_WIN';
                       const isAwayWin = it.actual_result === 'AWAY_WIN';
                       const isPending = it.actual_result === 'PENDING';
                       const pickedOdds =
-                        it.pred_side === 'HOME'
+                        activeSide === 'HOME'
                           ? Number(it.home_odds).toFixed(2)
-                          : it.pred_side === 'AWAY'
+                          : activeSide === 'AWAY'
                           ? Number(it.away_odds).toFixed(2)
                           : null;
                       const pickedLine =
-                        it.pred_side === 'HOME'
+                        activeSide === 'HOME'
                           ? it.home_line
-                          : it.pred_side === 'AWAY'
+                          : activeSide === 'AWAY'
                           ? it.away_line
                           : null;
+                      const otherSide = isStrictMode ? it.pred_side : (it.strict_dir_side || 'NEUTRAL');
 
                       return (
                         <div
@@ -772,15 +882,35 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-400">
                               <span className="font-bold text-slate-300">{it.league}</span>
                               {it.kickoff_time && <span className="num">· {it.kickoff_time}</span>}
-                              {it.pred_label && (
+                              {activeLabel && (
                                 <span
                                   className={`px-1.5 py-0.5 rounded font-bold text-[10px] border ${
                                     isPicked
-                                      ? 'bg-sky-500/12 text-sky-200 border-sky-500/30'
+                                      ? isStrictMode
+                                        ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35'
+                                        : 'bg-sky-500/12 text-sky-200 border-sky-500/30'
                                       : 'bg-slate-800/80 text-slate-400 border-slate-700'
                                   }`}
                                 >
-                                  {it.pred_label}
+                                  {activeLabel}
+                                </span>
+                              )}
+                              {!isStrictMode && it.strict_dir_side && it.strict_dir_side !== 'NEUTRAL' && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold text-[10px] border ${
+                                    it.strict_dir_side === it.pred_side
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                      : 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                                  }`}
+                                >
+                                  {it.strict_dir_side === it.pred_side
+                                    ? '🎯 新睇法同向'
+                                    : `⚡ 新睇法買${it.strict_dir_side === 'HOME' ? '主' : '客'}`}
+                                </span>
+                              )}
+                              {isStrictMode && !isPicked && otherSide !== 'NEUTRAL' && (
+                                <span className="px-1.5 py-0.5 rounded font-bold text-[10px] border bg-amber-500/12 text-amber-300 border-amber-500/35">
+                                  🛡️ 避開舊睇法買{otherSide === 'HOME' ? '主' : '客'}
                                 </span>
                               )}
                             </div>
@@ -817,13 +947,16 @@ export const PredictionScoreboardView: React.FC<Props> = ({
 
                             {/* Frozen Pre-Match Pick Line */}
                             <div className="text-[11px] text-slate-400">
-                              開波前原先開：
+                              {isStrictMode ? '新睇法（主客分家 0.00）：' : '開波前原先開：'}
                               {isPicked ? (
                                 <span className="font-black text-amber-200 num ml-1">
-                                  買{it.pred_side === 'HOME' ? '主' : '客'} {it.pred_team} [{pickedLine}]@{pickedOdds} ({it.pred_win_prob}%)
+                                  買{activeSide === 'HOME' ? '主' : '客'} {activeTeam} [{pickedLine}]@{pickedOdds}
+                                  {!isStrictMode ? ` (${it.pred_win_prob}%)` : ''}
                                 </span>
                               ) : (
-                                <span className="text-slate-500 ml-1">當時判觀望（未出飛）</span>
+                                <span className="text-slate-500 ml-1">
+                                  {isStrictMode ? '同主客方向樣本不足（觀望未出飛）' : '當時判觀望（未出飛）'}
+                                </span>
                               )}
                             </div>
                           </div>
@@ -834,12 +967,12 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold text-[11px]">
                                 <Clock className="w-3.5 h-3.5" /> 待補錄賽果
                               </span>
-                            ) : it.is_hit === 1 ? (
+                            ) : activeHit === 1 ? (
                               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-black text-[11px] num">
                                 <CheckCircle2 className="w-3.5 h-3.5" /> 過關{' '}
-                                {it.pnl !== null ? `(+${Number(it.pnl).toFixed(2)}u)` : ''}
+                                {activePnl !== null ? `(+${Number(activePnl).toFixed(2)}u)` : ''}
                               </span>
-                            ) : it.is_hit === 0 ? (
+                            ) : activeHit === 0 ? (
                               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-500/50 text-rose-300 font-black text-[11px] num">
                                 <XCircle className="w-3.5 h-3.5" /> 輸咗 (-1.00u)
                               </span>

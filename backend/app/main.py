@@ -1145,12 +1145,14 @@ def get_patterns_scoreboard(
     date_to: Optional[str] = None,
     league: Optional[str] = None,
     source: Optional[str] = None,
+    view_mode: str = "legacy",
 ) -> Dict[str, Any]:
     return get_prediction_scoreboard(
         date_from=date_from,
         date_to=date_to,
         league=league,
         source=source,
+        view_mode=view_mode,
     )
 
 

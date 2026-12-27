@@ -407,12 +407,14 @@ export const api = {
     date_to?: string;
     league?: string;
     source?: string;
+    view_mode?: 'legacy' | 'strict_dir';
   }) => {
     const qs = new URLSearchParams();
     if (params?.date_from) qs.set('date_from', params.date_from);
     if (params?.date_to) qs.set('date_to', params.date_to);
     if (params?.league && params.league !== 'ALL') qs.set('league', params.league);
     if (params?.source && params.source !== 'ALL') qs.set('source', params.source);
+    if (params?.view_mode) qs.set('view_mode', params.view_mode);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<PredictionScoreboardResponse>(`/patterns/scoreboard${suffix}`);
   },
