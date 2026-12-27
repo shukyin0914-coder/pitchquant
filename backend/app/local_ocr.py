@@ -17,6 +17,7 @@ from .config import BASE_DIR
 from .hkjc_zh_cleaner import (
     clean_hkjc_league,
     clean_hkjc_team,
+    is_corrupted_ocr_team,
     is_corrupted_text,
     validate_and_clean_hkjc_fields,
 )
@@ -611,6 +612,8 @@ def parse_hkjc_from_ocr_payload(
             non_time_left.append(it)
 
         if len(non_time_left) >= 3:
+            if is_corrupted_ocr_team(non_time_left[1]["text"]) or is_corrupted_ocr_team(non_time_left[2]["text"]):
+                continue
             cleaned = validate_and_clean_hkjc_fields(
                 non_time_left[0]["text"],
                 non_time_left[1]["text"],
@@ -626,10 +629,12 @@ def parse_hkjc_from_ocr_payload(
             and abs(non_time_left[1]["y"] - odds_y) <= row_step * 0.32
         ):
             # Pre-match Ask-Image fallback when faint grey league header dropped out on compressed screenshot
+            if is_corrupted_ocr_team(non_time_left[0]["text"]) or is_corrupted_ocr_team(non_time_left[1]["text"]):
+                continue
             league = records[-1]["league"] if records else "未知聯賽"
             home_team = clean_hkjc_team(non_time_left[0]["text"])
             away_team = clean_hkjc_team(non_time_left[1]["text"])
-            if is_corrupted_text(home_team) or is_corrupted_text(away_team) or home_team == away_team:
+            if is_corrupted_ocr_team(home_team) or is_corrupted_ocr_team(away_team) or home_team == away_team:
                 continue
         else:
             # Cropped top/bottom row missing league or team

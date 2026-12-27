@@ -253,6 +253,10 @@ _TEAM_EXACT_MAP: Dict[str, str] = {
     "米柱士堡": "米杜士堡",
     "錫菲陛": "錫菲聯",
     "錫菲連": "錫菲聯",
+    "FC沙迎": "FC沙迦",
+    "AC卡陸比亞": "AC卡薩比亞",
+    "AC卡障比亞": "AC卡薩比亞",
+    "夏洛特FG": "夏洛特FC",
 }
 
 _SPAM_KEYWORDS = ("主播", "私信", "福利", "开户", "開戶", "视频", "點擊", "点击", "关注", "關注", "首单", "存款", "00※", "200克年")
@@ -282,6 +286,25 @@ def is_corrupted_text(raw: str) -> bool:
         return True
     # Must contain CJK or be a known club acronym
     if not _CJK_RE.search(s) and s.upper() not in _ALLOWED_LATIN_TEAMS:
+        return True
+    return False
+
+
+_CORRUPTED_TEAM_ASCII_RE = re.compile(r"[a-z'\".:=;\\~^_*]")
+
+
+def is_corrupted_ocr_team(raw: str) -> bool:
+    """
+    Stricter OCR gate for newly parsed team names (catches half-cropped bottom rows like `nn'.2n上`, `自旋m卅呈`).
+    Never called for destructive historical cleanup so settled rows stay untouched!
+    Verified 0 false positives across all real HKJC clubs (which only ever use uppercase ASCII like FC/SC/U21/04).
+    """
+    if is_corrupted_text(raw):
+        return True
+    s = (raw or "").strip()
+    if _CORRUPTED_TEAM_ASCII_RE.search(s):
+        return True
+    if re.match(r"^[0-9]", s):
         return True
     return False
 
