@@ -436,6 +436,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ owner }),
     }),
+  clearLiveBetsByOwner: (owner: 'Leo' | 'Hints') =>
+    request<{ owner: string; deleted_tickets: number }>(
+      `/live-bets?owner=${encodeURIComponent(owner)}`,
+      { method: 'DELETE' }
+    ),
   deleteLiveBetTicket: (ticketId: number) =>
     request<{ deleted: number }>(`/live-bets/${ticketId}`, { method: 'DELETE' }),
   deleteLiveBetLeg: (legId: number) =>

@@ -26,9 +26,12 @@ export const LiveBetTrackerView: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [pollSeconds, setPollSeconds] = useState<number>(30); // 30s | 60s | 0 (paused)
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc'); // asc = nearest kickoff first
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
 
   const handleSelectOwnerTab = (next: LiveBetOwner) => {
     setOwnerTab(next);
+    setConfirmClearAll(false);
     try {
       localStorage.setItem('pq_live_owner', next);
     } catch {
@@ -106,6 +109,20 @@ export const LiveBetTrackerView: React.FC = () => {
       loadLiveBets(true);
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  const handleClearAllOwnerTickets = async () => {
+    setClearingAll(true);
+    try {
+      await api.clearLiveBetsByOwner(ownerTab);
+      setConfirmClearAll(false);
+      setData((prev) => (prev ? { ...prev, tickets: [] } : prev));
+      await loadLiveBets(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '清空失敗');
+    } finally {
+      setClearingAll(false);
     }
   };
 
@@ -304,6 +321,35 @@ export const LiveBetTrackerView: React.FC = () => {
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               更新
             </button>
+            {tickets.length > 0 && !confirmClearAll && (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/40 text-rose-300 font-bold cursor-pointer touch-manipulation transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                清空全部
+              </button>
+            )}
+            {tickets.length > 0 && confirmClearAll && (
+              <div className="inline-flex items-center gap-1 bg-rose-500/15 border border-rose-500/50 rounded-xl px-2 py-1">
+                <button
+                  type="button"
+                  disabled={clearingAll}
+                  onClick={handleClearAllOwnerTickets}
+                  className="px-2 py-0.5 rounded-lg bg-rose-500 text-white font-black cursor-pointer touch-manipulation"
+                >
+                  {clearingAll ? '清空中...' : `確定清空 ${ownerTab}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(false)}
+                  className="px-1.5 py-0.5 rounded-lg text-slate-300 hover:text-white font-bold cursor-pointer"
+                >
+                  取消
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -338,6 +384,10 @@ export const LiveBetTrackerView: React.FC = () => {
           {data?.fetched_at && (
             <span className="num text-slate-500">最後更新：{data.fetched_at}</span>
           )}
+        </div>
+
+        <div className="text-[10.5px] text-slate-500 leading-relaxed">
+          ☁️ 雲端暫存（手機↔電腦同步 · 完場後自動清理，不存圖片亦唔佔備份空間）
         </div>
 
         {error && (

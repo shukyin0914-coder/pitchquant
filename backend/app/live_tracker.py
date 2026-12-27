@@ -1078,6 +1078,82 @@ def _enrich_tickets_with_live_scores(
     }
 
 
+def _parse_sort_key_hk(sort_key: Optional[str]) -> Optional[datetime]:
+    s = (sort_key or "").strip()
+    if not s or s.startswith("9999"):
+        return None
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$", s)
+    if not m:
+        return None
+    yr, mo, dy, hh, mi = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), int(m.group(5))
+    if hh >= 24 or mi >= 60:
+        hh, mi = 23, 59
+    try:
+        return datetime(yr, mo, dy, hh, mi, tzinfo=timezone(timedelta(hours=8)))
+    except ValueError:
+        return None
+
+
+def _parse_created_at_hk(created_at: Optional[str]) -> Optional[datetime]:
+    s = (created_at or "").strip()
+    if not s:
+        return None
+    try:
+        # Stored in UTC as 'YYYY-MM-DD HH:MM:SS' or ISO string
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone(timedelta(hours=8)))
+    except Exception:
+        return None
+
+
+def _is_ticket_expired(tk: Dict[str, Any], now_hk: Optional[datetime] = None) -> bool:
+    """
+    Smart auto-expiry for temporary live bet slips:
+      - NEVER expires a ticket with any LIVE or PRE leg, or any upcoming kickoff time.
+      - All legs ESPN-confirmed FT: expires 12h after the latest leg's kickoff time.
+      - Known kickoff time(s) (incl. non-ESPN leagues): expires 36h after the latest leg's kickoff time.
+      - Unknown kickoff time fallback: expires 48h after ticket creation.
+    """
+    now = now_hk or datetime.now(timezone(timedelta(hours=8)))
+    legs = tk.get("legs") or []
+    if not legs:
+        return True
+
+    states = [str((lg.get("live") or {}).get("state") or "UNMATCHED") for lg in legs]
+    if any(st in ("LIVE", "PRE") for st in states):
+        return False
+
+    ko_dts = [
+        dt
+        for dt in (_parse_sort_key_hk((lg.get("live") or {}).get("kickoff_sort_key")) for lg in legs)
+        if dt is not None
+    ]
+    if ko_dts:
+        latest_ko = max(ko_dts)
+        if latest_ko > now:
+            return False
+        if all(st == "FT" for st in states):
+            return now >= latest_ko + timedelta(hours=12)
+        return now >= latest_ko + timedelta(hours=36)
+
+    created_dt = _parse_created_at_hk(tk.get("created_at"))
+    if created_dt is not None:
+        return now >= created_dt + timedelta(hours=48)
+    return False
+
+
+def _purge_ticket_ids(ticket_ids: List[int]) -> int:
+    if not ticket_ids:
+        return 0
+    placeholders = ",".join("?" for _ in ticket_ids)
+    with db_session() as conn:
+        conn.execute(f"DELETE FROM live_bet_legs WHERE ticket_id IN ({placeholders})", ticket_ids)
+        cur = conn.execute(f"DELETE FROM live_bet_tickets WHERE id IN ({placeholders})", ticket_ids)
+        return int(cur.rowcount or len(ticket_ids))
+
+
 ALLOWED_LIVE_OWNERS = ("Leo", "Hints")
 
 
@@ -1100,6 +1176,7 @@ def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]
             return {
                 "fetched_at": datetime.now(timezone(timedelta(hours=8))).strftime("%H:%M:%S"),
                 "owner_counts": {"Leo": 0, "Hints": 0, "ALL": 0},
+                "auto_cleaned": 0,
                 "tickets": [],
             }
         l_rows = [
@@ -1132,7 +1209,24 @@ def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]
             tickets.append(tr)
 
     out = _enrich_tickets_with_live_scores(tickets, db_records=db_records, ab_ctx=ab_ctx)
+
+    # Auto-clean expired finished/old slips so Neon stays lean without breaking multi-day parlays
+    now_hk = datetime.now(timezone(timedelta(hours=8)))
+    expired_ids: List[int] = []
+    active_tickets: List[Dict[str, Any]] = []
+    for tk in out["tickets"]:
+        if _is_ticket_expired(tk, now_hk=now_hk):
+            expired_ids.append(int(tk["id"]))
+            own = normalize_live_owner(tk.get("owner"))
+            owner_counts[own] = max(0, owner_counts.get(own, 0) - 1)
+            owner_counts["ALL"] = max(0, owner_counts.get("ALL", 0) - 1)
+        else:
+            active_tickets.append(tk)
+
+    auto_cleaned = _purge_ticket_ids(expired_ids) if expired_ids else 0
+    out["tickets"] = active_tickets
     out["owner_counts"] = owner_counts
+    out["auto_cleaned"] = auto_cleaned
     return out
 
 
@@ -1226,3 +1320,11 @@ def delete_live_leg(leg_id: int) -> None:
         rem = conn.execute("SELECT COUNT(*) FROM live_bet_legs WHERE ticket_id = ?", (tid,)).fetchone()[0]
         if int(rem) == 0:
             conn.execute("DELETE FROM live_bet_tickets WHERE id = ?", (tid,))
+
+
+def clear_live_tickets_by_owner(owner: str) -> int:
+    norm_owner = normalize_live_owner(owner)
+    with db_session() as conn:
+        rows = conn.execute("SELECT id, owner FROM live_bet_tickets").fetchall()
+        target_ids = [int(r["id"]) for r in rows if normalize_live_owner(r["owner"]) == norm_owner]
+    return _purge_ticket_ids(target_ids)

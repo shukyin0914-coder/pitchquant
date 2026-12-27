@@ -26,6 +26,7 @@ from .auth import (
 from .config import AVAILABLE_SEASONS, DEFAULT_LEAGUES, DEFAULT_SEASONS, LEAGUES, SCREENSHOTS_DIR, SEASON_LABELS, STATIC_DIR
 from .database import db_session, init_db, is_postgres
 from .live_tracker import (
+    clear_live_tickets_by_owner,
     create_live_ticket_from_ocr,
     delete_live_leg,
     delete_live_ticket,
@@ -1207,6 +1208,12 @@ def change_live_bet_owner(ticket_id: int, req: LiveBetOwnerRequest) -> Dict[str,
         return update_live_ticket_owner(ticket_id, req.owner)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/live-bets")
+def clear_live_bets(owner: str = Query("Leo")) -> Dict[str, Any]:
+    deleted = clear_live_tickets_by_owner(owner)
+    return {"owner": owner, "deleted_tickets": deleted}
 
 
 @app.delete("/api/live-bets/{ticket_id}")
