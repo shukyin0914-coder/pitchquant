@@ -238,7 +238,14 @@ def compute_pattern_matrix(
         pending_rows = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM hkjc_pattern_records WHERE result = 'PENDING' ORDER BY match_date DESC, id DESC LIMIT 100"
+                """
+                SELECT * FROM hkjc_pattern_records
+                WHERE result = 'PENDING'
+                ORDER BY match_date ASC,
+                         CASE WHEN kickoff_time IS NULL OR kickoff_time = '' THEN '99:99' ELSE kickoff_time END ASC,
+                         id ASC
+                LIMIT 200
+                """
             ).fetchall()
         ]
         # Reuse full decided rows for live pending suggestions (only query full set if a filter narrowed `rows`)

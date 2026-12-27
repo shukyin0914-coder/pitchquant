@@ -293,9 +293,10 @@ export const PatternMatrixView: React.FC = () => {
     });
   };
 
-  // Mode 2: Pending Settle A/B selection + filter + Step-3 auto-cycle feedback
+  // Mode 2: Pending Settle A/B selection + filter + time sort + Step-3 auto-cycle feedback
   const [pendingCode, setPendingCode] = useState<Record<number, string>>({});
   const [pendingFilter, setPendingFilter] = useState<'all' | 'recommended'>('all');
+  const [pendingSortOrder, setPendingSortOrder] = useState<'asc' | 'desc'>('asc');
   const [cycleFeedback, setCycleFeedback] = useState<CycleFeedback | null>(null);
 
   // Mode 4: Batch Upload Annotated Screenshots
@@ -1955,7 +1956,18 @@ export const PatternMatrixView: React.FC = () => {
 
       {/* ================= MODE 2: PENDING RESULTS SETTLE QUEUE (LIVE SUGGESTIONS + SCOUT LOCK SYNC!) ================= */}
       {mode === 'pending' && (() => {
-        const allPending = data?.pending_records || [];
+        const toSortKey = (r: { match_date?: string | null; kickoff_time?: string | null }) => {
+          const d = r.match_date || '9999-99-99';
+          const rawT = (r.kickoff_time || '').trim();
+          const m = rawT.match(/^(\d{1,2}):(\d{2})$/);
+          const t = m ? `${m[1].padStart(2, '0')}:${m[2]}` : '99:99';
+          return `${d} ${t}`;
+        };
+        const allPending = [...(data?.pending_records || [])].sort((a, b) => {
+          const cmp = toSortKey(a).localeCompare(toSortKey(b));
+          if (cmp !== 0) return pendingSortOrder === 'asc' ? cmp : -cmp;
+          return pendingSortOrder === 'asc' ? a.id - b.id : b.id - a.id;
+        });
         const recPending = allPending.filter((r) => {
           const s = r.suggestion;
           if (!s) return false;
@@ -2065,6 +2077,16 @@ export const PatternMatrixView: React.FC = () => {
                     ★ 只睇有建議 ({recPending.length})
                   </button>
                 </div>
+              )}
+              {allPending.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setPendingSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                  title="切換比賽時間排序（由近到遠 / 由遠到近）"
+                  className="px-2.5 py-1.5 rounded-xl bg-[#0a0e17] hover:bg-slate-800 border border-slate-700 text-sky-300 text-[11px] font-black cursor-pointer touch-manipulation transition"
+                >
+                  {pendingSortOrder === 'asc' ? '⏱️ 時間：近 → 遠' : '⏱️ 時間：遠 → 近'}
+                </button>
               )}
             </div>
           </div>
