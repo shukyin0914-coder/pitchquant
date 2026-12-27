@@ -4,19 +4,8 @@ import { api } from '../api';
 import { extractBetSlipLinesInBrowser } from '../browserOcr';
 import type { LiveBetAhStatus, LiveBetOwner, LiveBetsResponse } from '../types';
 
-type OwnerTab = LiveBetOwner | 'ALL';
-
 export const LiveBetTrackerView: React.FC = () => {
-  const [ownerTab, setOwnerTab] = useState<OwnerTab>(() => {
-    try {
-      const saved = localStorage.getItem('pq_live_owner');
-      if (saved === 'Leo' || saved === 'Hints' || saved === 'ALL') return saved;
-      return 'Leo';
-    } catch {
-      return 'Leo';
-    }
-  });
-  const [uploadOwner, setUploadOwner] = useState<LiveBetOwner>(() => {
+  const [ownerTab, setOwnerTab] = useState<LiveBetOwner>(() => {
     try {
       const saved = localStorage.getItem('pq_live_owner');
       return saved === 'Hints' ? 'Hints' : 'Leo';
@@ -32,11 +21,8 @@ export const LiveBetTrackerView: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [pollSeconds, setPollSeconds] = useState<number>(30); // 30s | 60s | 0 (paused)
 
-  const handleSelectOwnerTab = (next: OwnerTab) => {
+  const handleSelectOwnerTab = (next: LiveBetOwner) => {
     setOwnerTab(next);
-    if (next === 'Leo' || next === 'Hints') {
-      setUploadOwner(next);
-    }
     try {
       localStorage.setItem('pq_live_owner', next);
     } catch {
@@ -75,8 +61,6 @@ export const LiveBetTrackerView: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [pollSeconds, loadLiveBets]);
 
-  const targetOwner: LiveBetOwner = ownerTab === 'ALL' ? uploadOwner : ownerTab;
-
   const handleUploadSlip = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -85,8 +69,8 @@ export const LiveBetTrackerView: React.FC = () => {
     setOcrStatus('正在讀取馬會投注飛截圖...');
     try {
       const { filename, lines } = await extractBetSlipLinesInBrowser(file, setOcrStatus);
-      setOcrStatus(`正在解析場次（存入 ${targetOwner}）並拉取實時比分...`);
-      await api.uploadLiveBetSlipOcr({ filename, lines, owner: targetOwner });
+      setOcrStatus(`正在解析場次（存入 ${ownerTab}）並拉取實時比分...`);
+      await api.uploadLiveBetSlipOcr({ filename, lines, owner: ownerTab });
       await loadLiveBets(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : '讀單失敗，請確認截圖清晰顯示隊名及讓球盤口賠率');
@@ -171,27 +155,21 @@ export const LiveBetTrackerView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* User Switcher: Leo | Hints | ALL */}
-      <div className="grid grid-cols-3 gap-1.5 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
+      {/* User Switcher: Leo | Hints */}
+      <div className="grid grid-cols-2 gap-1.5 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
         {(
           [
             {
-              id: 'Leo' as OwnerTab,
+              id: 'Leo' as LiveBetOwner,
               label: 'Leo',
               cnt: counts.Leo,
               activeCls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/60',
             },
             {
-              id: 'Hints' as OwnerTab,
+              id: 'Hints' as LiveBetOwner,
               label: 'Hints',
               cnt: counts.Hints,
               activeCls: 'bg-sky-500/20 text-sky-200 border-sky-400/60',
-            },
-            {
-              id: 'ALL' as OwnerTab,
-              label: '全部',
-              cnt: counts.ALL,
-              activeCls: 'bg-amber-500/20 text-amber-200 border-amber-400/55',
             },
           ] as const
         ).map((u) => {
@@ -260,31 +238,9 @@ export const LiveBetTrackerView: React.FC = () => {
           </div>
         </div>
 
-        {ownerTab === 'ALL' && (
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-400 font-bold">上傳存入：</span>
-            {(['Leo', 'Hints'] as const).map((u) => (
-              <button
-                key={u}
-                type="button"
-                onClick={() => setUploadOwner(u)}
-                className={`px-2.5 py-1 rounded-lg font-black border cursor-pointer touch-manipulation transition ${
-                  uploadOwner === u
-                    ? u === 'Leo'
-                      ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60'
-                      : 'bg-sky-500/25 text-sky-200 border-sky-400/60'
-                    : 'bg-[#0a0e17] text-slate-400 border-slate-800 hover:text-slate-200'
-                }`}
-              >
-                {u}
-              </button>
-            ))}
-          </div>
-        )}
-
         <label
           className={`w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-black text-sm cursor-pointer transition shadow-lg touch-manipulation ${
-            targetOwner === 'Hints'
+            ownerTab === 'Hints'
               ? 'bg-sky-400 hover:bg-sky-300 text-slate-950 shadow-sky-500/20'
               : 'bg-[#00d084] hover:bg-emerald-400 text-slate-950 shadow-emerald-500/20'
           }`}
@@ -292,7 +248,7 @@ export const LiveBetTrackerView: React.FC = () => {
           <Camera className="w-4 h-4" />
           {uploading
             ? ocrStatus || '正在讀取飛單...'
-            : `📸 上傳馬會投注飛截圖（存入 ${targetOwner}）`}
+            : `📸 上傳馬會投注飛截圖（存入 ${ownerTab}）`}
           <input
             type="file"
             accept="image/*"
@@ -328,7 +284,7 @@ export const LiveBetTrackerView: React.FC = () => {
       ) : tickets.length === 0 ? (
         <div className="bg-[#121826] border border-slate-800 rounded-2xl p-8 text-center space-y-2">
           <div className="text-sm font-black text-slate-200">
-            {ownerTab === 'ALL' ? '暫未上傳任何追飛截圖' : `${ownerTab} 暫未上傳任何追飛截圖`}
+            {ownerTab} 暫未上傳任何追飛截圖
           </div>
           <div className="text-xs text-slate-400">
             撳上面掣上傳買咗嘅馬會飛（例如 5 串 6、3 串 1 或單場讓球飛），系統會自動讀單並實時 Mon 實入球同讓球狀態。
