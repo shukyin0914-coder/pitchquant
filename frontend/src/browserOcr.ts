@@ -417,7 +417,8 @@ export function extractOcrAndColorGridInBrowser(
       if (oddsAnchors.length > 0) {
         const cjkRe = /[\u4e00-\u9fff]{2,}/;
         const latinClubRe = /^(?:(?:FC|SC|CF|AC|AFC)\s*[A-Z0-9&\-]{2,14}|[A-Z0-9&\-]{2,14}\s*(?:FC|SC|CF|AC|AFC)|NAC|AVS|PAOK|AIK|AZ|PSV|AEK|CSKA|BATE|QPR|WBA|RKC|NEC|PEC|HSV|TSG)$/;
-        const dateTimeRe = /(\d{2}\/\d{2}\/\d{4}|\d{1,2}:\d{2})/;
+        const dateTimeRe = /(\d{1,2}\s*[/\-／]\s*\d{1,2}\s*[/\-／]\s*20\d{2}|\d{1,2}\s*[:：;；]\s*\d{2})/;
+        const timeOnlyRe = /(\d{1,2}\s*[:：;；]\s*\d{2})/;
         const isTeamOrLeagueLine = (txt: string) =>
           (cjkRe.test(txt) || latinClubRe.test(txt.trim())) && !dateTimeRe.test(txt);
         const missingBands: { top: number; bot: number }[] = [];
@@ -425,9 +426,9 @@ export function extractOcrAndColorGridInBrowser(
         for (let i = 0; i < oddsAnchors.length; i++) {
           const oy = oddsAnchors[i];
           let top = Math.max(0.05, oy - rowStep * 0.48);
-          let bot = Math.min(0.95, oy + rowStep * 0.56);
+          let bot = Math.min(0.95, oy + rowStep * 0.64);
           if (i > 0) top = Math.max(top, (oddsAnchors[i - 1] + oy) / 2 + 0.002);
-          if (i + 1 < oddsAnchors.length) bot = Math.min(bot, (oy + oddsAnchors[i + 1]) / 2 - 0.002);
+          if (i + 1 < oddsAnchors.length) bot = Math.min(bot, (oy + oddsAnchors[i + 1]) / 2 + 0.006);
 
           const cjkLinesInRow = leftTexts.filter(
             (t) =>
@@ -511,7 +512,8 @@ export function extractOcrAndColorGridInBrowser(
                 const merged = [...rescued];
                 for (const ex of existingInBand) {
                   const hasNear = merged.some((m) => Math.abs(m.y - ex.y) < 0.012);
-                  if (!hasNear && isTeamOrLeagueLine(ex.text)) {
+                  // Preserve BOTH team/league lines AND date/kickoff-time lines (never wipe 02:00 / 25/12/2026!)
+                  if (!hasNear && (isTeamOrLeagueLine(ex.text) || dateTimeRe.test(ex.text))) {
                     merged.push(ex);
                   }
                 }
@@ -520,6 +522,126 @@ export function extractOcrAndColorGridInBrowser(
             }
           } finally {
             await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_COLUMN });
+          }
+        }
+
+        // Pass 2c: Dedicated Kickoff-Time Digit Rescue (uses fast engWorker with '0123456789:' whitelist!)
+        // Catches small light-grey "02:00" / "23:00" timestamps that Traditional Chinese chi_tra often drops
+        const missingTimeAnchors: { oy: number; top: number; bot: number }[] = [];
+        for (let i = 0; i < oddsAnchors.length; i++) {
+          const oy = oddsAnchors[i];
+          let bot = Math.min(0.94, oy + rowStep * 0.66);
+          if (i + 1 < oddsAnchors.length) {
+            bot = Math.min(bot, (oy + oddsAnchors[i + 1]) / 2 + 0.008);
+          }
+          const top = Math.max(0.05, oy + 0.006);
+          const hasTime = leftTexts.some(
+            (t) => t.x < 0.28 && t.y >= top && t.y <= bot && timeOnlyRe.test(t.text)
+          );
+          if (!hasTime && bot > top + 0.015) {
+            missingTimeAnchors.push({ oy, top, bot });
+          }
+        }
+
+        const dateBannerRe = /\d{1,2}\s*[/\-／]\s*\d{1,2}\s*[/\-／]\s*20\d{2}/;
+        const hasAnyDateBanner = leftTexts.some((t) => t.y < 0.86 && dateBannerRe.test(t.text));
+        // Also detect large inter-row gaps (> 1.28 * rowStep) where HKJC inserts a 2nd date banner (e.g. next day 02:00)
+        const hasUnparsedMidBannerGap = oddsAnchors.some((oy, i) => {
+          if (i + 1 >= oddsAnchors.length) return false;
+          const nextOy = oddsAnchors[i + 1];
+          if (nextOy - oy <= rowStep * 1.28) return false;
+          const hasBannerInGap = leftTexts.some(
+            (t) => t.y > oy + 0.02 && t.y < nextOy - 0.01 && dateBannerRe.test(t.text)
+          );
+          return !hasBannerInGap;
+        });
+
+        if (missingTimeAnchors.length > 0 || !hasAnyDateBanner || hasUnparsedMidBannerGap) {
+          const Tesseract = await import('tesseract.js');
+          try {
+            if (missingTimeAnchors.length > 0) {
+              await engWorker.setParameters({
+                tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE,
+                tessedit_char_whitelist: '0123456789:',
+              });
+              const timeCropW = Math.max(90, Math.min(lw, Math.round(lw * 0.42)));
+              const padX = 12;
+              const padY = 12;
+              for (const slot of missingTimeAnchors) {
+                const rTop = Math.max(0, Math.floor(slot.top * lh));
+                const rH = Math.max(20, Math.min(lh - rTop, Math.ceil((slot.bot - slot.top) * lh)));
+                const tCanvas = document.createElement('canvas');
+                tCanvas.width = timeCropW + padX * 2;
+                tCanvas.height = rH + padY * 2;
+                const tCtx = tCanvas.getContext('2d');
+                if (!tCtx) continue;
+                tCtx.fillStyle = '#ffffff';
+                tCtx.fillRect(0, 0, tCanvas.width, tCanvas.height);
+                tCtx.drawImage(leftCanvas, 0, rTop, timeCropW, rH, padX, padY, timeCropW, rH);
+                const tRes = await engWorker.recognize(tCanvas, {}, { blocks: true });
+                let foundTime: string | null = null;
+                let foundX = 0.04;
+                let foundY = (slot.top + slot.bot) / 2;
+                for (const block of tRes.data.blocks || []) {
+                  for (const para of block.paragraphs || []) {
+                    for (const line of para.lines || []) {
+                      const raw = (line.text || '').replace(/\s+/g, '');
+                      const m = raw.match(/(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)/);
+                      if (m) {
+                        foundTime = `${m[1].padStart(2, '0')}:${m[2]}`;
+                        const { x0, y0 } = line.bbox;
+                        foundX = leftX0 + (Math.max(0, x0 - padX) / lw) * leftSpan;
+                        foundY = (rTop + Math.max(0, y0 - padY)) / lh;
+                        break;
+                      }
+                    }
+                    if (foundTime) break;
+                  }
+                  if (foundTime) break;
+                }
+                if (foundTime) {
+                  leftTexts.push({
+                    text: foundTime,
+                    x: Math.min(0.20, foundX),
+                    y: Math.max(slot.oy + 0.012, foundY),
+                    w: 0.08,
+                    h: 0.018,
+                  });
+                }
+              }
+            }
+
+            // Rescue missing top or mid-page date banners (e.g. grey "25/12/2026" / "29/12/2026" missed by chi_tra)
+            if (!hasAnyDateBanner || hasUnparsedMidBannerGap) {
+              await engWorker.setParameters({
+                tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
+                tessedit_char_whitelist: '0123456789/',
+              });
+              const dRes = await engWorker.recognize(leftCanvas, {}, { blocks: true });
+              for (const block of dRes.data.blocks || []) {
+                for (const para of block.paragraphs || []) {
+                  for (const line of para.lines || []) {
+                    const raw = (line.text || '').replace(/\s+/g, '');
+                    const dm = raw.match(/(\d{1,2}\/\d{1,2}\/20\d{2})/);
+                    if (dm) {
+                      const { x0, y0, x1, y1 } = line.bbox;
+                      leftTexts.push({
+                        text: dm[1],
+                        x: leftX0 + (x0 / lw) * leftSpan,
+                        y: y0 / lh,
+                        w: ((x1 - x0) / lw) * leftSpan,
+                        h: (y1 - y0) / lh,
+                      });
+                    }
+                  }
+                }
+              }
+            }
+          } finally {
+            await engWorker.setParameters({
+              tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
+              tessedit_char_whitelist: '0123456789.+-/[]()',
+            });
           }
         }
       }

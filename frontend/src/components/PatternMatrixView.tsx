@@ -488,7 +488,7 @@ export const PatternMatrixView: React.FC = () => {
           away_line: string;
           away_odds: number;
         }> = [];
-        const seen = new Set<string>();
+        const seenIdx = new Map<string, number>();
         let totalSaved = 0;
         for (let i = 0; i < files.length; i++) {
           const f = files[i];
@@ -497,8 +497,14 @@ export const PatternMatrixView: React.FC = () => {
           totalSaved += part.saved_pending || 0;
           for (const m of part.results || []) {
             const k = `${m.match_date}|${m.home_team}|${m.away_team}|${m.home_line}`;
-            if (seen.has(k)) continue;
-            seen.add(k);
+            const existingIdx = seenIdx.get(k);
+            if (existingIdx !== undefined) {
+              if (!mergedFixtures[existingIdx].kickoff_time && m.kickoff_time) {
+                mergedFixtures[existingIdx].kickoff_time = m.kickoff_time;
+              }
+              continue;
+            }
+            seenIdx.set(k, mergedFixtures.length);
             mergedFixtures.push({
               match_date: m.match_date,
               kickoff_time: m.kickoff_time,
@@ -3701,7 +3707,7 @@ export const PatternMatrixView: React.FC = () => {
                       <div className="min-w-0">
                         <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
                           <span>
-                            {r.league} · <span className="num">{r.match_date}</span>
+                            {r.league} · <span className="num">{r.match_date}{r.kickoff_time ? ` ${r.kickoff_time}` : ''}</span>
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-2">

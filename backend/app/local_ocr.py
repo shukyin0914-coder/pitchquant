@@ -212,16 +212,102 @@ def _parse_odds_token(raw: str) -> Optional[float]:
     return None
 
 
-def _parse_date_from_texts(texts: List[Dict[str, Any]]) -> str:
-    # Prefer top date header (y < 0.30) like "13/12/2026 星期日", fallback to 更新時間
-    date_candidates: List[Tuple[float, str]] = []
+def _parse_date_str(raw_txt: str) -> Optional[str]:
+    """Parse DD/MM/YYYY or D/M/YYYY (also tolerating OCR spaces, '-', full-width slash) -> YYYY-MM-DD."""
+    s = (raw_txt or "").replace("／", "/").replace("－", "-").replace("−", "-")
+    m = re.search(r"(\d{1,2})\s*[/\-]\s*(\d{1,2})\s*[/\-]\s*(20\d{2})", s)
+    if not m:
+        return None
+    d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not (1 <= mo <= 12 and 1 <= d <= 31):
+        return None
+    return f"{y:04d}-{mo:02d}-{d:02d}"
+
+
+def _parse_time_str(raw_txt: str) -> Optional[str]:
+    """Parse HKJC kickoff time HH:MM tolerating full-width colon, dot, semicolon, O->0, spaces."""
+    s = (raw_txt or "").strip()
+    if not s or "更新" in s:
+        return None
+    # Reject date strings or odds like 1.85 / 2.02 unless clearly separated with colon/semicolon
+    s_norm = (
+        s.replace("：", ":")
+        .replace(";", ":")
+        .replace("；", ":")
+        .replace("O", "0")
+        .replace("o", "0")
+        .replace("Ｏ", "0")
+    )
+    m = re.search(r"(?<!\d)(\d{1,2})\s*:\s*(\d{2})(?!\d)", s_norm)
+    if not m:
+        # Only accept HH.MM when it looks like a 2-digit hour >= 00 (00.00..23.59) and NOT a 1-digit decimal odds (1.85)
+        m2 = re.search(r"(?<!\d)(0\d|1\d|2[0-3])\.([0-5]\d)(?!\d)", s_norm)
+        if not m2:
+            return None
+        hh, mm = int(m2.group(1)), int(m2.group(2))
+        return f"{hh:02d}:{mm:02d}"
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return None
+
+
+def _extract_date_banners(texts: List[Dict[str, Any]]) -> Tuple[List[Tuple[float, str]], str]:
+    """
+    Extract ALL date section banners (e.g. '24/12/2026 星期四' at y=0.27 AND '25/12/2026 星期五' at y=0.78)
+    sorted top-to-bottom, plus a safe fallback date (footer 更新時間 or HK today — NEVER hardcoded 2026-12-13!).
+    """
+    from datetime import datetime, timedelta, timezone
+
+    banners: List[Tuple[float, str]] = []
+    footer_dates: List[Tuple[float, str]] = []
     for t in texts:
-        m = re.search(r"(\d{2})/(\d{2})/(\d{4})", t["text"])
-        if m:
-            d, mo, y = m.group(1), m.group(2), m.group(3)
-            date_candidates.append((t["y"], f"{y}-{mo}-{d}"))
-    date_candidates.sort(key=lambda x: x[0])
-    return date_candidates[0][1] if date_candidates else "2026-12-13"
+        txt = str(t.get("text") or "")
+        ds = _parse_date_str(txt)
+        if not ds:
+            continue
+        y = float(t.get("y") or 0.0)
+        if "更新" in txt or y >= 0.86:
+            footer_dates.append((y, ds))
+        else:
+            banners.append((y, ds))
+
+    banners.sort(key=lambda x: x[0])
+    # Deduplicate same-y banners (e.g. from overlapping OCR passes)
+    dedup_banners: List[Tuple[float, str]] = []
+    for by, bds in banners:
+        if dedup_banners and abs(by - dedup_banners[-1][0]) < 0.025 and bds == dedup_banners[-1][1]:
+            continue
+        dedup_banners.append((by, bds))
+
+    if dedup_banners:
+        fallback = dedup_banners[0][1]
+    elif footer_dates:
+        footer_dates.sort(key=lambda x: x[0])
+        fallback = footer_dates[0][1]
+    else:
+        fallback = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    return dedup_banners, fallback
+
+
+def _resolve_match_date_for_y(
+    odds_y: float,
+    banners: List[Tuple[float, str]],
+    fallback_date: str,
+) -> str:
+    """Assign each match row the nearest HKJC date banner strictly ABOVE it."""
+    chosen = fallback_date
+    for by, bds in banners:
+        if by < odds_y - 0.005:
+            chosen = bds
+        else:
+            break
+    return chosen
+
+
+def _parse_date_from_texts(texts: List[Dict[str, Any]]) -> str:
+    _, fallback = _extract_date_banners(texts)
+    return fallback
 
 
 def _sum_grid(grid: List[List[int]], y0: float, y1: float, x0: float, x1: float) -> int:
@@ -456,7 +542,7 @@ def parse_hkjc_from_ocr_payload(
     red_grid: List[List[int]] = raw.get("red_grid", [])
     green_grid: List[List[int]] = raw.get("green_grid", [])
 
-    match_date = _parse_date_from_texts(texts)
+    date_banners, fallback_date = _extract_date_banners(texts)
 
     # Dynamically detect list header ("主" / "客") and footer ("更新時間" / "加入注項")
     # so cropped screenshots or different aspect ratios also parse cleanly!
@@ -473,7 +559,7 @@ def parse_hkjc_from_ocr_payload(
         elif txt == "客" and 0.65 <= t["x"] <= 0.95 and t["y"] < 0.45:
             y_min = max(y_min, t["y"] + 0.012)
             hdr_away_x = t["x"]
-        elif re.search(r"\d{2}/\d{2}/\d{4}", txt) and "更新" not in txt and t["y"] < 0.32:
+        elif _parse_date_str(txt) and "更新" not in txt and t["y"] < 0.32:
             y_min = max(y_min, t["y"] + 0.014)
         elif ("更新時間" in txt or "更新" in txt or "加入注項" in txt) and t["y"] > 0.50:
             y_max = min(y_max, t["y"] - 0.006)
@@ -531,14 +617,24 @@ def parse_hkjc_from_ocr_payload(
 
     records: List[Dict[str, Any]] = []
     for idx, (odds_y, h_odds, a_odds) in enumerate(anchors):
+        # Assign this match the nearest HKJC date banner strictly ABOVE it (handles midnight-spanning screenshots!)
+        row_match_date = _resolve_match_date_for_y(odds_y, date_banners, fallback_date)
+
         y_top = max(y_min, odds_y - row_step * 0.48)
-        y_bot = min(y_max, odds_y + row_step * 0.56)
+        # Allow slightly deeper bottom reach (0.66 * row_step) so bottom-left kickoff time ("23:35" / "02:00") is never clipped!
+        y_bot = min(y_max, odds_y + row_step * 0.66)
         if idx > 0:
             prev_y = anchors[idx - 1][0]
             y_top = max(y_top, (prev_y + odds_y) / 2.0 + 0.003)
         if idx + 1 < len(anchors):
             next_y = anchors[idx + 1][0]
-            y_bot = min(y_bot, (odds_y + next_y) / 2.0 - 0.002)
+            y_bot = min(y_bot, (odds_y + next_y) / 2.0 + 0.008)
+        # Also clamp y_top below any mid-page date banner above this row, and y_bot above any date banner below this row
+        for by, _ in date_banners:
+            if y_top < by < odds_y:
+                y_top = max(y_top, by + 0.010)
+            elif odds_y < by < y_bot:
+                y_bot = min(y_bot, by - 0.004)
 
         row_texts = [t for t in body if y_top <= t["y"] <= y_bot]
 
@@ -587,9 +683,9 @@ def parse_hkjc_from_ocr_payload(
             # Top/bottom cropped incomplete match row -> skip cleanly
             continue
 
-        # Extract left-column texts (x < 0.25): ordered top-to-bottom -> [League, HomeTeam, AwayTeam, KickoffTime]
+        # Extract left-column texts (x < 0.28): ordered top-to-bottom -> [League, HomeTeam, AwayTeam, KickoffTime]
         left_items = sorted(
-            [t for t in row_texts if t["x"] < 0.25],
+            [t for t in row_texts if t["x"] < 0.28],
             key=lambda z: z["y"],
         )
 
@@ -597,14 +693,14 @@ def parse_hkjc_from_ocr_payload(
         non_time_left: List[Dict[str, Any]] = []
         for it in left_items:
             raw_txt = it["text"].strip()
-            m_time = re.search(r"(\d{1,2}:\d{2})", raw_txt)
-            if m_time:
-                # NEVER allow kickoff times (e.g. "04:00 C", "21:30") into league/team slots!
-                if it["y"] > odds_y + 0.012 and kickoff is None:
-                    kickoff = m_time.group(1)
+            parsed_t = _parse_time_str(raw_txt)
+            if parsed_t:
+                # NEVER allow kickoff times (e.g. "02:00", "23:35 C", "04：00") into league/team slots!
+                if it["y"] > odds_y + 0.004 and kickoff is None:
+                    kickoff = parsed_t
                 continue
-            if re.search(r"\d{2}/\d{2}/\d{4}", raw_txt):
-                # NEVER allow date headers (e.g. "29/10/2026") into league/team slots!
+            if _parse_date_str(raw_txt) or re.search(r"星期[一二三四五六日天]", raw_txt):
+                # NEVER allow mid-page date headers (e.g. "25/12/2026 星期五") into league/team slots!
                 continue
             if is_corrupted_text(raw_txt):
                 # Skip icon noise ("$→", "1$", "sb"), Japanese katakana, and ad watermarks
@@ -656,7 +752,7 @@ def parse_hkjc_from_ocr_payload(
         records.append(
             {
                 "source_image": filename,
-                "match_date": match_date,
+                "match_date": row_match_date,
                 "kickoff_time": kickoff,
                 "league": league,
                 "home_team": home_team,
@@ -669,5 +765,53 @@ def parse_hkjc_from_ocr_payload(
                 "zheng_fan": zf,
             }
         )
+
+    # Chronological midnight-rollover safety net (HKJC lists fixtures strictly in time order):
+    # If a screenshot crosses midnight (e.g. 23:35 -> 02:00) and the 2nd date banner was missed by OCR,
+    # automatically roll the date forward +1 day so "02:00" matches never get stuck on the previous day!
+    if len(records) >= 2:
+        from datetime import datetime as _dt, timedelta as _td
+
+        rolled_offset_days = 0
+        prev_raw_date = records[0]["match_date"]
+        prev_min: Optional[int] = None
+        if records[0].get("kickoff_time"):
+            try:
+                ph, pm = records[0]["kickoff_time"].split(":")
+                prev_min = int(ph) * 60 + int(pm)
+            except Exception:
+                prev_min = None
+
+        for rec in records[1:]:
+            cur_raw_date = rec["match_date"]
+            cur_min: Optional[int] = None
+            if rec.get("kickoff_time"):
+                try:
+                    ch, cm = rec["kickoff_time"].split(":")
+                    cur_min = int(ch) * 60 + int(cm)
+                except Exception:
+                    cur_min = None
+
+            if cur_raw_date != prev_raw_date:
+                # Explicit new date banner already advanced the date -> reset inferred offset
+                rolled_offset_days = 0
+                prev_raw_date = cur_raw_date
+            elif (
+                prev_min is not None
+                and cur_min is not None
+                and prev_min >= 18 * 60
+                and cur_min <= 8 * 60
+            ):
+                rolled_offset_days += 1
+
+            if rolled_offset_days > 0:
+                try:
+                    base_d = _dt.strptime(cur_raw_date, "%Y-%m-%d")
+                    rec["match_date"] = (base_d + _td(days=rolled_offset_days)).strftime("%Y-%m-%d")
+                except Exception:
+                    pass
+
+            if cur_min is not None:
+                prev_min = cur_min
 
     return records

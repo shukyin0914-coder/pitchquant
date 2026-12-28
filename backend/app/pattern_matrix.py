@@ -1058,6 +1058,14 @@ def settle_pattern_record(
                 "UPDATE hkjc_pattern_records SET result = ?, zheng_fan = COALESCE(?, zheng_fan) WHERE id = ?",
                 (res, zf, record_id),
             )
+        conn.execute(
+            """
+            UPDATE pattern_prediction_logs
+            SET match_date = ?, kickoff_time = ?
+            WHERE record_id = ?
+            """,
+            (match_date, kickoff, record_id),
+        )
         row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
         settled_dict = dict(row)
         settled_dict["zheng_fan"] = normalize_ab_code(settled_dict.get("zheng_fan"))
@@ -1356,6 +1364,14 @@ def update_pattern_record(record_id: int, data: Dict[str, Any]) -> Dict[str, Any
                 zf,
                 record_id,
             ),
+        )
+        conn.execute(
+            """
+            UPDATE pattern_prediction_logs
+            SET match_date = ?, kickoff_time = ?
+            WHERE record_id = ?
+            """,
+            (match_date, kickoff, record_id),
         )
         row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
         upd_dict = dict(row)
@@ -2834,13 +2850,76 @@ def analyze_upcoming_fixtures(
             with db_session() as conn:
                 ex = conn.execute(
                     """
-                    SELECT id, result FROM hkjc_pattern_records
+                    SELECT id, result, match_date, kickoff_time FROM hkjc_pattern_records
                     WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
                     """,
                     (item["match_date"], item["home_team"], item["away_team"], item["home_line"]),
                 ).fetchone()
+                matched_via_date_heal = False
+                if not ex and item.get("kickoff_time"):
+                    # Heal previously-saved PENDING matches whose midnight date was off by ±1 day & lacked kickoff_time
+                    cand_rows = conn.execute(
+                        """
+                        SELECT id, result, match_date, kickoff_time FROM hkjc_pattern_records
+                        WHERE result = 'PENDING'
+                          AND home_team = ? AND away_team = ? AND home_line = ?
+                          AND (kickoff_time IS NULL OR kickoff_time = '')
+                        ORDER BY id DESC
+                        """,
+                        (item["home_team"], item["away_team"], item["home_line"]),
+                    ).fetchall()
+                    try:
+                        from datetime import date as _date
+                        new_d = _date.fromisoformat(str(item["match_date"]))
+                        for cr in cand_rows:
+                            try:
+                                old_d = _date.fromisoformat(str(cr["match_date"]))
+                                if abs((new_d - old_d).days) <= 1:
+                                    ex = cr
+                                    matched_via_date_heal = True
+                                    break
+                            except Exception:
+                                continue
+                    except Exception:
+                        pass
+
                 if ex:
                     pending_id = int(ex["id"])
+                    # Backfill missing kickoff_time (and fix ±1 day midnight-rollover date if healed)
+                    if matched_via_date_heal and item.get("kickoff_time"):
+                        conn.execute(
+                            """
+                            UPDATE hkjc_pattern_records
+                            SET match_date = ?, kickoff_time = ?
+                            WHERE id = ?
+                            """,
+                            (item["match_date"], item["kickoff_time"], pending_id),
+                        )
+                        conn.execute(
+                            """
+                            UPDATE pattern_prediction_logs
+                            SET match_date = ?, kickoff_time = ?
+                            WHERE record_id = ?
+                            """,
+                            (item["match_date"], item["kickoff_time"], pending_id),
+                        )
+                    elif item.get("kickoff_time"):
+                        conn.execute(
+                            """
+                            UPDATE hkjc_pattern_records
+                            SET kickoff_time = COALESCE(NULLIF(kickoff_time, ''), ?)
+                            WHERE id = ?
+                            """,
+                            (item["kickoff_time"], pending_id),
+                        )
+                        conn.execute(
+                            """
+                            UPDATE pattern_prediction_logs
+                            SET kickoff_time = COALESCE(NULLIF(kickoff_time, ''), ?)
+                            WHERE record_id = ?
+                            """,
+                            (item["kickoff_time"], pending_id),
+                        )
                 else:
                     cur = conn.execute(
                         """
