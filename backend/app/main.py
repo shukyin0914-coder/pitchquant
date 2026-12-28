@@ -41,11 +41,14 @@ from .hkjc_vault import (
     record_hkjc_snapshot,
     settle_hkjc_fixture,
 )
+from .hkjc_zh_cleaner import are_same_hkjc_match, is_corrupted_ocr_team
 from .ingestion import import_custom_csv, sync_football_data
 from .local_ocr import is_local_ocr_available, parse_hkjc_from_ocr_payload, parse_hkjc_screenshot_locally
 from .pattern_matrix import (
     analyze_upcoming_fixtures,
+    audit_duplicate_pattern_records,
     batch_update_pattern_records,
+    cleanup_duplicate_pattern_records,
     compute_pattern_matrix,
     create_pattern_record,
     delete_pattern_record,
@@ -1055,6 +1058,16 @@ def batch_pattern_records(req: PatternBatchActionRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/api/patterns/duplicates")
+def get_pattern_duplicates() -> Dict[str, Any]:
+    return audit_duplicate_pattern_records()
+
+
+@app.post("/api/patterns/duplicates/cleanup")
+def run_pattern_duplicates_cleanup() -> Dict[str, Any]:
+    return cleanup_duplicate_pattern_records()
+
+
 @app.delete("/api/patterns/records/{record_id}")
 def remove_pattern_record(record_id: int) -> Dict[str, int]:
     try:
@@ -1143,8 +1156,6 @@ def analyze_pattern_ocr_batch(req: OcrBatchPayloadRequest) -> Dict[str, Any]:
     if not req.payloads:
         raise HTTPException(status_code=400, detail="請先揀選最少 1 張截圖")
     merged: List[Dict[str, Any]] = []
-    seen_exact: Dict[tuple[str, str, str, str], int] = {}
-    seen_matchup: Dict[tuple[str, str, str], int] = {}
     per_image_counts: List[Dict[str, Any]] = []
     for p in req.payloads:
         raw = {
@@ -1161,38 +1172,28 @@ def analyze_pattern_ocr_batch(req: OcrBatchPayloadRequest) -> Dict[str, Any]:
         )
         added_here = 0
         for fx in parsed:
-            md = str(fx.get("match_date") or "").strip()
-            ht = str(fx.get("home_team") or "").strip()
-            at = str(fx.get("away_team") or "").strip()
-            hl = str(fx.get("home_line") or "").strip()
-            k = (md, ht, at, hl)
-            mk = (ht, at, hl)
-            if k in seen_exact:
-                idx = seen_exact[k]
-                if not merged[idx].get("kickoff_time") and fx.get("kickoff_time"):
-                    merged[idx]["kickoff_time"] = fx["kickoff_time"]
+            dup_idx: Optional[int] = None
+            for idx_m, prev_fx in enumerate(merged):
+                if are_same_hkjc_match(prev_fx, fx):
+                    dup_idx = idx_m
+                    break
+            if dup_idx is not None:
+                prev_fx = merged[dup_idx]
+                # Merge the cleaner / more complete copy across overlapping scroll screenshots
+                prev_ko = str(prev_fx.get("kickoff_time") or "").strip()
+                new_ko = str(fx.get("kickoff_time") or "").strip()
+                if not prev_ko and new_ko:
+                    prev_fx["kickoff_time"] = new_ko
+                    prev_fx["match_date"] = fx["match_date"]
+                elif prev_ko and prev_ko < "07:00" and str(fx.get("match_date") or "") > str(prev_fx.get("match_date") or ""):
+                    prev_fx["match_date"] = fx["match_date"]
+                if (not prev_fx.get("league") or prev_fx.get("league") == "未知聯賽") and fx.get("league") and fx.get("league") != "未知聯賽":
+                    prev_fx["league"] = fx["league"]
+                if is_corrupted_ocr_team(str(prev_fx.get("home_team") or "")) and not is_corrupted_ocr_team(str(fx.get("home_team") or "")):
+                    prev_fx["home_team"] = fx["home_team"]
+                if is_corrupted_ocr_team(str(prev_fx.get("away_team") or "")) and not is_corrupted_ocr_team(str(fx.get("away_team") or "")):
+                    prev_fx["away_team"] = fx["away_team"]
                 continue
-            if mk in seen_matchup:
-                idx = seen_matchup[mk]
-                prev_fx = merged[idx]
-                same_window = False
-                try:
-                    from datetime import date as _date
-                    d1 = _date.fromisoformat(str(prev_fx.get("match_date") or ""))
-                    d2 = _date.fromisoformat(md)
-                    same_window = abs((d2 - d1).days) <= 1
-                except Exception:
-                    same_window = False
-                if same_window:
-                    # Prefer whichever overlapping screenshot actually captured the kickoff_time
-                    if not prev_fx.get("kickoff_time") and fx.get("kickoff_time"):
-                        prev_fx["match_date"] = md
-                        prev_fx["kickoff_time"] = fx["kickoff_time"]
-                        seen_exact[k] = idx
-                    continue
-            idx_new = len(merged)
-            seen_exact[k] = idx_new
-            seen_matchup[mk] = idx_new
             merged.append(fx)
             added_here += 1
         per_image_counts.append(

@@ -1585,3 +1585,66 @@ export interface LiveBetsResponse {
   };
   tickets: LiveBetTicket[];
 }
+
+export interface PatternDuplicateRecordItem {
+  id: number;
+  match_date: string;
+  kickoff_time: string | null;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: number;
+  away_line: string;
+  away_odds: number;
+  result: string;
+  zheng_fan: string | null;
+  source_image: string | null;
+}
+
+export interface PatternDuplicateGroup {
+  reasons: string[];
+  reason_labels: string[];
+  keep: PatternDuplicateRecordItem;
+  merged_preview: {
+    match_date: string;
+    kickoff_time: string | null;
+    league: string;
+    home_team: string;
+    away_team: string;
+    zheng_fan: string | null;
+    source_image: string | null;
+  };
+  drops: PatternDuplicateRecordItem[];
+}
+
+export interface PatternDuplicatesAuditResponse {
+  total_records: number;
+  total_logs: number;
+  record_duplicate_groups: number;
+  extra_records: number;
+  pending_extra_records: number;
+  log_duplicate_groups: number;
+  orphan_logs: number;
+  extra_logs: number;
+  total_cleanable: number;
+  record_groups: PatternDuplicateGroup[];
+  log_groups: Array<{
+    reasons: string[];
+    reason_labels: string[];
+    keep_id: number;
+    drop_ids: number[];
+    match_date: string;
+    home_team: string;
+    away_team: string;
+  }>;
+}
+
+export interface PatternDuplicatesCleanupResponse {
+  record_groups_merged: number;
+  records_removed: number;
+  logs_relinked: number;
+  logs_removed: number;
+  orphan_logs_removed: number;
+  total_removed: number;
+}

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type {
+  PatternDuplicatesAuditResponse,
   PatternRawRecord,
   PatternRecordCompareResponse,
   PatternRecordsListResponse,
@@ -128,6 +129,60 @@ export const MatchDataManagerView: React.FC = () => {
   const [cleaningZh, setCleaningZh] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
   const [restoring, setRestoring] = useState(false);
+
+  // Duplicate audit & safe 1-click merge cleanup state
+  const [dupAudit, setDupAudit] = useState<PatternDuplicatesAuditResponse | null>(null);
+  const [showDupPanel, setShowDupPanel] = useState(false);
+  const [scanningDups, setScanningDups] = useState(false);
+  const [cleaningDups, setCleaningDups] = useState(false);
+  const [confirmCleanDups, setConfirmCleanDups] = useState(false);
+
+  const loadDupAudit = useCallback(async (openPanel = false) => {
+    setScanningDups(true);
+    try {
+      const res = await api.auditPatternDuplicates();
+      setDupAudit(res);
+      if (openPanel) {
+        setShowDupPanel(true);
+        setConfirmCleanDups(false);
+        if (res.total_cleanable === 0) {
+          showMsg('ok', '✅ 全面掃描完成：賽事庫同實戰戰績目前零重複紀錄！');
+        }
+      }
+    } catch (err) {
+      if (openPanel) {
+        showMsg('err', err instanceof Error ? err.message : '重複掃描失敗');
+      }
+    } finally {
+      setScanningDups(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDupAudit(false);
+  }, [loadDupAudit]);
+
+  const handleCleanupDuplicates = async () => {
+    if (!confirmCleanDups) {
+      setConfirmCleanDups(true);
+      return;
+    }
+    setCleaningDups(true);
+    try {
+      const res = await api.cleanupPatternDuplicates();
+      setConfirmCleanDups(false);
+      showMsg(
+        'ok',
+        `🧹 合併清理完成：合併 ${res.record_groups_merged} 組賽事（清理 ${res.records_removed} 筆重複賽事 + ${res.logs_removed + res.orphan_logs_removed} 筆重複／殘留戰績）`
+      );
+      await Promise.all([loadRecords(), loadDupAudit(false)]);
+      setShowDupPanel(false);
+    } catch (err) {
+      showMsg('err', err instanceof Error ? err.message : '合併清理失敗');
+    } finally {
+      setCleaningDups(false);
+    }
+  };
 
   const handleDownloadBackup = async () => {
     setBackingUp(true);
@@ -559,6 +614,24 @@ export const MatchDataManagerView: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => (showDupPanel ? setShowDupPanel(false) : loadDupAudit(true))}
+              disabled={scanningDups}
+              title="全面掃描變盤重複、跨午夜差1日、OCR錯字重複及重複實戰戰績"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border font-bold text-xs cursor-pointer touch-manipulation transition ${
+                (dupAudit?.total_cleanable ?? 0) > 0
+                  ? 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/60 text-rose-200'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              <GitCompareArrows className="w-3.5 h-3.5" />
+              {scanningDups
+                ? '掃描中...'
+                : (dupAudit?.total_cleanable ?? 0) > 0
+                  ? `查重複 (${dupAudit?.total_cleanable})`
+                  : '查重複'}
+            </button>
+            <button
+              type="button"
               onClick={handleDownloadBackup}
               disabled={backingUp}
               title="唯讀即時快照下載雲端完整資料庫（唔影響你改資料同正常運行）"
@@ -653,6 +726,166 @@ export const MatchDataManagerView: React.FC = () => {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Duplicate Audit & One-Click Safe Merge Drawer */}
+      {showDupPanel && dupAudit && (
+        <div className="bg-[#121826] border border-rose-500/40 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-black text-rose-200 inline-flex items-center gap-1.5">
+                <GitCompareArrows className="w-4 h-4 text-rose-400" />
+                重複賽事全面審查（賽事庫 ＋ 實戰戰績）
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                自動偵測變盤重複、跨午夜差 1 日、OCR 隊名錯字及重複戰績；合併時優先保留已完場賽果、A/B 標記、開波時間與原凍結預測。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {dupAudit.total_cleanable > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleCleanupDuplicates}
+                    disabled={cleaningDups}
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-black text-xs cursor-pointer touch-manipulation transition ${
+                      confirmCleanDups
+                        ? 'bg-rose-500 hover:bg-rose-400 text-slate-950'
+                        : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                    }`}
+                  >
+                    {cleaningDups
+                      ? '合併清理中...'
+                      : confirmCleanDups
+                        ? `再撳確認清理（移除 ${dupAudit.total_cleanable} 筆重複）`
+                        : `一鍵合併清理 (${dupAudit.total_cleanable} 筆)`}
+                  </button>
+                  {confirmCleanDups && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCleanDups(false)}
+                      className="px-2 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold cursor-pointer"
+                    >
+                      取消
+                    </button>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowDupPanel(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center num text-xs">
+            <div className="bg-[#0a0e17] border border-slate-800 rounded-xl p-2">
+              <div className="text-[10px] text-slate-400">重複賽事組數</div>
+              <div className="font-black text-rose-300 mt-0.5">{dupAudit.record_duplicate_groups} 組</div>
+            </div>
+            <div className="bg-[#0a0e17] border border-slate-800 rounded-xl p-2">
+              <div className="text-[10px] text-slate-400">多出賽事紀錄</div>
+              <div className="font-black text-amber-300 mt-0.5">
+                {dupAudit.extra_records} 筆
+                {dupAudit.pending_extra_records > 0 && (
+                  <span className="text-[10px] text-rose-400">（含 {dupAudit.pending_extra_records} 待補）</span>
+                )}
+              </div>
+            </div>
+            <div className="bg-[#0a0e17] border border-slate-800 rounded-xl p-2">
+              <div className="text-[10px] text-slate-400">重複／殘留戰績</div>
+              <div className="font-black text-sky-300 mt-0.5">{dupAudit.extra_logs} 筆</div>
+            </div>
+            <div className="bg-[#0a0e17] border border-slate-800 rounded-xl p-2">
+              <div className="text-[10px] text-slate-400">可一次清理總計</div>
+              <div className="font-black text-emerald-300 mt-0.5">{dupAudit.total_cleanable} 筆</div>
+            </div>
+          </div>
+
+          {dupAudit.total_cleanable === 0 ? (
+            <div className="py-5 text-center text-xs text-emerald-300 bg-[#0a0e17] border border-emerald-500/30 rounded-xl">
+              ✅ 資料庫好乾淨！目前搵唔到任何重複賽事或重複實戰戰績。
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+              {dupAudit.record_groups.map((grp, gi) => (
+                <div
+                  key={`${grp.keep.id}-${gi}`}
+                  className="bg-[#0a0e17] border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-bold text-slate-200">
+                      {grp.merged_preview.league} ·{' '}
+                      <span className="num text-slate-300">
+                        {grp.merged_preview.match_date} {grp.merged_preview.kickoff_time || ''}
+                      </span>
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {grp.reason_labels.map((lbl) => (
+                        <span
+                          key={lbl}
+                          className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/40 text-rose-200 text-[10px] font-bold"
+                        >
+                          {lbl}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="px-2 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 flex flex-wrap items-center justify-between gap-1">
+                    <span>
+                      <span className="font-black mr-1.5">✓ 保留 #{grp.keep.id}</span>
+                      {grp.merged_preview.home_team} vs {grp.merged_preview.away_team}
+                      <span className="num text-emerald-300/90 ml-1.5">
+                        [{grp.keep.home_line}]@{grp.keep.home_odds.toFixed(2)}/{grp.keep.away_odds.toFixed(2)}
+                      </span>
+                    </span>
+                    <span className="text-[10px] font-bold">
+                      {grp.keep.result === 'PENDING' ? '待補錄' : grp.keep.result === 'HOME_WIN' ? '主勝' : '客勝'}
+                      {grp.merged_preview.zheng_fan ? ` · ${grp.merged_preview.zheng_fan}盤` : ''}
+                    </span>
+                  </div>
+                  {grp.drops.map((d) => (
+                    <div
+                      key={d.id}
+                      className="px-2 py-1 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-200/90 flex flex-wrap items-center justify-between gap-1 text-[11px]"
+                    >
+                      <span>
+                        <span className="font-bold mr-1.5">✕ 合併移除 #{d.id}</span>
+                        <span className="num text-slate-400 mr-1.5">
+                          {d.match_date} {d.kickoff_time || ''}
+                        </span>
+                        {d.home_team} vs {d.away_team}
+                        <span className="num ml-1.5">
+                          [{d.home_line}]@{d.home_odds.toFixed(2)}/{d.away_odds.toFixed(2)}
+                        </span>
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {d.result === 'PENDING' ? '待補錄' : d.result === 'HOME_WIN' ? '主勝' : '客勝'}
+                        {d.zheng_fan ? ` · ${d.zheng_fan}盤` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+              {dupAudit.log_groups.length > 0 && (
+                <div className="bg-[#0a0e17] border border-sky-500/30 rounded-xl p-3 space-y-1 text-xs">
+                  <div className="font-bold text-sky-300">
+                    實戰戰績重複組（{dupAudit.log_groups.length} 組，將保留最早原凍結預測）
+                  </div>
+                  {dupAudit.log_groups.map((lg) => (
+                    <div key={lg.keep_id} className="text-[11px] text-slate-300">
+                      <span className="num text-slate-400 mr-1.5">{lg.match_date}</span>
+                      {lg.home_team} vs {lg.away_team}（保留 Log #{lg.keep_id}，移除 #{lg.drop_ids.join(', #')}）
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

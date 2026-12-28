@@ -517,9 +517,25 @@ def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
     if not bet_type:
         bet_type = "單場投注" if len(legs) == 1 else (f"過關 ({len(legs)} 場)" if len(legs) > 1 else "投注單")
 
+    # Deduplicate identical legs within a single betslip parse (guards against OCR double-reading a row)
+    dedup_legs: List[Dict[str, Any]] = []
+    seen_leg_keys: set[Tuple[str, str, str, str, float]] = set()
+    for lg in legs:
+        lk = (
+            str(lg.get("home_team") or ""),
+            str(lg.get("away_team") or ""),
+            str(lg.get("bet_side") or ""),
+            str(lg.get("bet_line") or ""),
+            round(float(lg.get("bet_odds") or 0.0), 2),
+        )
+        if lk in seen_leg_keys:
+            continue
+        seen_leg_keys.add(lk)
+        dedup_legs.append(lg)
+
     return {
         "bet_type": bet_type,
-        "legs": legs,
+        "legs": dedup_legs,
     }
 
 
@@ -1534,6 +1550,40 @@ def create_live_ticket_from_ocr(
     final_title = (title or "").strip() or f"{bet_type} · {hk_now}"
 
     with db_session() as conn:
+        # Guard against accidental double-tap / duplicate screenshot upload within recent tickets for same owner
+        new_sig = sorted(
+            (
+                str(lg.get("home_team") or ""),
+                str(lg.get("away_team") or ""),
+                str(lg.get("bet_side") or ""),
+                str(lg.get("bet_line") or ""),
+                round(float(lg.get("bet_odds") or 0.0), 2),
+            )
+            for lg in legs
+        )
+        recent_tickets = conn.execute(
+            "SELECT id, created_at FROM live_bet_tickets WHERE owner = ? ORDER BY id DESC LIMIT 10",
+            (norm_owner,),
+        ).fetchall()
+        for rt in recent_tickets:
+            ex_legs = conn.execute(
+                "SELECT home_team, away_team, bet_side, bet_line, bet_odds FROM live_bet_legs WHERE ticket_id = ?",
+                (rt["id"],),
+            ).fetchall()
+            ex_sig = sorted(
+                (
+                    str(x["home_team"] or ""),
+                    str(x["away_team"] or ""),
+                    str(x["bet_side"] or ""),
+                    str(x["bet_line"] or ""),
+                    round(float(x["bet_odds"] or 0.0), 2),
+                )
+                for x in ex_legs
+            )
+            if ex_sig == new_sig:
+                # Identical ticket already tracked for this owner -> skip duplicate insert cleanly
+                return list_live_tickets_with_scores(owner=norm_owner)
+
         pattern_records, pred_logs = _fetch_recent_pattern_records(conn)
         combined_records = pattern_records + pred_logs
         ab_bundle = _get_cached_ab_bundle(conn)

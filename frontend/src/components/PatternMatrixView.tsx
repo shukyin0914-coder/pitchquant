@@ -496,13 +496,21 @@ export const PatternMatrixView: React.FC = () => {
           const part = await api.analyzeUpcomingScreenshot(f, apiKey, saveAsPending);
           totalSaved += part.saved_pending || 0;
           for (const m of part.results || []) {
-            const k = `${m.match_date}|${m.home_team}|${m.away_team}|${m.home_line}`;
+            // Deduplicate by matchup regardless of handicap line shift or ±1 day midnight drift
+            const k = `${m.home_team}|${m.away_team}`;
             const existingIdx = seenIdx.get(k);
             if (existingIdx !== undefined) {
-              if (!mergedFixtures[existingIdx].kickoff_time && m.kickoff_time) {
-                mergedFixtures[existingIdx].kickoff_time = m.kickoff_time;
+              const prevM = mergedFixtures[existingIdx];
+              const dDiff = Math.abs(
+                new Date(m.match_date).getTime() - new Date(prevM.match_date).getTime()
+              );
+              if (Number.isFinite(dDiff) && dDiff <= 86400000 * 1.5) {
+                if (!prevM.kickoff_time && m.kickoff_time) {
+                  prevM.kickoff_time = m.kickoff_time;
+                  prevM.match_date = m.match_date;
+                }
+                continue;
               }
-              continue;
             }
             seenIdx.set(k, mergedFixtures.length);
             mergedFixtures.push({

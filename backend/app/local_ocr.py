@@ -15,6 +15,7 @@ from scipy.ndimage import gaussian_filter, label
 
 from .config import BASE_DIR
 from .hkjc_zh_cleaner import (
+    are_same_hkjc_match,
     clean_hkjc_league,
     clean_hkjc_team,
     is_corrupted_ocr_team,
@@ -605,7 +606,11 @@ def parse_hkjc_from_ocr_payload(
         if best_idx is not None:
             used_away.add(best_idx)
             ay, aval, _ = away_odds_tokens[best_idx]
-            anchors.append(((hy + ay) / 2.0, hval, aval))
+            mid_y = (hy + ay) / 2.0
+            # Guard against multi-pass OCR emitting two duplicate anchors for the exact same row (Δy < 0.035)
+            if anchors and abs(mid_y - anchors[-1][0]) < 0.035:
+                continue
+            anchors.append((mid_y, hval, aval))
 
     # Estimate row spacing dynamically (use minimum adjacent gap so a skipped match never inflates row_step!)
     if len(anchors) >= 2:
@@ -814,4 +819,22 @@ def parse_hkjc_from_ocr_payload(
             if cur_min is not None:
                 prev_min = cur_min
 
-    return records
+    # Final within-image dedupe safety net (prevents duplicate rows if OCR double-emits the same match)
+    deduped: List[Dict[str, Any]] = []
+    for rec in records:
+        dup_idx: Optional[int] = None
+        for i, prev in enumerate(deduped):
+            if are_same_hkjc_match(prev, rec):
+                dup_idx = i
+                break
+        if dup_idx is None:
+            deduped.append(rec)
+        else:
+            prev = deduped[dup_idx]
+            if not prev.get("kickoff_time") and rec.get("kickoff_time"):
+                prev["kickoff_time"] = rec["kickoff_time"]
+                prev["match_date"] = rec["match_date"]
+            if (not prev.get("league") or prev.get("league") == "未知聯賽") and rec.get("league") and rec.get("league") != "未知聯賽":
+                prev["league"] = rec["league"]
+
+    return deduped

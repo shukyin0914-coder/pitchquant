@@ -263,6 +263,20 @@ _TEAM_EXACT_MAP: Dict[str, str] = {
     "AC卡陸比亞": "AC卡薩比亞",
     "AC卡障比亞": "AC卡薩比亞",
     "夏洛特FG": "夏洛特FC",
+    "科摩維": "科摩羅",
+    "奧蘭多海咨": "奧蘭多海盜",
+    "奧蘭多海次": "奧蘭多海盜",
+    "馬姆洛迪閨當斯": "馬姆洛迪辛當斯",
+    "馬姆洛迪斑當斯": "馬姆洛迪辛當斯",
+    "金簡": "金箭",
+    "金前": "金箭",
+    "精吳隊": "精英隊",
+    "基維芊迪": "基維辛迪",
+    "上甘堡爾": "甘堡爾",
+    "燕豪分": "燕豪芬",
+    "甘馬宇斯": "甘馬雷斯",
+    "甘思雷其": "甘馬雷斯",
+    "伊磅法克": "伊蒂法克",
 }
 
 _SPAM_KEYWORDS = ("主播", "私信", "福利", "开户", "開戶", "视频", "點擊", "点击", "关注", "關注", "首单", "存款", "00※", "200克年")
@@ -627,3 +641,253 @@ def clean_hkjc_pattern_database(conn: Any) -> Dict[str, int]:
     conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
 
     return {"fixed": fixed, "deleted": deleted, "merged": merged}
+
+
+# ---------------------------------------------------------------------------
+# Unified Match Identity & Safe Duplicate Detection Helpers
+# ---------------------------------------------------------------------------
+_TEAM_CATEGORY_TAG_RE = re.compile(r"(女足|女子|U\d{2}|B隊|C隊|青年隊|後備隊|預備隊)")
+_KNOWN_CANONICAL_ZH_TEAMS = set(EN_TO_ZH.values()) | set(_TEAM_EXACT_MAP.values())
+
+
+def _team_category_tags(name: str) -> Tuple[str, ...]:
+    return tuple(sorted(set(_TEAM_CATEGORY_TAG_RE.findall(name or ""))))
+
+
+def _team_similarity(a: str, b: str) -> float:
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def _is_team_near_typo(a: str, b: str) -> bool:
+    """True when two team names differ only by a 1-char OCR typo or stray prefix/suffix char."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if _team_category_tags(a) != _team_category_tags(b):
+        return False
+    if _team_similarity(a, b) >= 0.66:
+        return True
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    if len(shorter) >= 3 and len(longer) - len(shorter) <= 1 and shorter in longer:
+        return True
+    return False
+
+
+def _parse_iso_date_safe(s: Optional[str]) -> Optional[Any]:
+    from datetime import date as _date
+
+    raw = str(s or "").strip()
+    if len(raw) < 10:
+        return None
+    try:
+        return _date.fromisoformat(raw[:10])
+    except Exception:
+        return None
+
+
+def are_same_hkjc_match(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
+    """
+    Determine whether two HKJC match dicts represent the EXACT SAME football fixture.
+    Returns a duplicate reason code or None:
+      - 'EXACT_DUP'      : same date, same cleaned teams, same line
+      - 'LINE_SHIFT'     : same date, same cleaned teams, different handicap line (變盤重複)
+      - 'MIDNIGHT_DRIFT' : ±1 day, same cleaned teams (跨午夜日期差 1 日)
+      - 'OCR_TYPO'       : ±1 day, 1-char OCR typo or half-cropped garbled team name
+    Strictly guards category tags (女足/U21/B隊) so distinct squads are NEVER merged!
+    """
+    da = _parse_iso_date_safe(a.get("match_date"))
+    db = _parse_iso_date_safe(b.get("match_date"))
+    if da is None or db is None:
+        return None
+    dd = abs((da - db).days)
+    if dd > 1:
+        return None
+
+    ha = clean_hkjc_team(str(a.get("home_team") or ""))
+    aa = clean_hkjc_team(str(a.get("away_team") or ""))
+    hb = clean_hkjc_team(str(b.get("home_team") or ""))
+    ab = clean_hkjc_team(str(b.get("away_team") or ""))
+    if not ha or not aa or not hb or not ab:
+        return None
+
+    if _team_category_tags(ha) != _team_category_tags(hb) or _team_category_tags(aa) != _team_category_tags(ab):
+        return None
+
+    hl_a = str(a.get("home_line") or "").strip()
+    hl_b = str(b.get("home_line") or "").strip()
+
+    # Tier 1: Exact cleaned teams within ±1 day (two clubs NEVER play two real matches on consecutive days)
+    if ha == hb and aa == ab:
+        if dd == 0:
+            return "LINE_SHIFT" if (hl_a and hl_b and hl_a != hl_b) else "EXACT_DUP"
+        return "MIDNIGHT_DRIFT"
+
+    # Tier 2: One team exact, other team OCR typo or half-cropped garble
+    lg_a = clean_hkjc_league(str(a.get("league") or ""))
+    lg_b = clean_hkjc_league(str(b.get("league") or ""))
+    same_lg = bool(lg_a and lg_b and (lg_a == lg_b or lg_a == "未知聯賽" or lg_b == "未知聯賽"))
+
+    try:
+        ho_a, ao_a = float(a.get("home_odds") or 0.0), float(a.get("away_odds") or 0.0)
+        ho_b, ao_b = float(b.get("home_odds") or 0.0), float(b.get("away_odds") or 0.0)
+        same_odds = bool(
+            hl_a and hl_b and hl_a == hl_b
+            and ho_a > 0 and ho_b > 0
+            and abs(ho_a - ho_b) <= 0.02
+            and abs(ao_a - ao_b) <= 0.02
+        )
+    except Exception:
+        same_odds = False
+
+    ko_a = str(a.get("kickoff_time") or "").strip()
+    ko_b = str(b.get("kickoff_time") or "").strip()
+    same_ko = bool(ko_a and ko_b and ko_a == ko_b)
+
+    def _is_garbled_or_close_other(x: str, y: str) -> bool:
+        if is_corrupted_ocr_team(x) or is_corrupted_ocr_team(y):
+            return True
+        if len(x) == len(y) == 2 and (x[0] == y[0] or x[1] == y[1]):
+            return True
+        if _team_similarity(x, y) >= 0.45:
+            return True
+        shared = len(set(x) & set(y))
+        if len(x) >= 3 and len(y) >= 3 and shared >= 2 and abs(len(x) - len(y)) <= 1:
+            return True
+        return False
+
+    if ha == hb:
+        if _is_team_near_typo(aa, ab) and (same_lg or same_odds or same_ko):
+            return "OCR_TYPO"
+        if dd == 0 and same_lg and same_odds and _is_garbled_or_close_other(aa, ab):
+            return "OCR_TYPO"
+
+    if aa == ab:
+        if _is_team_near_typo(ha, hb) and (same_lg or same_odds or same_ko):
+            return "OCR_TYPO"
+        if dd == 0 and same_lg and same_odds and _is_garbled_or_close_other(ha, hb):
+            return "OCR_TYPO"
+
+    # Tier 3: Both teams 1-char OCR typo on exact same date + league + (line or kickoff)
+    if (
+        dd == 0
+        and same_lg
+        and _team_similarity(ha, hb) >= 0.72
+        and _team_similarity(aa, ab) >= 0.72
+        and ((hl_a and hl_a == hl_b) or same_ko)
+    ):
+        return "OCR_TYPO"
+
+    return None
+
+
+def choose_canonical_match_row(
+    group: List[Dict[str, Any]],
+    team_freq: Optional[Dict[str, int]] = None,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Pick the single best canonical row to keep from a duplicate match group, and compute
+    merged fields (inheriting kickoff_time, A/B code, real league, and corrected midnight date
+    from dropped duplicates so ZERO useful information is lost).
+    """
+    freq = team_freq or {}
+
+    def _keep_key(r: Dict[str, Any]) -> Tuple[Any, ...]:
+        res = str(r.get("result") or "").upper()
+        is_settled = 1 if res in ("HOME_WIN", "AWAY_WIN") else 0
+        ht_raw = str(r.get("home_team") or "")
+        at_raw = str(r.get("away_team") or "")
+        ht = clean_hkjc_team(ht_raw)
+        at = clean_hkjc_team(at_raw)
+        is_clean = 1 if (not is_corrupted_ocr_team(ht_raw) and not is_corrupted_ocr_team(at_raw)) else 0
+        lg = clean_hkjc_league(str(r.get("league") or ""))
+        has_real_league = 1 if (lg and lg != "未知聯賽") else 0
+        zf = str(r.get("zheng_fan") or "").strip().upper()
+        has_ab = 1 if zf in ("A", "B", "正", "反") else 0
+        known_cnt = (1 if ht in _KNOWN_CANONICAL_ZH_TEAMS else 0) + (1 if at in _KNOWN_CANONICAL_ZH_TEAMS else 0)
+        freq_sum = freq.get(ht, 0) + freq.get(at, 0)
+        ko = str(r.get("kickoff_time") or "").strip()
+        has_ko = 1 if ko else 0
+        is_midnight = bool(ko and ko < "07:00")
+        date_tiebreak = str(r.get("match_date") or "") if is_midnight else ""
+        return (
+            is_settled,
+            is_clean,
+            has_real_league,
+            has_ab,
+            known_cnt,
+            freq_sum,
+            has_ko,
+            date_tiebreak,
+            int(r.get("id") or 0),
+        )
+
+    ordered = sorted(group, key=_keep_key, reverse=True)
+    keep = ordered[0]
+    drops = ordered[1:]
+
+    # Build merged canonical fields by inheriting any missing/cleaner data from drops
+    merged_league = clean_hkjc_league(str(keep.get("league") or ""))
+    if not merged_league or merged_league == "未知聯賽":
+        for d in drops:
+            dl = clean_hkjc_league(str(d.get("league") or ""))
+            if dl and dl != "未知聯賽":
+                merged_league = dl
+                break
+
+    merged_ko = str(keep.get("kickoff_time") or "").strip() or None
+    if not merged_ko:
+        for d in drops:
+            dk = str(d.get("kickoff_time") or "").strip()
+            if dk:
+                merged_ko = dk
+                break
+
+    merged_zf = str(keep.get("zheng_fan") or "").strip() or None
+    if merged_zf == "正":
+        merged_zf = "A"
+    elif merged_zf == "反":
+        merged_zf = "B"
+    if merged_zf not in ("A", "B"):
+        merged_zf = None
+        for d in drops:
+            dz = str(d.get("zheng_fan") or "").strip()
+            if dz == "正":
+                dz = "A"
+            elif dz == "反":
+                dz = "B"
+            if dz in ("A", "B"):
+                merged_zf = dz
+                break
+
+    merged_date = str(keep.get("match_date") or "").strip()
+    if merged_ko and merged_ko < "07:00":
+        # Midnight kickoff (00:00..06:59): always take the later date across ±1 day copies
+        all_dates = [str(x.get("match_date") or "").strip() for x in ordered if x.get("match_date")]
+        if all_dates:
+            merged_date = max(all_dates)
+
+    merged_home = clean_hkjc_team(str(keep.get("home_team") or ""))
+    merged_away = clean_hkjc_team(str(keep.get("away_team") or ""))
+    merged_src = str(keep.get("source_image") or "").strip() or None
+    if not merged_src:
+        for d in drops:
+            ds = str(d.get("source_image") or "").strip()
+            if ds:
+                merged_src = ds
+                break
+
+    merged_fields = {
+        "match_date": merged_date,
+        "kickoff_time": merged_ko,
+        "league": merged_league or str(keep.get("league") or ""),
+        "home_team": merged_home or str(keep.get("home_team") or ""),
+        "away_team": merged_away or str(keep.get("away_team") or ""),
+        "zheng_fan": merged_zf,
+        "source_image": merged_src,
+    }
+    return keep, drops, merged_fields

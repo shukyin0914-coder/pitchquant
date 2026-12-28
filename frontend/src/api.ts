@@ -9,6 +9,8 @@ import type {
   MetaResponse,
   OverviewResponse,
   PatternLookupResponse,
+  PatternDuplicatesAuditResponse,
+  PatternDuplicatesCleanupResponse,
   PatternMatrixResponse,
   PatternRawRecord,
   PatternRecordCompareResponse,
@@ -377,6 +379,11 @@ export const api = {
     request<{ action: string; affected: number }>('/patterns/records/batch', {
       method: 'POST',
       body: JSON.stringify({ ids, action }),
+    }),
+  auditPatternDuplicates: () => request<PatternDuplicatesAuditResponse>('/patterns/duplicates'),
+  cleanupPatternDuplicates: () =>
+    request<PatternDuplicatesCleanupResponse>('/patterns/duplicates/cleanup', {
+      method: 'POST',
     }),
   comparePatternRecord: (recordId: number, beforeOnly = false) =>
     request<PatternRecordCompareResponse>(
