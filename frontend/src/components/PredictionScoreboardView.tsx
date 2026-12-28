@@ -471,139 +471,141 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                       key={row.league}
                       type="button"
                       onClick={() => setLeague(isSelected ? 'ALL' : row.league)}
-                      className={`w-full text-left px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 transition cursor-pointer touch-manipulation ${
+                      className={`block w-full text-left px-3 py-2.5 rounded-xl border transition cursor-pointer touch-manipulation ${
                         isSelected
                           ? 'bg-emerald-500/15 border-emerald-400/60'
                           : 'bg-[#121826] border-slate-800/90 hover:border-slate-600'
                       }`}
                     >
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <span
-                          className={`w-5 h-5 rounded-md inline-flex items-center justify-center text-[10px] font-black num shrink-0 ${
-                            idx < 3
-                              ? activeLeagueMetric === 'misses' || (activeLeagueMetric === 'pnl' && pnlSortAsc)
-                                ? 'bg-rose-500/25 text-rose-300'
-                                : 'bg-amber-400/25 text-amber-300'
-                              : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          {idx + 1}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs font-black text-slate-100 truncate">{row.league}</span>
-                            {isSelected && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 text-[9px] font-black shrink-0">
-                                已篩選
-                              </span>
-                            )}
-                            {row.dominant_code && row.dominant_pct != null && ((row.a_count || 0) + (row.b_count || 0)) >= 3 && (
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-black num border shrink-0 ${
-                                  ((row.a_count || 0) + (row.b_count || 0)) >= 6 && row.dominant_pct >= 75
-                                    ? row.dominant_code === 'A'
-                                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
-                                      : 'bg-violet-500/20 text-violet-200 border-violet-400/50'
-                                    : 'bg-slate-900 text-slate-400 border-slate-800'
-                                }`}
-                              >
-                                {((row.a_count || 0) + (row.b_count || 0)) >= 6 && row.dominant_pct >= 75
-                                  ? `📌 定死 ${row.dominant_code} ${Math.round(row.dominant_pct)}%`
-                                  : row.dominant_pct >= 62
-                                  ? `偏 ${row.dominant_code} ${Math.round(row.dominant_pct)}%`
-                                  : '波段交替'}
-                              </span>
-                            )}
-                            {row.stay_rate_pct != null && (
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold num border shrink-0 ${
-                                  row.stay_rate_pct >= 75
-                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                                    : row.stay_rate_pct <= 55
-                                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
-                                    : 'bg-slate-900 text-slate-400 border-slate-800'
-                                }`}
-                              >
-                                連莊 {Math.round(row.stay_rate_pct)}%
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-2">
-                            <div className="h-1.5 w-28 sm:w-36 rounded-full bg-slate-800 overflow-hidden flex shrink-0">
-                              <div className="h-full bg-emerald-400" style={{ width: `${winPct}%` }} />
-                              <div className="h-full bg-rose-400/80" style={{ width: `${100 - winPct}%` }} />
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0 sm:flex-1">
+                          <span
+                            className={`w-5 h-5 mt-0.5 rounded-md inline-flex items-center justify-center text-[10px] font-black num shrink-0 ${
+                              idx < 3
+                                ? activeLeagueMetric === 'misses' || (activeLeagueMetric === 'pnl' && pnlSortAsc)
+                                  ? 'bg-rose-500/25 text-rose-300'
+                                  : 'bg-amber-400/25 text-amber-300'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-black text-slate-100 break-words">{row.league}</span>
+                              {isSelected && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 text-[9px] font-black shrink-0">
+                                  已篩選
+                                </span>
+                              )}
+                              {row.dominant_code && row.dominant_pct != null && ((row.a_count || 0) + (row.b_count || 0)) >= 3 && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-black num border shrink-0 ${
+                                    ((row.a_count || 0) + (row.b_count || 0)) >= 6 && row.dominant_pct >= 75
+                                      ? row.dominant_code === 'A'
+                                        ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                                        : 'bg-violet-500/20 text-violet-200 border-violet-400/50'
+                                      : 'bg-slate-900 text-slate-400 border-slate-800'
+                                  }`}
+                                >
+                                  {((row.a_count || 0) + (row.b_count || 0)) >= 6 && row.dominant_pct >= 75
+                                    ? `📌 定死 ${row.dominant_code} ${Math.round(row.dominant_pct)}%`
+                                    : row.dominant_pct >= 62
+                                    ? `偏 ${row.dominant_code} ${Math.round(row.dominant_pct)}%`
+                                    : '波段交替'}
+                                </span>
+                              )}
+                              {row.stay_rate_pct != null && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold num border shrink-0 ${
+                                    row.stay_rate_pct >= 75
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                      : row.stay_rate_pct <= 55
+                                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                                      : 'bg-slate-900 text-slate-400 border-slate-800'
+                                  }`}
+                                >
+                                  連莊 {Math.round(row.stay_rate_pct)}%
+                                </span>
+                              )}
                             </div>
-                            {row.trail_codes_chrono && row.trail_codes_chrono.length > 0 && (
-                              <div className="inline-flex items-center gap-0.5 num">
-                                {row.trail_codes_chrono.slice(-10).map((c, ci, arr) => {
-                                  const isLast = ci === arr.length - 1;
-                                  return (
-                                    <span
-                                      key={ci}
-                                      className={`inline-flex items-center justify-center w-[15px] h-[15px] rounded text-[9px] font-black border ${
-                                        c === 'A'
-                                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
-                                          : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
-                                      } ${isLast ? 'ring-1 ring-white/75 brightness-125' : 'opacity-80'}`}
-                                    >
-                                      {c}
-                                    </span>
-                                  );
-                                })}
+                            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                              <div className="h-1.5 w-24 sm:w-36 rounded-full bg-slate-800 overflow-hidden flex shrink-0">
+                                <div className="h-full bg-emerald-400" style={{ width: `${winPct}%` }} />
+                                <div className="h-full bg-rose-400/80" style={{ width: `${100 - winPct}%` }} />
                               </div>
-                            )}
+                              {row.trail_codes_chrono && row.trail_codes_chrono.length > 0 && (
+                                <div className="inline-flex flex-wrap items-center gap-0.5 num">
+                                  {row.trail_codes_chrono.slice(-10).map((c, ci, arr) => {
+                                    const isLast = ci === arr.length - 1;
+                                    return (
+                                      <span
+                                        key={ci}
+                                        className={`inline-flex items-center justify-center w-[15px] h-[15px] rounded text-[9px] font-black border ${
+                                          c === 'A'
+                                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                                            : 'bg-violet-500/20 text-violet-300 border-violet-500/45'
+                                        } ${isLast ? 'ring-1 ring-white/75 brightness-125' : 'opacity-80'}`}
+                                      >
+                                        {c}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center gap-1.5 text-[11px] num shrink-0">
-                        <span
-                          className={`px-2 py-0.5 rounded-lg font-black ${
-                            activeLeagueMetric === 'hits'
-                              ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/45'
-                              : 'bg-slate-900 text-emerald-300'
-                          }`}
-                        >
-                          ✅ {row.hits}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-lg font-black ${
-                            activeLeagueMetric === 'misses'
-                              ? 'bg-rose-500/25 text-rose-200 border border-rose-500/45'
-                              : 'bg-slate-900 text-rose-300'
-                          }`}
-                        >
-                          ❌ {row.misses}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-lg font-black ${
-                            activeLeagueMetric === 'win_rate'
-                              ? 'bg-sky-500/25 text-sky-200 border border-sky-500/45'
-                              : 'bg-slate-900 text-sky-300'
-                          }`}
-                        >
-                          {row.hit_rate_pct !== null ? `${row.hit_rate_pct}%` : '—'}
-                          <span className="text-[10px] opacity-75 ml-0.5">({row.settled}場)</span>
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-lg font-black min-w-[74px] text-right ${
-                            activeLeagueMetric === 'pnl'
-                              ? row.pnl >= 0
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] num pl-7 sm:pl-0 sm:shrink-0">
+                          <span
+                            className={`px-2 py-0.5 rounded-lg font-black ${
+                              activeLeagueMetric === 'hits'
                                 ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/45'
-                                : 'bg-rose-500/25 text-rose-200 border border-rose-500/45'
-                              : row.pnl >= 0
-                              ? 'bg-slate-900 text-emerald-400'
-                              : 'bg-slate-900 text-rose-400'
-                          }`}
-                        >
-                          {row.pnl > 0 ? `+${row.pnl.toFixed(2)}u` : `${row.pnl.toFixed(2)}u`}
-                          {row.roi_pct !== null && (
-                            <span className="text-[9.5px] opacity-80 ml-1">
-                              ({row.roi_pct > 0 ? '+' : ''}
-                              {row.roi_pct}%)
-                            </span>
-                          )}
-                        </span>
+                                : 'bg-slate-900 text-emerald-300'
+                            }`}
+                          >
+                            ✅ {row.hits}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg font-black ${
+                              activeLeagueMetric === 'misses'
+                                ? 'bg-rose-500/25 text-rose-200 border border-rose-500/45'
+                                : 'bg-slate-900 text-rose-300'
+                            }`}
+                          >
+                            ❌ {row.misses}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg font-black ${
+                              activeLeagueMetric === 'win_rate'
+                                ? 'bg-sky-500/25 text-sky-200 border border-sky-500/45'
+                                : 'bg-slate-900 text-sky-300'
+                            }`}
+                          >
+                            {row.hit_rate_pct !== null ? `${row.hit_rate_pct}%` : '—'}
+                            <span className="text-[10px] opacity-75 ml-0.5">({row.settled}場)</span>
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg font-black text-right ${
+                              activeLeagueMetric === 'pnl'
+                                ? row.pnl >= 0
+                                  ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/45'
+                                  : 'bg-rose-500/25 text-rose-200 border border-rose-500/45'
+                                : row.pnl >= 0
+                                ? 'bg-slate-900 text-emerald-400'
+                                : 'bg-slate-900 text-rose-400'
+                            }`}
+                          >
+                            {row.pnl > 0 ? `+${row.pnl.toFixed(2)}u` : `${row.pnl.toFixed(2)}u`}
+                            {row.roi_pct !== null && (
+                              <span className="text-[9.5px] opacity-80 ml-1">
+                                ({row.roi_pct > 0 ? '+' : ''}
+                                {row.roi_pct}%)
+                              </span>
+                            )}
+                          </span>
+                        </div>
                       </div>
                     </button>
                   );
@@ -615,8 +617,8 @@ export const PredictionScoreboardView: React.FC<Props> = ({
 
         {/* Parallel 4-Engine Benchmark Strip + Quick League Breakdown Button */}
         {s && (
-          <div className="px-3 py-2 rounded-xl bg-[#0a0e17] border border-slate-800 text-[11px] text-slate-400 num flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="px-3 py-2 rounded-xl bg-[#0a0e17] border border-slate-800 text-[11px] text-slate-400 num flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+            <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-1.5 w-full sm:w-auto">
               {(
                 [
                   {
@@ -665,23 +667,25 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                   key={b.id}
                   type="button"
                   onClick={() => handleChangeViewMode(b.id)}
-                  className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold cursor-pointer touch-manipulation transition inline-flex items-center gap-1 ${
+                  className={`w-full sm:w-auto px-2.5 py-1.5 sm:py-1 rounded-lg border text-[11px] sm:text-[10.5px] font-bold cursor-pointer touch-manipulation transition flex items-center justify-between sm:justify-start gap-2 sm:gap-1 ${
                     viewMode === b.id ? b.activeCls : b.idleCls
                   }`}
                 >
                   <span>{b.label}</span>
-                  <span>
-                    {b.settled > 0 ? `${b.hits}/${b.settled} (${b.rate ?? '—'}%)` : '0場'}
-                  </span>
-                  {b.settled > 0 && (
-                    <span className={b.pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-                      {b.pnl > 0 ? `+${b.pnl.toFixed(1)}u` : `${b.pnl.toFixed(1)}u`}
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>
+                      {b.settled > 0 ? `${b.hits}/${b.settled} (${b.rate ?? '—'}%)` : '0場'}
                     </span>
-                  )}
+                    {b.settled > 0 && (
+                      <span className={b.pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                        {b.pnl > 0 ? `+${b.pnl.toFixed(1)}u` : `${b.pnl.toFixed(1)}u`}
+                      </span>
+                    )}
+                  </span>
                 </button>
               ))}
               {s.ai_w_strict_pct !== undefined && (
-                <span className="text-[10px] text-slate-500 ml-0.5">
+                <span className="text-[10px] text-slate-500 pt-0.5 sm:pt-0 sm:ml-0.5">
                   自學權重 新{s.ai_w_strict_pct}%/舊{(100 - s.ai_w_strict_pct).toFixed(1)}%
                 </span>
               )}
