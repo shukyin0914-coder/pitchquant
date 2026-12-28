@@ -2746,11 +2746,14 @@ def analyze_upcoming_fixtures(
 
     analyzed.sort(
         key=lambda x: (
+            bool(x.get("ai_hmm_view", {}).get("is_trifecta")),
             bool(x.get("league_polarity_signal", {}).get("is_dual_core")),
             bool(x.get("direct_odds_summary", {}).get("is_super_golden")),
             bool(x.get("direct_odds_summary", {}).get("is_golden_pair")),
             bool(x.get("league_polarity_signal", {}).get("triggered")),
+            x.get("ai_hmm_view", {}).get("recommendation") in ("HOME", "AWAY"),
             x.get("recommendation") in ("HOME", "AWAY"),
+            float(x.get("ai_hmm_view", {}).get("win_prob_pct", 50.0)),
             float(x.get("win_prob_pct", 50.0)),
             int(x.get("raw_evidence", {}).get("unique_match_count", 0)),
         ),

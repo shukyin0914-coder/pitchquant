@@ -1044,13 +1044,15 @@ export const PatternMatrixView: React.FC = () => {
                   <Camera className="w-5 h-5" /> 截圖問盤（純馬會 0.00 精確對照）
                 </h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  {oddsViewMode === 'strict_dir'
+                  {oddsViewMode === 'ai_hmm'
+                    ? '🧠 AI自學習：貝葉斯 2 狀態 HMM 連續估算聯賽 A/B 機率 ＋ 線上自學權重融合，自動標出 🔥 三合一鐵膽'
+                    : oddsViewMode === 'strict_dir'
                     ? '🎯 新睇法：主客徹底分家・零誤差 0.00（絕不借用反方向鏡像，專篩過關核心）'
-                    : '🔄 舊睇法：主客鏡像通用（保留原本全庫鏡像對照，可隨時一鍵切換新睇法對比）'}
+                    : '🔄 舊睇法：主客鏡像通用（保留原本全庫鏡像對照，可隨時一鍵切換新睇法／AI 對比）'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
+                <div className="inline-flex flex-wrap items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
                   <button
                     type="button"
                     onClick={() => toggleOddsViewMode('strict_dir')}
@@ -1072,6 +1074,17 @@ export const PatternMatrixView: React.FC = () => {
                     }`}
                   >
                     🔄 舊睇法·鏡像
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleOddsViewMode('ai_hmm')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                      oddsViewMode === 'ai_hmm'
+                        ? 'bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/60'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    🧠 AI自學習
                   </button>
                 </div>
                 <button
