@@ -1471,6 +1471,9 @@ export interface LiveBetViewRate {
 
 export interface LiveBetSystemRates {
   cycle_code: 'A' | 'B' | null;
+  current_league_code?: 'A' | 'B' | null;
+  league_switched?: boolean;
+  frozen?: boolean;
   odds_source: 'db_exact' | 'betslip_single';
   strict_dir: LiveBetViewRate;
   legacy: LiveBetViewRate;

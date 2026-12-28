@@ -398,6 +398,7 @@ CREATE TABLE IF NOT EXISTS live_bet_legs (
     bet_line TEXT NOT NULL,
     bet_odds REAL NOT NULL,
     kickoff_hk TEXT,
+    pre_rates_json TEXT,
     sort_order INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(ticket_id) REFERENCES live_bet_tickets(id) ON DELETE CASCADE
 );
@@ -419,13 +420,14 @@ def init_db() -> None:
         if is_postgres():
             # Fast-path for serverless cold starts: 1 single roundtrip if latest schema is installed!
             row = conn.execute(
-                "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='live_bet_legs' AND column_name='kickoff_hk'"
+                "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='live_bet_legs' AND column_name='pre_rates_json'"
             ).fetchone()
             if row and row[0]:
                 return
             conn.executescript(_postgres_schema())
             conn.execute("ALTER TABLE live_bet_tickets ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT 'Leo'")
             conn.execute("ALTER TABLE live_bet_legs ADD COLUMN IF NOT EXISTS kickoff_hk TEXT")
+            conn.execute("ALTER TABLE live_bet_legs ADD COLUMN IF NOT EXISTS pre_rates_json TEXT")
             conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
             conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
         else:
@@ -436,6 +438,8 @@ def init_db() -> None:
             leg_cols = {r[1] for r in conn.execute("PRAGMA table_info(live_bet_legs)").fetchall()}
             if "kickoff_hk" not in leg_cols:
                 conn.execute("ALTER TABLE live_bet_legs ADD COLUMN kickoff_hk TEXT")
+            if "pre_rates_json" not in leg_cols:
+                conn.execute("ALTER TABLE live_bet_legs ADD COLUMN pre_rates_json TEXT")
             conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
             conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
 

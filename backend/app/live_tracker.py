@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import time
 import unicodedata
@@ -209,7 +210,8 @@ _STOP_WORDS = {
 _ESPN_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _CACHE_TTL_SEC = 22.0
 # In-memory cache for fitted A/B engine context (keyed by settled count + max id)
-_AB_CTX_CACHE: Optional[Tuple[float, int, int, Dict[str, Any]]] = None
+_AB_CTX_CACHE: Optional[Tuple[float, int, int, List[Dict[str, Any]], Dict[str, Any]]] = None
+_PRE_CTX_CACHE: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
 _AB_CTX_TTL_SEC = 120.0
 
 
@@ -707,7 +709,7 @@ def _invert_hkjc_line(line_str: str) -> str:
     return "/".join(inv)
 
 
-def _get_cached_ab_context(conn: Any) -> Optional[Dict[str, Any]]:
+def _get_cached_ab_bundle(conn: Any) -> Optional[Tuple[int, int, List[Dict[str, Any]], Dict[str, Any]]]:
     global _AB_CTX_CACHE
     try:
         meta = conn.execute(
@@ -727,7 +729,7 @@ def _get_cached_ab_context(conn: Any) -> Optional[Dict[str, Any]]:
         and _AB_CTX_CACHE[1] == cnt
         and _AB_CTX_CACHE[2] == max_id
     ):
-        return _AB_CTX_CACHE[3]
+        return (cnt, max_id, _AB_CTX_CACHE[3], _AB_CTX_CACHE[4])
 
     decided_rows = [
         dict(r)
@@ -738,7 +740,44 @@ def _get_cached_ab_context(conn: Any) -> Optional[Dict[str, Any]]:
     for r in decided_rows:
         r["zheng_fan"] = normalize_ab_code(r.get("zheng_fan"))
     ctx = fit_ab_intelligence_context(decided_rows)
-    _AB_CTX_CACHE = (now, cnt, max_id, ctx)
+    _AB_CTX_CACHE = (now, cnt, max_id, decided_rows, ctx)
+    _PRE_CTX_CACHE.clear()
+    return (cnt, max_id, decided_rows, ctx)
+
+
+def _get_cached_ab_context(conn: Any) -> Optional[Dict[str, Any]]:
+    bundle = _get_cached_ab_bundle(conn)
+    return bundle[3] if bundle else None
+
+
+def _get_pre_match_ab_context(
+    ab_bundle: Optional[Tuple[int, int, List[Dict[str, Any]], Dict[str, Any]]],
+    cutoff_date: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """
+    Strictly pre-match A/B context using ONLY settled rows with match_date < cutoff_date.
+    Guarantees a settled match NEVER leaks its own result or post-match league switch back into its own pre-match rate!
+    """
+    if not ab_bundle:
+        return None
+    cnt, max_id, decided_rows, full_ctx = ab_bundle
+    md = (cutoff_date or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", md):
+        return full_ctx
+    # Fast path: if all decided rows are already strictly before md, reuse full_ctx directly!
+    if decided_rows and str(decided_rows[-1].get("match_date") or "") < md:
+        return full_ctx
+    key = (md, cnt, max_id)
+    cached = _PRE_CTX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    prior_rows = [r for r in decided_rows if str(r.get("match_date") or "") < md]
+    if not prior_rows:
+        return full_ctx
+    ctx = fit_ab_intelligence_context(prior_rows)
+    if len(_PRE_CTX_CACHE) >= 16:
+        _PRE_CTX_CACHE.clear()
+    _PRE_CTX_CACHE[key] = ctx
     return ctx
 
 
@@ -792,6 +831,8 @@ def _compute_leg_system_rates(
     leg: Dict[str, Any],
     db_rec: Optional[Dict[str, Any]],
     ab_ctx: Optional[Dict[str, Any]],
+    frozen_cycle_code: Optional[str] = None,
+    current_league_code: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     if not ab_ctx:
         return None
@@ -838,7 +879,8 @@ def _compute_leg_system_rates(
         return None
 
     cs = pred.get("league_cycle_state")
-    cycle_code = cs.get("current_code") if isinstance(cs, dict) else None
+    norm_frozen = normalize_ab_code(frozen_cycle_code)
+    cycle_code = norm_frozen or (cs.get("current_code") if isinstance(cs, dict) else None)
     sd = pred.get("strict_dir_view") or {}
 
     strict_info = _extract_view_rate(
@@ -859,8 +901,12 @@ def _compute_leg_system_rates(
         ab_cond_map=pred.get("ab_conditional"),
         loop_tiers_map=pred.get("loop_tiers"),
     )
+    cur_lg_code = normalize_ab_code(current_league_code)
     return {
         "cycle_code": cycle_code,
+        "current_league_code": cur_lg_code,
+        "league_switched": bool(cycle_code in ("A", "B") and cur_lg_code in ("A", "B") and cur_lg_code != cycle_code),
+        "frozen": True,
         "odds_source": odds_source,
         "strict_dir": strict_info,
         "legacy": legacy_info,
@@ -880,7 +926,7 @@ def _zh_team_sim(a: str, b: str) -> float:
 
 
 def _match_leg_to_db_record(
-    leg: Dict[str, Any], db_records: List[Dict[str, Any]]
+    leg: Dict[str, Any], db_records: List[Dict[str, Any]], prefer_settled: bool = True
 ) -> Optional[Dict[str, Any]]:
     ht = str(leg.get("home_team") or "")
     at = str(leg.get("away_team") or "")
@@ -899,7 +945,12 @@ def _match_leg_to_db_record(
         score = hs + as_
         if rec.get("kickoff_time"):
             score += 0.12
-        if rec.get("result") == "PENDING":
+        if rec.get("_src") == "pattern":
+            score += 0.10
+        res_u = str(rec.get("result") or "").upper()
+        if prefer_settled and res_u in ("HOME_WIN", "AWAY_WIN"):
+            score += 0.14
+        elif not prefer_settled and res_u == "PENDING":
             score += 0.08
         if score > best_score:
             best_score = score
@@ -907,73 +958,93 @@ def _match_leg_to_db_record(
     return best_rec if best_score >= 1.55 else None
 
 
-def _fetch_recent_pattern_records(conn: Any) -> List[Dict[str, Any]]:
-    cutoff = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=7)).strftime("%Y-%m-%d")
-    out: List[Dict[str, Any]] = []
+def _fetch_recent_pattern_records(conn: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    cutoff = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=10)).strftime("%Y-%m-%d")
+    pattern_rows: List[Dict[str, Any]] = []
+    log_rows_out: List[Dict[str, Any]] = []
     try:
         rows = conn.execute(
             """
             SELECT match_date, kickoff_time, league, home_team, away_team,
-                   home_line, home_odds, away_line, away_odds, result
+                   home_line, home_odds, away_line, away_odds, result, zheng_fan
             FROM hkjc_pattern_records
             WHERE result = 'PENDING' OR match_date >= ?
-            ORDER BY CASE WHEN result = 'PENDING' THEN 0 ELSE 1 END ASC,
-                     match_date DESC, id DESC
-            LIMIT 500
+            ORDER BY match_date DESC, id DESC
+            LIMIT 600
             """,
             (cutoff,),
         ).fetchall()
-        out.extend(dict(r) for r in rows)
+        for r in rows:
+            d = dict(r)
+            d["_src"] = "pattern"
+            pattern_rows.append(d)
     except Exception:
         pass
     try:
         log_rows = conn.execute(
             """
             SELECT match_date, kickoff_time, league, home_team, away_team,
-                   home_line, home_odds, away_line, away_odds, actual_result AS result
+                   home_line, home_odds, away_line, away_odds,
+                   actual_result AS result, cycle_code, pred_side, pred_win_prob
             FROM pattern_prediction_logs
             WHERE actual_result = 'PENDING' OR match_date >= ?
-            ORDER BY CASE WHEN actual_result = 'PENDING' THEN 0 ELSE 1 END ASC,
-                     match_date DESC, id DESC
-            LIMIT 300
+            ORDER BY match_date DESC, id DESC
+            LIMIT 400
             """,
             (cutoff,),
         ).fetchall()
-        out.extend(dict(r) for r in log_rows)
+        for r in log_rows:
+            d = dict(r)
+            d["_src"] = "log"
+            log_rows_out.append(d)
     except Exception:
         pass
-    return out
+    return pattern_rows, log_rows_out
 
 
 def _enrich_tickets_with_live_scores(
     tickets: List[Dict[str, Any]],
     db_records: Optional[List[Dict[str, Any]]] = None,
+    pred_logs: Optional[List[Dict[str, Any]]] = None,
+    ab_bundle: Optional[Tuple[int, int, List[Dict[str, Any]], Dict[str, Any]]] = None,
     ab_ctx: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    db_pool = db_records or []
+    pattern_pool = db_records or []
+    log_pool = pred_logs or []
+    combined_pool = pattern_pool + log_pool
+    full_ctx = ab_bundle[3] if ab_bundle else ab_ctx
+    live_cycle_states = (full_ctx or {}).get("league_cycle_states") or {}
     db_match_by_leg_id: Dict[int, Dict[str, Any]] = {}
+    log_match_by_leg_id: Dict[int, Dict[str, Any]] = {}
     all_leagues: List[str] = []
 
-    # Step 1: Cross-match against our own HKJC DB first (fills kickoff time & upgrades generic "足球賽事" -> real league!)
+    # Step 1: Cross-match against our own HKJC DB first (fills kickoff time, settled result & real league!)
     for tk in tickets:
         for lg in tk.get("legs") or []:
-            db_rec = _match_leg_to_db_record(lg, db_pool)
+            lid = int(lg["id"])
+            db_rec = _match_leg_to_db_record(lg, combined_pool, prefer_settled=True)
+            log_rec = _match_leg_to_db_record(lg, log_pool, prefer_settled=False) if log_pool else None
             if db_rec:
-                db_match_by_leg_id[int(lg["id"])] = db_rec
+                db_match_by_leg_id[lid] = db_rec
                 cur_lg = str(lg.get("league") or "").strip()
                 db_lg = str(db_rec.get("league") or "").strip()
                 if (not cur_lg or cur_lg == "足球賽事") and db_lg and db_lg != "足球賽事":
                     lg["league"] = db_lg
+            if log_rec:
+                log_match_by_leg_id[lid] = log_rec
             if lg.get("league"):
                 all_leagues.append(str(lg["league"]))
 
     events = fetch_live_events_for_leagues(all_leagues) if tickets else []
-    fetched_at = datetime.now(timezone(timedelta(hours=8))).strftime("%H:%M:%S")
+    now_hk = datetime.now(timezone(timedelta(hours=8)))
+    fetched_at = now_hk.strftime("%H:%M:%S")
 
     for tk in tickets:
         win_cnt = half_cnt = loss_cnt = pre_cnt = unmatched_cnt = live_cnt = ft_cnt = 0
         for leg in tk.get("legs") or []:
-            db_rec = db_match_by_leg_id.get(int(leg["id"]))
+            lid = int(leg["id"])
+            db_rec = db_match_by_leg_id.get(lid)
+            log_rec = log_match_by_leg_id.get(lid)
             db_kickoff = (
                 _format_db_kickoff(db_rec.get("match_date"), db_rec.get("kickoff_time"))
                 if db_rec
@@ -986,8 +1057,42 @@ def _enrich_tickets_with_live_scores(
             )
             saved_kickoff = (leg.get("kickoff_hk") or "").strip() or None
 
-            # Compute system win rates for BOTH New View (strict_dir) & Old View (legacy)
-            leg["system_rates"] = _compute_leg_system_rates(leg, db_rec, ab_ctx)
+            # Resolve current live league cycle (for switch warning only; NEVER rewrites frozen pre-match rates!)
+            lg_name = str(leg.get("league") or (db_rec or {}).get("league") or "").strip()
+            cur_lg_state = live_cycle_states.get(lg_name)
+            cur_lg_code = cur_lg_state.get("current_code") if isinstance(cur_lg_state, dict) else None
+
+            # Use permanently frozen pre_rates_json if stored; otherwise compute strictly pre-match (< match_date)
+            # + frozen pattern_prediction_logs.cycle_code so settled matches NEVER retroactively flip!
+            sr: Optional[Dict[str, Any]] = None
+            raw_frozen = leg.get("pre_rates_json")
+            if raw_frozen:
+                try:
+                    parsed_sr = json.loads(raw_frozen) if isinstance(raw_frozen, str) else raw_frozen
+                    if isinstance(parsed_sr, dict) and "strict_dir" in parsed_sr and "legacy" in parsed_sr:
+                        sr = dict(parsed_sr)
+                        sr["frozen"] = True
+                        sr["current_league_code"] = normalize_ab_code(cur_lg_code)
+                        sr["league_switched"] = bool(
+                            sr.get("cycle_code") in ("A", "B")
+                            and sr["current_league_code"] in ("A", "B")
+                            and sr["current_league_code"] != sr.get("cycle_code")
+                        )
+                except Exception:
+                    sr = None
+
+            if sr is None:
+                leg_md = str((db_rec or {}).get("match_date") or (log_rec or {}).get("match_date") or "")
+                frozen_cy = (log_rec or {}).get("cycle_code")
+                pre_ctx = _get_pre_match_ab_context(ab_bundle, leg_md) if ab_bundle else full_ctx
+                sr = _compute_leg_system_rates(
+                    leg,
+                    db_rec,
+                    pre_ctx,
+                    frozen_cycle_code=frozen_cy,
+                    current_league_code=cur_lg_code,
+                )
+            leg["system_rates"] = sr
 
             ev = _match_leg_to_event(leg, events)
             if ev:
@@ -1018,21 +1123,90 @@ def _enrich_tickets_with_live_scores(
                 elif state == "FT":
                     ft_cnt += 1
             else:
-                ah = compute_live_ah_status(None, None, leg["bet_side"], leg["bet_line"], "UNMATCHED")
                 kickoff_hk = db_kickoff or saved_kickoff
                 kickoff_sort_key = db_sort_key or _infer_sort_key_from_mmdd(kickoff_hk)
-                leg["live"] = {
-                    "matched": False,
-                    "state": "UNMATCHED",
-                    "clock": None,
-                    "kickoff_hk": kickoff_hk,
-                    "kickoff_sort_key": kickoff_sort_key,
-                    "home_goals": None,
-                    "away_goals": None,
-                    "espn_home": None,
-                    "espn_away": None,
-                    "ah_status": ah,
-                }
+                db_res = str((db_rec or {}).get("result") or "").upper()
+
+                if db_res in ("HOME_WIN", "AWAY_WIN"):
+                    # Sync settled result directly from your 待補錄 / 賽事資料庫 (crucial for non-ESPN leagues like Egypt!)
+                    side_u = str(leg.get("bet_side") or "").upper()
+                    won = (side_u == "HOME" and db_res == "HOME_WIN") or (
+                        side_u == "AWAY" and db_res == "AWAY_WIN"
+                    )
+                    ah = (
+                        {
+                            "code": "WIN",
+                            "color": "green",
+                            "label": "贏盤 (已補錄)",
+                            "detail": "已由待補錄結算確認過盤",
+                        }
+                        if won
+                        else {
+                            "code": "LOSS",
+                            "color": "red",
+                            "label": "輸盤 (已補錄)",
+                            "detail": "已由待補錄結算確認未過盤",
+                        }
+                    )
+                    leg["live"] = {
+                        "matched": True,
+                        "state": "FT",
+                        "clock": "已補錄完場",
+                        "kickoff_hk": kickoff_hk,
+                        "kickoff_sort_key": kickoff_sort_key,
+                        "home_goals": None,
+                        "away_goals": None,
+                        "espn_home": None,
+                        "espn_away": None,
+                        "ah_status": ah,
+                    }
+                    ft_cnt += 1
+                else:
+                    ko_dt = _parse_sort_key_hk(kickoff_sort_key)
+                    if ko_dt and now_hk < ko_dt:
+                        st_code = "PRE"
+                        clk = None
+                        ah = {
+                            "code": "PRE",
+                            "color": "slate",
+                            "label": "未開波",
+                            "detail": "免費比分源未收錄此聯賽，完場補錄即同步",
+                        }
+                    elif ko_dt and ko_dt <= now_hk < ko_dt + timedelta(hours=2, minutes=15):
+                        st_code = "UNMATCHED"
+                        clk = "進行中 (無ESPN源)"
+                        ah = {
+                            "code": "UNMATCHED",
+                            "color": "slate",
+                            "label": "進行中·無免費源",
+                            "detail": "ESPN 未收錄此聯賽，完場去待補錄填賽果即同步",
+                        }
+                    elif ko_dt and now_hk >= ko_dt + timedelta(hours=2, minutes=15):
+                        st_code = "UNMATCHED"
+                        clk = "已完場·待補錄"
+                        ah = {
+                            "code": "UNMATCHED",
+                            "color": "slate",
+                            "label": "已完場·待補錄",
+                            "detail": "ESPN 未收錄此聯賽，去待補錄填賽果即自動顯示贏輸",
+                        }
+                    else:
+                        st_code = "UNMATCHED"
+                        clk = None
+                        ah = compute_live_ah_status(None, None, leg["bet_side"], leg["bet_line"], "UNMATCHED")
+
+                    leg["live"] = {
+                        "matched": False,
+                        "state": st_code,
+                        "clock": clk,
+                        "kickoff_hk": kickoff_hk,
+                        "kickoff_sort_key": kickoff_sort_key,
+                        "home_goals": None,
+                        "away_goals": None,
+                        "espn_home": None,
+                        "espn_away": None,
+                        "ah_status": ah,
+                    }
 
             c = leg["live"]["ah_status"]["code"]
             if c == "WIN":
@@ -1185,8 +1359,8 @@ def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]
                 "SELECT * FROM live_bet_legs ORDER BY ticket_id DESC, sort_order ASC, id ASC"
             ).fetchall()
         ]
-        db_records = _fetch_recent_pattern_records(conn)
-        ab_ctx = _get_cached_ab_context(conn)
+        pattern_records, pred_logs = _fetch_recent_pattern_records(conn)
+        ab_bundle = _get_cached_ab_bundle(conn)
 
     legs_by_ticket: Dict[int, List[Dict[str, Any]]] = {}
     for lr in l_rows:
@@ -1208,7 +1382,12 @@ def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]
         if owner_filter.upper() == "ALL" or norm_owner.lower() == owner_filter.lower():
             tickets.append(tr)
 
-    out = _enrich_tickets_with_live_scores(tickets, db_records=db_records, ab_ctx=ab_ctx)
+    out = _enrich_tickets_with_live_scores(
+        tickets,
+        db_records=pattern_records,
+        pred_logs=pred_logs,
+        ab_bundle=ab_bundle,
+    )
 
     # Auto-clean expired finished/old slips so Neon stays lean without breaking multi-day parlays
     now_hk = datetime.now(timezone(timedelta(hours=8)))
@@ -1247,7 +1426,9 @@ def create_live_ticket_from_ocr(
     final_title = (title or "").strip() or f"{bet_type} · {hk_now}"
 
     with db_session() as conn:
-        db_records = _fetch_recent_pattern_records(conn)
+        pattern_records, pred_logs = _fetch_recent_pattern_records(conn)
+        combined_records = pattern_records + pred_logs
+        ab_bundle = _get_cached_ab_bundle(conn)
         cur = conn.execute(
             """
             INSERT INTO live_bet_tickets (owner, title, bet_type, source_image)
@@ -1257,7 +1438,8 @@ def create_live_ticket_from_ocr(
         )
         tid = int(cur.lastrowid)
         for idx, lg in enumerate(legs):
-            db_rec = _match_leg_to_db_record(lg, db_records)
+            db_rec = _match_leg_to_db_record(lg, combined_records, prefer_settled=True)
+            log_rec = _match_leg_to_db_record(lg, pred_logs, prefer_settled=False) if pred_logs else None
             final_league = lg["league"]
             if (not final_league or final_league == "足球賽事") and db_rec and db_rec.get("league"):
                 final_league = str(db_rec["league"])
@@ -1266,12 +1448,22 @@ def create_live_ticket_from_ocr(
                 if db_rec
                 else None
             )
+            # Freeze pre-match New/Old View system rates permanently at slip upload time!
+            lg_for_rate = {**lg, "league": final_league}
+            leg_md = str((db_rec or {}).get("match_date") or (log_rec or {}).get("match_date") or "")
+            pre_ctx = _get_pre_match_ab_context(ab_bundle, leg_md) if ab_bundle else None
+            frozen_cy = (log_rec or {}).get("cycle_code")
+            pre_rates = _compute_leg_system_rates(
+                lg_for_rate, db_rec, pre_ctx, frozen_cycle_code=frozen_cy
+            )
+            pre_rates_str = json.dumps(pre_rates, ensure_ascii=False) if pre_rates else None
+
             conn.execute(
                 """
                 INSERT INTO live_bet_legs (
                     ticket_id, match_code, league, home_team, away_team,
-                    bet_side, bet_line, bet_odds, kickoff_hk, sort_order
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    bet_side, bet_line, bet_odds, kickoff_hk, pre_rates_json, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tid,
@@ -1283,6 +1475,7 @@ def create_live_ticket_from_ocr(
                     lg["bet_line"],
                     float(lg["bet_odds"]),
                     final_kickoff,
+                    pre_rates_str,
                     idx,
                 ),
             )

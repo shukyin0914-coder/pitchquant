@@ -528,8 +528,8 @@ export const LiveBetTrackerView: React.FC = () => {
                                 未開波
                               </span>
                             ) : (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-500 text-[10px]">
-                                暫未配對即時比分
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-400 text-[10px]">
+                                {lv.clock || '暫未配對即時比分'}
                               </span>
                             )}
                           </div>
@@ -563,13 +563,19 @@ export const LiveBetTrackerView: React.FC = () => {
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                               {leg.system_rates.cycle_code && (
                                 <span
+                                  title="已鎖定開波前該聯賽盤口，賽後補錄不會改寫開波前建議"
                                   className={`px-1.5 py-0.5 rounded-md text-[10px] font-black border ${
                                     leg.system_rates.cycle_code === 'A'
                                       ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
                                       : 'bg-violet-500/20 text-violet-200 border-violet-400/50'
                                   }`}
                                 >
-                                  {leg.system_rates.cycle_code}盤
+                                  開波前 {leg.system_rates.cycle_code}盤
+                                </span>
+                              )}
+                              {leg.system_rates.league_switched && leg.system_rates.current_league_code && (
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-amber-500/20 text-amber-200 border border-amber-400/60">
+                                  ⚠️ 聯賽最新已轉 {leg.system_rates.current_league_code}盤
                                 </span>
                               )}
                               {renderSystemRatePill('🎯 新睇法', leg.system_rates.strict_dir, true)}
@@ -584,6 +590,18 @@ export const LiveBetTrackerView: React.FC = () => {
                             {hasScore ? (
                               <span className="text-lg font-black text-slate-100 tracking-wider">
                                 {lv.home_goals} <span className="text-slate-500">-</span> {lv.away_goals}
+                              </span>
+                            ) : isFt ? (
+                              <span
+                                className={`text-xs font-black ${
+                                  st.color === 'green'
+                                    ? 'text-emerald-300'
+                                    : st.color === 'red'
+                                    ? 'text-rose-300'
+                                    : 'text-slate-300'
+                                }`}
+                              >
+                                已結算
                               </span>
                             ) : (
                               <span className="text-sm font-bold text-slate-500">- : -</span>
