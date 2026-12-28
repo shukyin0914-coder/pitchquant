@@ -514,6 +514,181 @@ def _build_league_cycle_states(
     return states
 
 
+def hmm_predict_next_a(seq: List[str], global_stay: float = 0.65) -> Tuple[float, float]:
+    """2-state Bayesian HMM forward filter predicting P(next match is A | league A/B sequence)."""
+    n = len(seq)
+    if n == 0:
+        return 0.50, global_stay
+    a_cnt = seq.count("A")
+    base_a = (a_cnt + 2.0) / (n + 4.0)
+    lg_stay_n = max(0, n - 1)
+    lg_stay_hits = sum(1 for i in range(1, n) if seq[i] == seq[i - 1])
+    p_stay = min(0.90, max(0.45, (lg_stay_hits + 4.0 * global_stay) / (lg_stay_n + 4.0)))
+    p_aa = min(0.94, max(0.35, 0.55 * p_stay + 0.45 * base_a + 0.12))
+    p_bb = min(0.94, max(0.35, 0.55 * p_stay + 0.45 * (1.0 - base_a) + 0.12))
+    emit_match = 0.86
+    emit_glitch = 0.14
+    belief_a = base_a
+    for obs in seq:
+        pred_a = belief_a * p_aa + (1.0 - belief_a) * (1.0 - p_bb)
+        pred_b = 1.0 - pred_a
+        if obs == "A":
+            la, lb = pred_a * emit_match, pred_b * emit_glitch
+        else:
+            la, lb = pred_a * emit_glitch, pred_b * emit_match
+        belief_a = la / (la + lb)
+    next_a = belief_a * p_aa + (1.0 - belief_a) * (1.0 - p_bb)
+    return float(next_a), float(p_stay)
+
+
+def _compute_hmm_and_self_learn(
+    ordered: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Any]]:
+    """
+    Bayesian 2-State Hidden Markov Model (HMM) + Regularized Online Self-Learning Blend Weight.
+    1. Learns global transition stickiness & per-league A/B base/stay probabilities from chronological history.
+    2. Forward-filters each league's A/B sequence (robust to 1-match glitches!) to compute next-match P(A) & P(B).
+    3. Runs an O(N) strictly chronological out-of-sample sweep over recent matches to self-learn optimal
+       `w_strict` in [0.45, 0.85] (shrunk gently toward 0.60 to prevent overfitting).
+    """
+    by_lg: Dict[str, List[str]] = defaultdict(list)
+    trans_stay = 0
+    trans_tot = 0
+    for r in ordered:
+        c = normalize_ab_code(r.get("zheng_fan"))
+        if c not in ("A", "B"):
+            continue
+        lg = str(r.get("league") or "").strip()
+        if by_lg[lg]:
+            trans_tot += 1
+            if by_lg[lg][-1] == c:
+                trans_stay += 1
+        by_lg[lg].append(c)
+
+    global_stay = (trans_stay + 6.0) / (trans_tot + 10.0)
+
+    hmm_league_probs: Dict[str, Dict[str, Any]] = {}
+    for lg, seq in by_lg.items():
+        next_a, p_stay = hmm_predict_next_a(seq, global_stay=global_stay)
+        hmm_league_probs[lg] = {
+            "prob_a": round(next_a, 4),
+            "prob_b": round(1.0 - next_a, 4),
+            "n": len(seq),
+            "p_stay": round(p_stay, 3),
+        }
+
+    # Fast O(N) online self-learning of blend weight `w_strict` on strictly chronological recent matches
+    w_strict = 0.60
+    eval_start = max(250, len(ordered) - 450)
+    if len(ordered) >= 320:
+        inc_pair_dir: Dict[Tuple[str, str, str, str], Dict[str, List[int]]] = defaultdict(
+            lambda: {"A": [0, 0], "B": [0, 0]}
+        )
+        inc_side_dir: Dict[Tuple[str, str, str], Dict[str, List[int]]] = defaultdict(
+            lambda: {"A": [0, 0], "B": [0, 0]}
+        )
+        inc_side_all: Dict[Tuple[str, str], Dict[str, List[int]]] = defaultdict(
+            lambda: {"A": [0, 0], "B": [0, 0]}
+        )
+        inc_lg_seq: Dict[str, List[str]] = defaultdict(list)
+
+        oos_y: List[float] = []
+        oos_ps: List[float] = []
+        oos_pl: List[float] = []
+        n_ord = len(ordered)
+        i = 0
+        while i < n_ord:
+            dt = str(ordered[i].get("match_date") or "")
+            j = i
+            while j < n_ord and str(ordered[j].get("match_date") or "") == dt:
+                j += 1
+
+            # Score all matches on date `dt` strictly using data from dates < `dt`
+            if i >= eval_start:
+                for k in range(i, j):
+                    r = ordered[k]
+                    res = r.get("result")
+                    if res not in ("HOME_WIN", "AWAY_WIN"):
+                        continue
+                    lg = str(r.get("league") or "").strip()
+                    p_a, _ = hmm_predict_next_a(inc_lg_seq.get(lg, []), global_stay=global_stay)
+                    p_b = 1.0 - p_a
+                    hl = str(r.get("home_line") or "").strip()
+                    al = str(r.get("away_line") or "").strip()
+                    ho_s = f"{round(float(r['home_odds']), 2):.2f}"
+                    ao_s = f"{round(float(r['away_odds']), 2):.2f}"
+
+                    def _cond_home_p(code_k: str, strict: bool) -> float:
+                        if strict:
+                            p_c = inc_pair_dir[(hl, ho_s, al, ao_s)][code_k]
+                            hs_c = inc_side_dir[("H", hl, ho_s)][code_k]
+                            as_c = inc_side_dir[("A", al, ao_s)][code_k]
+                            eh = 3.0 * p_c[0] + 1.0 * max(0, hs_c[0] - p_c[0]) + 1.0 * max(0, as_c[1] - p_c[0])
+                            ea = 3.0 * p_c[1] + 1.0 * max(0, hs_c[1] - p_c[1]) + 1.0 * max(0, as_c[0] - p_c[1])
+                        else:
+                            p_d = inc_pair_dir[(hl, ho_s, al, ao_s)][code_k]
+                            p_m = inc_pair_dir[(al, ao_s, hl, ho_s)][code_k]
+                            phw = p_d[0] + p_m[1]
+                            paw = p_d[1] + p_m[0]
+                            hs_c = inc_side_all[(hl, ho_s)][code_k]
+                            as_c = inc_side_all[(al, ao_s)][code_k]
+                            eh = 3.0 * phw + 1.0 * max(0, hs_c[0] - phw) + 1.0 * max(0, as_c[1] - phw)
+                            ea = 3.0 * paw + 1.0 * max(0, hs_c[1] - paw) + 1.0 * max(0, as_c[0] - paw)
+                        return (eh + 2.5) / (eh + ea + 5.0)
+
+                    ps = p_a * _cond_home_p("A", True) + p_b * _cond_home_p("B", True)
+                    pl = p_a * _cond_home_p("A", False) + p_b * _cond_home_p("B", False)
+                    if abs(ps - 0.5) >= 0.03 or abs(pl - 0.5) >= 0.03:
+                        oos_y.append(1.0 if res == "HOME_WIN" else 0.0)
+                        oos_ps.append(ps)
+                        oos_pl.append(pl)
+
+            # Update incremental tables AFTER scoring date `dt`
+            for k in range(i, j):
+                r = ordered[k]
+                res = r.get("result")
+                c = normalize_ab_code(r.get("zheng_fan"))
+                if res not in ("HOME_WIN", "AWAY_WIN") or c not in ("A", "B"):
+                    continue
+                lg = str(r.get("league") or "").strip()
+                if lg:
+                    inc_lg_seq[lg].append(c)
+                hl = str(r.get("home_line") or "").strip()
+                al = str(r.get("away_line") or "").strip()
+                ho_s = f"{round(float(r['home_odds']), 2):.2f}"
+                ao_s = f"{round(float(r['away_odds']), 2):.2f}"
+                hw = res == "HOME_WIN"
+                inc_pair_dir[(hl, ho_s, al, ao_s)][c][0 if hw else 1] += 1
+                inc_side_dir[("H", hl, ho_s)][c][0 if hw else 1] += 1
+                inc_side_dir[("A", al, ao_s)][c][1 if hw else 0] += 1
+                inc_side_all[(hl, ho_s)][c][0 if hw else 1] += 1
+                inc_side_all[(al, ao_s)][c][1 if hw else 0] += 1
+            i = j
+
+        if len(oos_y) >= 60:
+            ys_arr = np.array(oos_y, dtype=float)
+            ps_arr = np.array(oos_ps, dtype=float)
+            pl_arr = np.array(oos_pl, dtype=float)
+            best_loss = 1e9
+            best_w = 0.60
+            for cand_w in np.linspace(0.45, 0.85, 17):
+                p_mix = np.clip(cand_w * ps_arr + (1.0 - cand_w) * pl_arr, 0.03, 0.97)
+                nll = float(-np.mean(ys_arr * np.log(p_mix) + (1.0 - ys_arr) * np.log(1.0 - p_mix)))
+                reg = 0.008 * ((float(cand_w) - 0.60) ** 2)
+                if nll + reg < best_loss:
+                    best_loss = nll + reg
+                    best_w = float(cand_w)
+            w_strict = round(best_w, 3)
+
+    ai_meta = {
+        "w_strict": w_strict,
+        "w_legacy": round(1.0 - w_strict, 3),
+        "trained_matches": len(ordered),
+        "global_stay_pct": round(global_stay * 100.0, 1),
+    }
+    return hmm_league_probs, ai_meta
+
+
 def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Hierarchical Empirical Bayes + Markov + L2-Logistic A/B & Opening-Odds Intelligence Engine.
@@ -835,6 +1010,7 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
     p_a_global = (n_a_total + 5.0) / (n_a_total + n_b_total + 10.0)
 
     league_cycle_states = _build_league_cycle_states(ordered, side_exact_all, pair_index)
+    hmm_league_probs, ai_self_learn = _compute_hmm_and_self_learn(ordered)
 
     return {
         "ordered_rows": ordered,
@@ -859,6 +1035,8 @@ def fit_ab_intelligence_context(settled_rows: List[Dict[str, Any]]) -> Dict[str,
         "side_exact_dir": side_exact_dir,
         "side_exact_league": side_exact_league,
         "league_cycle_states": league_cycle_states,
+        "hmm_league_probs": hmm_league_probs,
+        "ai_self_learn": ai_self_learn,
         "logreg_weights": logreg_weights,
         "logreg_mean": logreg_mean,
         "logreg_std": logreg_std,
@@ -2196,6 +2374,83 @@ def predict_fixture_with_ab_engine(
         "raw_evidence": dir_raw_evidence,
     }
 
+    # ==================== AI SELF-LEARNING VIEW (BAYESIAN HMM + ONLINE BLEND + 3-WAY TRIFECTA) ====================
+    hmm_info = (ctx.get("hmm_league_probs") or {}).get(league)
+    hmm_prob_a = float(hmm_info["prob_a"]) if hmm_info else 0.50
+    hmm_prob_b = 1.0 - hmm_prob_a
+    hmm_lg_n = int(hmm_info["n"]) if hmm_info else 0
+    ai_cfg = ctx.get("ai_self_learn") or {}
+    w_s = float(ai_cfg.get("w_strict", 0.60))
+
+    sd_a_p = float((dir_ab_cond.get("A") or {}).get("home_prob_pct", 50.0)) / 100.0
+    sd_b_p = float((dir_ab_cond.get("B") or {}).get("home_prob_pct", 50.0)) / 100.0
+    lg_a_p = float((ab_conditional.get("A") or {}).get("home_prob_pct", 50.0)) / 100.0
+    lg_b_p = float((ab_conditional.get("B") or {}).get("home_prob_pct", 50.0)) / 100.0
+
+    ai_strict_hmm = hmm_prob_a * sd_a_p + hmm_prob_b * sd_b_p
+    ai_legacy_hmm = hmm_prob_a * lg_a_p + hmm_prob_b * lg_b_p
+    ai_home_p = w_s * ai_strict_hmm + (1.0 - w_s) * ai_legacy_hmm
+    ai_home_pct = round(min(94.0, max(6.0, ai_home_p * 100.0)), 1)
+    ai_away_pct = round(100.0 - ai_home_pct, 1)
+    ai_win_pct = max(ai_home_pct, ai_away_pct)
+
+    if ai_home_pct >= 60.0:
+        ai_rec = "HOME"
+        ai_rec_label = f"買主：{home_team} [{home_line}]"
+    elif ai_away_pct >= 60.0:
+        ai_rec = "AWAY"
+        ai_rec_label = f"買客：{away_team} [{away_line}]"
+    else:
+        ai_rec = "NEUTRAL"
+        ai_rec_label = f"AI觀望 ({ai_win_pct}%)"
+
+    # Resolve canonical Strict & Legacy active picks (under auto-cycle if available, else direct) for 3-Way Trifecta!
+    cy_cur = league_cycle_state.get("current_code") if isinstance(league_cycle_state, dict) else None
+    if cy_cur in ("A", "B"):
+        s_t = dir_loop_tiers.get(cy_cur) or {}
+        strict_active_rec = (
+            s_t["side"]
+            if (s_t.get("tier") not in (None, "NONE") and s_t.get("side") in ("HOME", "AWAY"))
+            else str((dir_ab_cond.get(cy_cur) or {}).get("recommendation") or "NEUTRAL")
+        )
+        l_t = loop_tiers.get(cy_cur) or {}
+        legacy_active_rec = (
+            l_t["side"]
+            if (l_t.get("tier") not in (None, "NONE") and l_t.get("side") in ("HOME", "AWAY"))
+            else str((ab_conditional.get(cy_cur) or {}).get("recommendation") or "NEUTRAL")
+        )
+    else:
+        strict_active_rec = dir_direct_rec
+        legacy_active_rec = recommendation
+
+    is_trifecta = bool(
+        ai_rec in ("HOME", "AWAY")
+        and strict_active_rec == ai_rec
+        and legacy_active_rec == ai_rec
+    )
+    ai_blocked_pair = bool(
+        strict_active_rec in ("HOME", "AWAY")
+        and strict_active_rec == legacy_active_rec
+        and ai_rec != strict_active_rec
+    )
+
+    ai_hmm_view = {
+        "home_prob_pct": ai_home_pct,
+        "away_prob_pct": ai_away_pct,
+        "win_prob_pct": ai_win_pct,
+        "recommendation": ai_rec,
+        "rec_label": ai_rec_label,
+        "hmm_prob_a_pct": round(hmm_prob_a * 100.0, 1),
+        "hmm_prob_b_pct": round(hmm_prob_b * 100.0, 1),
+        "league_ab_samples": hmm_lg_n,
+        "w_strict_pct": round(w_s * 100.0, 1),
+        "w_legacy_pct": round((1.0 - w_s) * 100.0, 1),
+        "trained_matches": int(ai_cfg.get("trained_matches") or ctx.get("total_decided") or 0),
+        "is_trifecta": is_trifecta,
+        "trifecta_side": ai_rec if is_trifecta else None,
+        "ai_blocked_pair": ai_blocked_pair,
+    }
+
     return {
         "match_date": match_date,
         "kickoff_time": fx.get("kickoff_time"),
@@ -2221,6 +2476,7 @@ def predict_fixture_with_ab_engine(
         "league_cycle_state": league_cycle_state,
         "raw_evidence": raw_evidence,
         "strict_dir_view": strict_dir_view,
+        "ai_hmm_view": ai_hmm_view,
         "odds_polarity": odds_polarity,
         "league_polarity_signal": league_polarity_signal,
         "ab_prediction": {

@@ -34,19 +34,27 @@ export const PredictionScoreboardView: React.FC<Props> = ({
   const [dateTo, setDateTo] = useState('');
   const [league, setLeague] = useState('ALL');
   const [source, setSource] = useState('ALL');
-  const [viewMode, setViewMode] = useState<'strict_dir' | 'legacy'>(() => {
+  const [viewMode, setViewMode] = useState<'trifecta' | 'ai_hmm' | 'strict_dir' | 'legacy'>(() => {
     try {
-      const saved = localStorage.getItem('pq_odds_view_mode');
-      return saved === 'legacy' ? 'legacy' : 'strict_dir';
+      const saved =
+        localStorage.getItem('pq_scoreboard_view_mode') ||
+        localStorage.getItem('pq_odds_view_mode');
+      if (saved === 'trifecta' || saved === 'ai_hmm' || saved === 'legacy' || saved === 'strict_dir') {
+        return saved;
+      }
+      return 'strict_dir';
     } catch {
       return 'strict_dir';
     }
   });
-  const handleChangeViewMode = (next: 'strict_dir' | 'legacy') => {
+  const handleChangeViewMode = (next: 'trifecta' | 'ai_hmm' | 'strict_dir' | 'legacy') => {
     setViewMode(next);
     setSource('ALL');
     try {
-      localStorage.setItem('pq_odds_view_mode', next);
+      localStorage.setItem('pq_scoreboard_view_mode', next);
+      if (next !== 'trifecta') {
+        localStorage.setItem('pq_odds_view_mode', next);
+      }
     } catch {
       // ignore
     }
@@ -154,17 +162,43 @@ export const PredictionScoreboardView: React.FC<Props> = ({
               <BarChart3 className="w-5 h-5" /> 實戰戰績帳本（每日對數表）
             </h2>
             <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-              {viewMode === 'strict_dir'
-                ? '🎯 新睇法模式：只統計「主客分家・零誤差 0.00」出飛場次，零偷睇未來，即時對比舊睇法勝率。'
-                : '🔄 舊睇法模式：統計開波前原先鎖死之現行推薦（含主客鏡像），下方同步對照新睇法成績。'}
+              {viewMode === 'trifecta'
+                ? '🔥 三合一鐵膽模式：只計「新睇法 ＋ 舊睇法 ＋ AI自學習 HMM (≥60%)」三者完全同向一致場次，精準過濾陷阱盤。'
+                : viewMode === 'ai_hmm'
+                ? '🧠 AI自學習 HMM 模式：貝葉斯 2 狀態隱馬爾可夫連續估計聯賽 A/B 機率 ＋ 線上自學權重融合，零偷睇未來。'
+                : viewMode === 'strict_dir'
+                ? '🎯 新睇法模式：只統計「主客分家・零誤差 0.00」出飛場次，零偷睇未來，即時對比其餘三個引擎。'
+                : '🔄 舊睇法模式：統計開波前原先鎖死之現行推薦（含主客鏡像），下方同步對照新睇法與 AI 成績。'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
+            <div className="inline-flex flex-wrap items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('trifecta')}
+                className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                  viewMode === 'trifecta'
+                    ? 'bg-orange-500/25 text-orange-200 border border-orange-400/65'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                🔥 三合一鐵膽
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('ai_hmm')}
+                className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                  viewMode === 'ai_hmm'
+                    ? 'bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/60'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                🧠 AI自學習
+              </button>
               <button
                 type="button"
                 onClick={() => handleChangeViewMode('strict_dir')}
-                className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
                   viewMode === 'strict_dir'
                     ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60'
                     : 'text-slate-400 hover:text-slate-200'
@@ -175,7 +209,7 @@ export const PredictionScoreboardView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => handleChangeViewMode('legacy')}
-                className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
                   viewMode === 'legacy'
                     ? 'bg-amber-500/25 text-amber-200 border border-amber-400/55'
                     : 'text-slate-400 hover:text-slate-200'
@@ -579,61 +613,77 @@ export const PredictionScoreboardView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Parallel Direct-Odds Benchmark Note + Quick League Breakdown Button */}
-        {s && (s.direct_settled > 0 || leaguePreviews.settledCount > 0) && (
-          <div className="px-3 py-1.5 rounded-xl bg-[#0a0e17] border border-slate-800 text-[11px] text-slate-400 num flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              {viewMode === 'legacy' && (s.strict_dir_settled ?? 0) > 0 ? (
+        {/* Parallel 4-Engine Benchmark Strip + Quick League Breakdown Button */}
+        {s && (
+          <div className="px-3 py-2 rounded-xl bg-[#0a0e17] border border-slate-800 text-[11px] text-slate-400 num flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  {
+                    id: 'trifecta' as const,
+                    label: '🔥 三合一',
+                    hits: s.trifecta_hits ?? 0,
+                    settled: s.trifecta_settled ?? 0,
+                    rate: s.trifecta_hit_rate_pct,
+                    pnl: s.trifecta_pnl ?? 0,
+                    activeCls: 'bg-orange-500/20 border-orange-400/60 text-orange-100',
+                    idleCls: 'bg-slate-900/90 border-slate-800 text-orange-200/85 hover:border-orange-400/45',
+                  },
+                  {
+                    id: 'ai_hmm' as const,
+                    label: '🧠 AI自學習',
+                    hits: s.ai_hmm_hits ?? 0,
+                    settled: s.ai_hmm_settled ?? 0,
+                    rate: s.ai_hmm_hit_rate_pct,
+                    pnl: s.ai_hmm_pnl ?? 0,
+                    activeCls: 'bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-100',
+                    idleCls: 'bg-slate-900/90 border-slate-800 text-fuchsia-200/85 hover:border-fuchsia-400/45',
+                  },
+                  {
+                    id: 'strict_dir' as const,
+                    label: '🎯 新睇法',
+                    hits: s.strict_dir_hits ?? 0,
+                    settled: s.strict_dir_settled ?? 0,
+                    rate: s.strict_dir_hit_rate_pct,
+                    pnl: s.strict_dir_pnl ?? 0,
+                    activeCls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-100',
+                    idleCls: 'bg-slate-900/90 border-slate-800 text-emerald-200/85 hover:border-emerald-400/45',
+                  },
+                  {
+                    id: 'legacy' as const,
+                    label: '🔄 舊睇法',
+                    hits: s.legacy_hits ?? 0,
+                    settled: s.legacy_settled ?? 0,
+                    rate: s.legacy_hit_rate_pct,
+                    pnl: s.legacy_pnl ?? 0,
+                    activeCls: 'bg-amber-500/20 border-amber-400/60 text-amber-100',
+                    idleCls: 'bg-slate-900/90 border-slate-800 text-amber-200/85 hover:border-amber-400/45',
+                  },
+                ] as const
+              ).map((b) => (
                 <button
+                  key={b.id}
                   type="button"
-                  onClick={() => handleChangeViewMode('strict_dir')}
-                  className="text-left hover:underline cursor-pointer"
+                  onClick={() => handleChangeViewMode(b.id)}
+                  className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold cursor-pointer touch-manipulation transition inline-flex items-center gap-1 ${
+                    viewMode === b.id ? b.activeCls : b.idleCls
+                  }`}
                 >
-                  🎯 <strong className="text-emerald-300">新睇法對照（主客分家 0.00）</strong>：命中{' '}
-                  <strong className="text-emerald-200">
-                    {s.strict_dir_hits}/{s.strict_dir_settled} ({s.strict_dir_hit_rate_pct}%)
-                  </strong>{' '}
-                  · 盈虧{' '}
-                  <strong className={(s.strict_dir_pnl ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-                    {(s.strict_dir_pnl ?? 0) > 0 ? `+${(s.strict_dir_pnl ?? 0).toFixed(2)}u` : `${(s.strict_dir_pnl ?? 0).toFixed(2)}u`}
-                  </strong>
-                  {s.strict_dir_roi_pct !== null && s.strict_dir_roi_pct !== undefined
-                    ? ` (ROI ${s.strict_dir_roi_pct > 0 ? '+' : ''}${s.strict_dir_roi_pct}%)`
-                    : ''}
-                  <span className="text-sky-400 ml-1">切換 →</span>
+                  <span>{b.label}</span>
+                  <span>
+                    {b.settled > 0 ? `${b.hits}/${b.settled} (${b.rate ?? '—'}%)` : '0場'}
+                  </span>
+                  {b.settled > 0 && (
+                    <span className={b.pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                      {b.pnl > 0 ? `+${b.pnl.toFixed(1)}u` : `${b.pnl.toFixed(1)}u`}
+                    </span>
+                  )}
                 </button>
-              ) : viewMode === 'strict_dir' && (s.legacy_settled ?? 0) > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => handleChangeViewMode('legacy')}
-                  className="text-left hover:underline cursor-pointer"
-                >
-                  🔄 <strong className="text-amber-300">舊睇法對照（主客鏡像）</strong>：命中{' '}
-                  <strong className="text-slate-200">
-                    {s.legacy_hits}/{s.legacy_settled} ({s.legacy_hit_rate_pct}%)
-                  </strong>{' '}
-                  · 盈虧{' '}
-                  <strong className={(s.legacy_pnl ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-                    {(s.legacy_pnl ?? 0) > 0 ? `+${(s.legacy_pnl ?? 0).toFixed(2)}u` : `${(s.legacy_pnl ?? 0).toFixed(2)}u`}
-                  </strong>
-                  {s.legacy_roi_pct !== null && s.legacy_roi_pct !== undefined
-                    ? ` (ROI ${s.legacy_roi_pct > 0 ? '+' : ''}${s.legacy_roi_pct}%)`
-                    : ''}
-                  <span className="text-sky-400 ml-1">切換 →</span>
-                </button>
-              ) : s.direct_settled > 0 ? (
-                <span>
-                  對照參考（純直球盤口）：命中{' '}
-                  <strong className="text-slate-200">
-                    {s.direct_hits}/{s.direct_settled} ({s.direct_hit_rate_pct}%)
-                  </strong>{' '}
-                  · 盈虧{' '}
-                  <strong className={s.direct_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-                    {s.direct_pnl > 0 ? `+${s.direct_pnl.toFixed(2)}u` : `${s.direct_pnl.toFixed(2)}u`}
-                  </strong>
+              ))}
+              {s.ai_w_strict_pct !== undefined && (
+                <span className="text-[10px] text-slate-500 ml-0.5">
+                  自學權重 新{s.ai_w_strict_pct}%/舊{(100 - s.ai_w_strict_pct).toFixed(1)}%
                 </span>
-              ) : (
-                <span>點擊上方 4 張數據卡，即時拆解各聯賽表現</span>
               )}
             </div>
             {leaguePreviews.settledCount > 0 && (
@@ -715,17 +765,21 @@ export const PredictionScoreboardView: React.FC<Props> = ({
           <option value="PICKED">只睇有出飛場次</option>
           {viewMode === 'strict_dir' ? (
             <>
+              <option value="TRIFECTA">🔥 只睇三合一鐵膽</option>
               <option value="P1">🎯 只睇同向 ①優先</option>
               <option value="P2">🎯 只睇同向 ②次選反推</option>
             </>
-          ) : (
+          ) : viewMode === 'legacy' ? (
             <>
+              <option value="TRIFECTA">🔥 只睇三合一鐵膽</option>
               <option value="STRICT_DIR">🎯 只睇新睇法同時有出飛</option>
               <option value="CYCLE">🔄 只睇聯賽循環推薦</option>
               <option value="CYCLE_P1">🔄 只睇循環 ①優先</option>
               <option value="CYCLE_P2">🔄 只睇循環 ②次選</option>
               <option value="GOLDEN">★ 只睇黃金配對</option>
             </>
+          ) : (
+            <option value="TRIFECTA">🔥 只睇三合一鐵膽</option>
           )}
         </select>
         {hasFilter && (
@@ -840,11 +894,40 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                 {isOpen && (
                   <div className="divide-y divide-slate-800/75">
                     {day.items.map((it) => {
+                      const isTrifectaMode = viewMode === 'trifecta';
+                      const isAiMode = viewMode === 'ai_hmm';
                       const isStrictMode = viewMode === 'strict_dir';
-                      const activeSide = isStrictMode ? (it.strict_dir_side || 'NEUTRAL') : it.pred_side;
-                      const activeHit = isStrictMode ? (it.strict_dir_hit ?? null) : it.is_hit;
-                      const activePnl = isStrictMode ? (it.strict_dir_pnl ?? null) : it.pnl;
-                      const activeLabel = isStrictMode
+                      const isTrifectaItem = it.trifecta_side === 'HOME' || it.trifecta_side === 'AWAY';
+                      const activeSide = isTrifectaMode
+                        ? it.trifecta_side || 'NEUTRAL'
+                        : isAiMode
+                        ? it.ai_hmm_side || 'NEUTRAL'
+                        : isStrictMode
+                        ? it.strict_dir_side || 'NEUTRAL'
+                        : it.pred_side;
+                      const activeHit = isTrifectaMode
+                        ? it.trifecta_hit ?? null
+                        : isAiMode
+                        ? it.ai_hmm_hit ?? null
+                        : isStrictMode
+                        ? it.strict_dir_hit ?? null
+                        : it.is_hit;
+                      const activePnl = isTrifectaMode
+                        ? it.trifecta_pnl ?? null
+                        : isAiMode
+                        ? it.ai_hmm_pnl ?? null
+                        : isStrictMode
+                        ? it.strict_dir_pnl ?? null
+                        : it.pnl;
+                      const activeLabel = isTrifectaMode
+                        ? isTrifectaItem
+                          ? `🔥 三合一鐵膽 (AI ${it.ai_hmm_prob ?? '—'}%)`
+                          : '⏸️ 未達三合一'
+                        : isAiMode
+                        ? it.ai_hmm_side === 'HOME' || it.ai_hmm_side === 'AWAY'
+                          ? `🧠 AI自學習 HMM (${it.ai_hmm_prob ?? '—'}%)`
+                          : `⏸️ AI觀望 (${it.ai_hmm_prob ?? '—'}%)`
+                        : isStrictMode
                         ? it.strict_dir_side === 'HOME' || it.strict_dir_side === 'AWAY'
                           ? `🎯 ${it.strict_dir_label || '主客分家 0.00'}`
                           : '⏸️ 分主客觀望'
@@ -876,17 +959,28 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                       return (
                         <div
                           key={it.id}
-                          className="p-3 sm:px-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs hover:bg-slate-800/20"
+                          className={`p-3 sm:px-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs hover:bg-slate-800/20 ${
+                            isTrifectaItem ? 'bg-orange-500/[0.04]' : ''
+                          }`}
                         >
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-400">
                               <span className="font-bold text-slate-300">{it.league}</span>
                               {it.kickoff_time && <span className="num">· {it.kickoff_time}</span>}
+                              {!isTrifectaMode && isTrifectaItem && (
+                                <span className="px-1.5 py-0.5 rounded font-black text-[10px] border bg-orange-500/20 text-orange-200 border-orange-400/55">
+                                  🔥 三合一鐵膽
+                                </span>
+                              )}
                               {activeLabel && (
                                 <span
                                   className={`px-1.5 py-0.5 rounded font-bold text-[10px] border ${
                                     isPicked
-                                      ? isStrictMode
+                                      ? isTrifectaMode
+                                        ? 'bg-orange-500/20 text-orange-200 border-orange-400/55'
+                                        : isAiMode
+                                        ? 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/55'
+                                        : isStrictMode
                                         ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35'
                                         : 'bg-sky-500/12 text-sky-200 border-sky-500/30'
                                       : 'bg-slate-800/80 text-slate-400 border-slate-700'
@@ -895,7 +989,12 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                                   {activeLabel}
                                 </span>
                               )}
-                              {!isStrictMode && it.strict_dir_side && it.strict_dir_side !== 'NEUTRAL' && (
+                              {!isAiMode && !isTrifectaMode && it.ai_hmm_side && it.ai_hmm_side !== 'NEUTRAL' && (
+                                <span className="px-1.5 py-0.5 rounded font-bold text-[10px] border bg-fuchsia-500/15 text-fuchsia-200 border-fuchsia-400/40 num">
+                                  🧠 AI買{it.ai_hmm_side === 'HOME' ? '主' : '客'} {it.ai_hmm_prob ?? '—'}%
+                                </span>
+                              )}
+                              {viewMode === 'legacy' && it.strict_dir_side && it.strict_dir_side !== 'NEUTRAL' && (
                                 <span
                                   className={`px-1.5 py-0.5 rounded font-bold text-[10px] border ${
                                     it.strict_dir_side === it.pred_side
@@ -947,15 +1046,31 @@ export const PredictionScoreboardView: React.FC<Props> = ({
 
                             {/* Frozen Pre-Match Pick Line */}
                             <div className="text-[11px] text-slate-400">
-                              {isStrictMode ? '新睇法（主客分家 0.00）：' : '開波前原先開：'}
+                              {isTrifectaMode
+                                ? '🔥 三合一鐵膽（新＋舊＋AI）：'
+                                : isAiMode
+                                ? '🧠 AI自學習 HMM：'
+                                : isStrictMode
+                                ? '🎯 新睇法（主客分家 0.00）：'
+                                : '🔄 開波前原先開：'}
                               {isPicked ? (
                                 <span className="font-black text-amber-200 num ml-1">
                                   買{activeSide === 'HOME' ? '主' : '客'} {activeTeam} [{pickedLine}]@{pickedOdds}
-                                  {!isStrictMode ? ` (${it.pred_win_prob}%)` : ''}
+                                  {isAiMode || isTrifectaMode
+                                    ? ` (AI ${it.ai_hmm_prob ?? '—'}%)`
+                                    : !isStrictMode
+                                    ? ` (${it.pred_win_prob}%)`
+                                    : ''}
                                 </span>
                               ) : (
                                 <span className="text-slate-500 ml-1">
-                                  {isStrictMode ? '同主客方向樣本不足（觀望未出飛）' : '當時判觀望（未出飛）'}
+                                  {isTrifectaMode
+                                    ? '三者未完全一致（跳過）'
+                                    : isAiMode
+                                    ? 'HMM 綜合勝率未達 60%（觀望）'
+                                    : isStrictMode
+                                    ? '同主客方向樣本不足（觀望未出飛）'
+                                    : '當時判觀望（未出飛）'}
                                 </span>
                               )}
                             </div>

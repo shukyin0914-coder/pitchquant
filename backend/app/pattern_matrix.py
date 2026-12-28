@@ -15,6 +15,7 @@ from scipy.stats import binomtest
 from .ab_engine import (
     classify_side_ab_4col,
     fit_ab_intelligence_context,
+    hmm_predict_next_a,
     infer_settled_match_code,
     normalize_ab_code,
     predict_fixture_with_ab_engine,
@@ -309,6 +310,7 @@ def compute_pattern_matrix(
                     "league_polarity_signal": pred.get("league_polarity_signal"),
                     "raw_evidence": pred["raw_evidence"],
                     "strict_dir_view": pred.get("strict_dir_view"),
+                    "ai_hmm_view": pred.get("ai_hmm_view"),
                 }
             except Exception:
                 pr["suggestion"] = None
@@ -1428,6 +1430,7 @@ def get_pattern_record_compare(
         "league_cycle_state": pred.get("league_cycle_state"),
         "raw_evidence": pred.get("raw_evidence"),
         "strict_dir_view": pred.get("strict_dir_view"),
+        "ai_hmm_view": pred.get("ai_hmm_view"),
     }
 
 
@@ -1812,7 +1815,10 @@ def get_prediction_scoreboard(
     Daily & cumulative live scoreboard comparing frozen pre-match system picks vs final results.
     Supports `view_mode='legacy'` (現行主客鏡像) and `view_mode='strict_dir'` (新睇法：主客分家 0.00).
     """
-    is_strict_mode = str(view_mode or "legacy").strip().lower() == "strict_dir"
+    vm = str(view_mode or "legacy").strip().lower()
+    if vm not in ("legacy", "strict_dir", "ai_hmm", "trifecta"):
+        vm = "legacy"
+    is_strict_mode = vm == "strict_dir"
     with db_session() as conn:
         all_logs = [
             dict(r)
@@ -1831,13 +1837,13 @@ def get_prediction_scoreboard(
             else []
         )
 
-    cycle_states: Dict[str, Any] = (
-        fit_ab_intelligence_context(settled_pattern_rows).get("league_cycle_states", {})
-        if settled_pattern_rows
-        else {}
-    )
+    full_ctx_sb = fit_ab_intelligence_context(settled_pattern_rows) if settled_pattern_rows else {}
+    cycle_states: Dict[str, Any] = full_ctx_sb.get("league_cycle_states", {}) if full_ctx_sb else {}
+    ai_cfg_sb = full_ctx_sb.get("ai_self_learn", {}) if full_ctx_sb else {}
+    sb_global_stay = float(ai_cfg_sb.get("global_stay_pct", 65.0)) / 100.0
+    sb_w_strict = float(ai_cfg_sb.get("w_strict", 0.60))
 
-    # Zero-leakage chronological sweep: compute Strict Home/Away (0.00) New View benchmark for every log row!
+    # Zero-leakage chronological sweep: compute Strict Home/Away (0.00), AI HMM & 3-Way Trifecta for every log row!
     if all_logs:
         logs_asc = sorted(all_logs, key=lambda x: (str(x.get("match_date") or ""), int(x.get("id") or 0)))
         pair_dir_b: Dict[Tuple[str, str, str, str], Dict[str, List[int]]] = defaultdict(
@@ -1846,7 +1852,11 @@ def get_prediction_scoreboard(
         side_dir_b: Dict[Tuple[str, str, str], Dict[str, List[int]]] = defaultdict(
             lambda: {"A": [0, 0], "B": [0, 0]}
         )
+        side_all_b: Dict[Tuple[str, str], Dict[str, List[int]]] = defaultdict(
+            lambda: {"A": [0, 0], "B": [0, 0]}
+        )
         lg_latest_b: Dict[str, str] = {}
+        lg_seq_b: Dict[str, List[str]] = defaultdict(list)
         p_idx = 0
         n_settled = len(settled_pattern_rows)
 
@@ -1861,6 +1871,7 @@ def get_prediction_scoreboard(
                 slg = str(sr.get("league") or "").strip()
                 if slg:
                     lg_latest_b[slg] = sab
+                    lg_seq_b[slg].append(sab)
                 shl = normalize_hkjc_line(str(sr.get("home_line") or ""))
                 sal = normalize_hkjc_line(str(sr.get("away_line") or ""))
                 sho = f"{round(float(sr['home_odds']), 2):.2f}"
@@ -1869,17 +1880,20 @@ def get_prediction_scoreboard(
                 pair_dir_b[(shl, sho, sal, sao)][sab][0 if shw else 1] += 1
                 side_dir_b[("H", shl, sho)][sab][0 if shw else 1] += 1
                 side_dir_b[("A", sal, sao)][sab][1 if shw else 0] += 1
+                side_all_b[(shl, sho)][sab][0 if shw else 1] += 1
+                side_all_b[(sal, sao)][sab][1 if shw else 0] += 1
 
-            cy = normalize_ab_code(r.get("cycle_code")) or lg_latest_b.get(str(r.get("league") or "").strip())
+            lg_cur_name = str(r.get("league") or "").strip()
+            hl = normalize_hkjc_line(str(r.get("home_line") or ""))
+            al = normalize_hkjc_line(str(r.get("away_line") or ""))
+            ho_s = f"{round(float(r['home_odds']), 2):.2f}"
+            ao_s = f"{round(float(r['away_odds']), 2):.2f}"
+            cy = normalize_ab_code(r.get("cycle_code")) or lg_latest_b.get(lg_cur_name)
             sd_side = "NEUTRAL"
             sd_tier = "NONE"
             sd_label = "觀望"
             if cy in ("A", "B"):
                 opp = "B" if cy == "A" else "A"
-                hl = normalize_hkjc_line(str(r.get("home_line") or ""))
-                al = normalize_hkjc_line(str(r.get("away_line") or ""))
-                ho_s = f"{round(float(r['home_odds']), 2):.2f}"
-                ao_s = f"{round(float(r['away_odds']), 2):.2f}"
                 p_cur = pair_dir_b[(hl, ho_s, al, ao_s)][cy]
                 p_opp = pair_dir_b[(hl, ho_s, al, ao_s)][opp]
                 p_a = pair_dir_b[(hl, ho_s, al, ao_s)]["A"]
@@ -1938,26 +1952,81 @@ def get_prediction_scoreboard(
                             elif a_p2 and not h_p2:
                                 sd_side, sd_tier, sd_label = "AWAY", "P2", f"② 同向{opp}盤客唔過"
 
+            # Zero-leakage AI Self-Learning HMM benchmark strictly < match_date!
+            hmm_p_a, _ = hmm_predict_next_a(lg_seq_b.get(lg_cur_name, []), global_stay=sb_global_stay)
+            hmm_p_b = 1.0 - hmm_p_a
+
+            def _inc_cond_hp(code_k: str, strict: bool) -> float:
+                if strict:
+                    pc = pair_dir_b[(hl, ho_s, al, ao_s)][code_k]
+                    hc = side_dir_b[("H", hl, ho_s)][code_k]
+                    ac = side_dir_b[("A", al, ao_s)][code_k]
+                    eh = 3.0 * pc[0] + 1.0 * max(0, hc[0] - pc[0]) + 1.0 * max(0, ac[1] - pc[0])
+                    ea = 3.0 * pc[1] + 1.0 * max(0, hc[1] - pc[1]) + 1.0 * max(0, ac[0] - pc[1])
+                else:
+                    pd = pair_dir_b[(hl, ho_s, al, ao_s)][code_k]
+                    pm = pair_dir_b[(al, ao_s, hl, ho_s)][code_k]
+                    phw = pd[0] + pm[1]
+                    paw = pd[1] + pm[0]
+                    hc = side_all_b[(hl, ho_s)][code_k]
+                    ac = side_all_b[(al, ao_s)][code_k]
+                    eh = 3.0 * phw + 1.0 * max(0, hc[0] - phw) + 1.0 * max(0, ac[1] - phw)
+                    ea = 3.0 * paw + 1.0 * max(0, hc[1] - paw) + 1.0 * max(0, ac[0] - paw)
+                return (eh + 2.5) / (eh + ea + 5.0)
+
+            ai_ps = hmm_p_a * _inc_cond_hp("A", True) + hmm_p_b * _inc_cond_hp("B", True)
+            ai_pl = hmm_p_a * _inc_cond_hp("A", False) + hmm_p_b * _inc_cond_hp("B", False)
+            ai_ph = round(min(94.0, max(6.0, (sb_w_strict * ai_ps + (1.0 - sb_w_strict) * ai_pl) * 100.0)), 1)
+            ai_pa = round(100.0 - ai_ph, 1)
+            ai_side = "HOME" if ai_ph >= 60.0 else ("AWAY" if ai_pa >= 60.0 else "NEUTRAL")
+            ai_prob = ai_ph if ai_side == "HOME" else (ai_pa if ai_side == "AWAY" else max(ai_ph, ai_pa))
+
+            leg_side = str(r.get("pred_side") or "NEUTRAL")
+            tri_side = ai_side if (ai_side in ("HOME", "AWAY") and sd_side == ai_side and leg_side == ai_side) else "NEUTRAL"
+
             ar = str(r.get("actual_result") or "PENDING")
-            sd_hit = None
-            sd_pnl = None
-            if sd_side in ("HOME", "AWAY") and ar in ("HOME_WIN", "AWAY_WIN"):
+
+            def _grade(pick_s: str) -> Tuple[Optional[int], Optional[float]]:
+                if pick_s not in ("HOME", "AWAY") or ar not in ("HOME_WIN", "AWAY_WIN"):
+                    return None, None
                 win_s = "HOME" if ar == "HOME_WIN" else "AWAY"
-                sd_hit = 1 if sd_side == win_s else 0
-                sd_od = float(r["home_odds"]) if sd_side == "HOME" else float(r["away_odds"])
-                sd_pnl = round(sd_od - 1.0, 2) if sd_hit == 1 else -1.0
+                h_v = 1 if pick_s == win_s else 0
+                od_v = float(r["home_odds"]) if pick_s == "HOME" else float(r["away_odds"])
+                return h_v, (round(od_v - 1.0, 2) if h_v == 1 else -1.0)
+
+            sd_hit, sd_pnl = _grade(sd_side)
+            ai_hit, ai_pnl = _grade(ai_side)
+            tri_hit, tri_pnl = _grade(tri_side)
 
             r["strict_dir_side"] = sd_side
             r["strict_dir_tier"] = sd_tier
             r["strict_dir_label"] = sd_label
             r["strict_dir_hit"] = sd_hit
             r["strict_dir_pnl"] = sd_pnl
+            r["ai_hmm_side"] = ai_side
+            r["ai_hmm_prob"] = ai_prob
+            r["ai_hmm_hit"] = ai_hit
+            r["ai_hmm_pnl"] = ai_pnl
+            r["trifecta_side"] = tri_side
+            r["trifecta_hit"] = tri_hit
+            r["trifecta_pnl"] = tri_pnl
 
     all_leagues = sorted({str(r["league"]) for r in all_logs if r.get("league")})
     lg_flt = clean_hkjc_league(league) if (league and league != "ALL") else None
     src_flt = (source or "ALL").strip().upper()
     d_from = (date_from or "").strip()
     d_to = (date_to or "").strip()
+
+    def _row_view_fields(row: Dict[str, Any]) -> Tuple[str, str, Optional[int], Optional[float]]:
+        if vm == "trifecta":
+            ts = str(row.get("trifecta_side") or "NEUTRAL")
+            return ts, ("TRIFECTA" if ts in ("HOME", "AWAY") else "NONE"), row.get("trifecta_hit"), row.get("trifecta_pnl")
+        if vm == "ai_hmm":
+            ais = str(row.get("ai_hmm_side") or "NEUTRAL")
+            return ais, ("AI_HMM" if ais in ("HOME", "AWAY") else "NONE"), row.get("ai_hmm_hit"), row.get("ai_hmm_pnl")
+        if is_strict_mode:
+            return str(row.get("strict_dir_side") or "NEUTRAL"), str(row.get("strict_dir_tier") or "NONE"), row.get("strict_dir_hit"), row.get("strict_dir_pnl")
+        return str(row.get("pred_side") or "NEUTRAL"), str(row.get("pred_source") or "NEUTRAL"), row.get("is_hit"), row.get("pnl")
 
     filtered: List[Dict[str, Any]] = []
     league_scope_rows: List[Dict[str, Any]] = []
@@ -1968,16 +2037,16 @@ def get_prediction_scoreboard(
         if d_to and md > d_to:
             continue
         if src_flt != "ALL":
-            active_side_flt = r.get("strict_dir_side") if is_strict_mode else r.get("pred_side")
+            active_side_flt, active_src_flt, _, _ = _row_view_fields(r)
             if src_flt == "PICKED" and active_side_flt not in ("HOME", "AWAY"):
                 continue
             elif src_flt == "STRICT_DIR" and r.get("strict_dir_side") not in ("HOME", "AWAY"):
                 continue
+            elif src_flt == "TRIFECTA" and r.get("trifecta_side") not in ("HOME", "AWAY"):
+                continue
             elif src_flt == "CYCLE" and not str(r.get("pred_source") or "").startswith("CYCLE_"):
                 continue
-            elif src_flt not in ("PICKED", "STRICT_DIR", "CYCLE") and (
-                str(r.get("strict_dir_tier") or "") != src_flt if is_strict_mode else str(r.get("pred_source") or "") != src_flt
-            ):
+            elif src_flt not in ("PICKED", "STRICT_DIR", "TRIFECTA", "CYCLE") and active_src_flt != src_flt:
                 continue
         league_scope_rows.append(r)
         if lg_flt and str(r.get("league") or "") != lg_flt:
@@ -2002,6 +2071,14 @@ def get_prediction_scoreboard(
     legacy_settled = 0
     legacy_hits = 0
     legacy_pnl = 0.0
+    ai_hmm_picked = 0
+    ai_hmm_settled = 0
+    ai_hmm_hits = 0
+    ai_hmm_pnl = 0.0
+    trifecta_picked = 0
+    trifecta_settled = 0
+    trifecta_hits = 0
+    trifecta_pnl = 0.0
 
     by_day: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     source_stats: Dict[str, Dict[str, Any]] = defaultdict(
@@ -2019,6 +2096,8 @@ def get_prediction_scoreboard(
         "P1": "🎯 同向 ①優先",
         "P2": "🎯 同向 ②次選反推",
         "UNIVERSAL": "★ 同向通殺",
+        "AI_HMM": "🧠 AI自學習 HMM (≥60%)",
+        "TRIFECTA": "🔥 三合一鐵膽 (新+舊+AI)",
     }
 
     for r in filtered:
@@ -2026,16 +2105,7 @@ def get_prediction_scoreboard(
         by_day[md].append(r)
         ar = str(r.get("actual_result") or "PENDING")
 
-        if is_strict_mode:
-            ps = str(r.get("strict_dir_side") or "NEUTRAL")
-            src_k = str(r.get("strict_dir_tier") or "NONE")
-            row_hit = r.get("strict_dir_hit")
-            row_pnl = r.get("strict_dir_pnl")
-        else:
-            ps = str(r.get("pred_side") or "NEUTRAL")
-            src_k = str(r.get("pred_source") or "NEUTRAL")
-            row_hit = r.get("is_hit")
-            row_pnl = r.get("pnl")
+        ps, src_k, row_hit, row_pnl = _row_view_fields(r)
 
         if ar == "PENDING":
             pending_count += 1
@@ -2059,7 +2129,7 @@ def get_prediction_scoreboard(
         else:
             total_neutral += 1
 
-        # Always compute BOTH benchmarks on the exact same matches for instant comparison
+        # Always compute ALL 4 benchmarks on the exact same matches for instant comparison
         lps = str(r.get("pred_side") or "NEUTRAL")
         if lps in ("HOME", "AWAY"):
             legacy_picked += 1
@@ -2077,6 +2147,24 @@ def get_prediction_scoreboard(
                 if r.get("strict_dir_hit") == 1:
                     strict_dir_hits += 1
                 strict_dir_pnl += float(r.get("strict_dir_pnl") or 0.0)
+
+        ais = str(r.get("ai_hmm_side") or "NEUTRAL")
+        if ais in ("HOME", "AWAY"):
+            ai_hmm_picked += 1
+            if r.get("ai_hmm_hit") in (0, 1):
+                ai_hmm_settled += 1
+                if r.get("ai_hmm_hit") == 1:
+                    ai_hmm_hits += 1
+                ai_hmm_pnl += float(r.get("ai_hmm_pnl") or 0.0)
+
+        trs = str(r.get("trifecta_side") or "NEUTRAL")
+        if trs in ("HOME", "AWAY"):
+            trifecta_picked += 1
+            if r.get("trifecta_hit") in (0, 1):
+                trifecta_settled += 1
+                if r.get("trifecta_hit") == 1:
+                    trifecta_hits += 1
+                trifecta_pnl += float(r.get("trifecta_pnl") or 0.0)
 
         # Parallel direct-odds benchmark on the same submitted matches
         ds = str(r.get("direct_side") or "NEUTRAL")
@@ -2098,16 +2186,21 @@ def get_prediction_scoreboard(
     for md in sorted(by_day.keys(), reverse=True):
         items = by_day[md]
         d_sub = len(items)
-        if is_strict_mode:
-            d_pick = sum(1 for x in items if x.get("strict_dir_side") in ("HOME", "AWAY"))
-            d_hits = sum(1 for x in items if x.get("strict_dir_hit") == 1)
-            d_miss = sum(1 for x in items if x.get("strict_dir_hit") == 0)
-            d_pnl = round(sum(float(x.get("strict_dir_pnl") or 0.0) for x in items if x.get("strict_dir_hit") in (0, 1)), 2)
-        else:
-            d_pick = sum(1 for x in items if x.get("pred_side") in ("HOME", "AWAY"))
-            d_hits = sum(1 for x in items if x.get("is_hit") == 1)
-            d_miss = sum(1 for x in items if x.get("is_hit") == 0)
-            d_pnl = round(sum(float(x.get("pnl") or 0.0) for x in items if x.get("is_hit") in (0, 1)), 2)
+        d_pick = 0
+        d_hits = 0
+        d_miss = 0
+        d_pnl_sum = 0.0
+        for x in items:
+            x_ps, _, x_hit, x_pnl = _row_view_fields(x)
+            if x_ps in ("HOME", "AWAY"):
+                d_pick += 1
+            if x_hit == 1:
+                d_hits += 1
+                d_pnl_sum += float(x_pnl or 0.0)
+            elif x_hit == 0:
+                d_miss += 1
+                d_pnl_sum += float(x_pnl or 0.0)
+        d_pnl = round(d_pnl_sum, 2)
         d_neu = d_sub - d_pick
         d_pend = sum(1 for x in items if x.get("actual_result") == "PENDING")
         d_dec = d_hits + d_miss
@@ -2163,9 +2256,7 @@ def get_prediction_scoreboard(
         ls = league_stats[lg_name]
         ls["league"] = lg_name
         ls["submitted"] += 1
-        ps = str((r.get("strict_dir_side") if is_strict_mode else r.get("pred_side")) or "NEUTRAL")
-        r_hit = r.get("strict_dir_hit") if is_strict_mode else r.get("is_hit")
-        r_pnl = r.get("strict_dir_pnl") if is_strict_mode else r.get("pnl")
+        ps, _, r_hit, r_pnl = _row_view_fields(r)
         ar = str(r.get("actual_result") or "PENDING")
         if ar == "PENDING":
             ls["pending"] += 1
@@ -2211,7 +2302,7 @@ def get_prediction_scoreboard(
     by_league_out.sort(key=lambda x: (-x["pnl"], -x["hits"], -x["settled"], x["league"]))
 
     return {
-        "view_mode": "strict_dir" if is_strict_mode else "legacy",
+        "view_mode": vm,
         "summary": {
             "total_submitted": total_submitted,
             "total_picked": total_picked,
@@ -2239,6 +2330,19 @@ def get_prediction_scoreboard(
             "legacy_hit_rate_pct": round(legacy_hits / legacy_settled * 100.0, 1) if legacy_settled > 0 else None,
             "legacy_pnl": round(legacy_pnl, 2),
             "legacy_roi_pct": round(legacy_pnl / legacy_settled * 100.0, 1) if legacy_settled > 0 else None,
+            "ai_hmm_picked": ai_hmm_picked,
+            "ai_hmm_settled": ai_hmm_settled,
+            "ai_hmm_hits": ai_hmm_hits,
+            "ai_hmm_hit_rate_pct": round(ai_hmm_hits / ai_hmm_settled * 100.0, 1) if ai_hmm_settled > 0 else None,
+            "ai_hmm_pnl": round(ai_hmm_pnl, 2),
+            "ai_hmm_roi_pct": round(ai_hmm_pnl / ai_hmm_settled * 100.0, 1) if ai_hmm_settled > 0 else None,
+            "trifecta_picked": trifecta_picked,
+            "trifecta_settled": trifecta_settled,
+            "trifecta_hits": trifecta_hits,
+            "trifecta_hit_rate_pct": round(trifecta_hits / trifecta_settled * 100.0, 1) if trifecta_settled > 0 else None,
+            "trifecta_pnl": round(trifecta_pnl, 2),
+            "trifecta_roi_pct": round(trifecta_pnl / trifecta_settled * 100.0, 1) if trifecta_settled > 0 else None,
+            "ai_w_strict_pct": round(sb_w_strict * 100.0, 1),
         },
         "by_source": by_source_out,
         "by_league": by_league_out,

@@ -611,6 +611,23 @@ export interface StrictDirView {
   raw_evidence?: RawEvidenceData | null;
 }
 
+export interface AiHmmView {
+  home_prob_pct: number;
+  away_prob_pct: number;
+  win_prob_pct: number;
+  recommendation: 'HOME' | 'AWAY' | 'NEUTRAL';
+  rec_label: string;
+  hmm_prob_a_pct: number;
+  hmm_prob_b_pct: number;
+  league_ab_samples: number;
+  w_strict_pct: number;
+  w_legacy_pct: number;
+  trained_matches: number;
+  is_trifecta: boolean;
+  trifecta_side: 'HOME' | 'AWAY' | null;
+  ai_blocked_pair: boolean;
+}
+
 export interface PendingRecordSuggestion {
   home_prob_pct: number;
   away_prob_pct: number;
@@ -631,6 +648,7 @@ export interface PendingRecordSuggestion {
   league_polarity_signal?: LeaguePolaritySignal | null;
   raw_evidence?: RawEvidenceData | null;
   strict_dir_view?: StrictDirView | null;
+  ai_hmm_view?: AiHmmView | null;
 }
 
 export interface PatternRawRecord {
@@ -666,6 +684,7 @@ export interface PatternRecordCompareResponse {
   league_cycle_state?: LeagueCycleState | null;
   raw_evidence?: RawEvidenceData | null;
   strict_dir_view?: StrictDirView | null;
+  ai_hmm_view?: AiHmmView | null;
 }
 
 export interface PatternRecordsListResponse {
@@ -720,6 +739,13 @@ export interface PredictionLogItem {
   strict_dir_label?: string;
   strict_dir_hit?: number | null;
   strict_dir_pnl?: number | null;
+  ai_hmm_side?: 'HOME' | 'AWAY' | 'NEUTRAL';
+  ai_hmm_prob?: number;
+  ai_hmm_hit?: number | null;
+  ai_hmm_pnl?: number | null;
+  trifecta_side?: 'HOME' | 'AWAY' | 'NEUTRAL';
+  trifecta_hit?: number | null;
+  trifecta_pnl?: number | null;
 }
 
 export interface PredictionDailyRow {
@@ -761,7 +787,7 @@ export interface PredictionLeagueRow {
 }
 
 export interface PredictionScoreboardResponse {
-  view_mode?: 'legacy' | 'strict_dir';
+  view_mode?: 'legacy' | 'strict_dir' | 'ai_hmm' | 'trifecta';
   summary: {
     total_submitted: number;
     total_picked: number;
@@ -789,6 +815,19 @@ export interface PredictionScoreboardResponse {
     legacy_hit_rate_pct?: number | null;
     legacy_pnl?: number;
     legacy_roi_pct?: number | null;
+    ai_hmm_picked?: number;
+    ai_hmm_settled?: number;
+    ai_hmm_hits?: number;
+    ai_hmm_hit_rate_pct?: number | null;
+    ai_hmm_pnl?: number;
+    ai_hmm_roi_pct?: number | null;
+    trifecta_picked?: number;
+    trifecta_settled?: number;
+    trifecta_hits?: number;
+    trifecta_hit_rate_pct?: number | null;
+    trifecta_pnl?: number;
+    trifecta_roi_pct?: number | null;
+    ai_w_strict_pct?: number;
   };
   by_source: {
     source: string;
@@ -985,6 +1024,7 @@ export interface UpcomingAnalysisMatch {
   league_polarity_signal?: LeaguePolaritySignal | null;
   raw_evidence?: RawEvidenceData | null;
   strict_dir_view?: StrictDirView | null;
+  ai_hmm_view?: AiHmmView | null;
   pair_matches: {
     date: string;
     league: string;
@@ -1467,6 +1507,9 @@ export interface LiveBetViewRate {
   rec_prob_pct: number;
   aligned: boolean | null;
   tier: string;
+  hmm_prob_a_pct?: number;
+  hmm_prob_b_pct?: number;
+  w_strict_pct?: number;
 }
 
 export interface LiveBetSystemRates {
@@ -1475,8 +1518,11 @@ export interface LiveBetSystemRates {
   league_switched?: boolean;
   frozen?: boolean;
   odds_source: 'db_exact' | 'betslip_single';
+  is_trifecta?: boolean;
+  trifecta_aligned?: boolean;
   strict_dir: LiveBetViewRate;
   legacy: LiveBetViewRate;
+  ai_hmm?: LiveBetViewRate | null;
 }
 
 export interface LiveBetLeg {

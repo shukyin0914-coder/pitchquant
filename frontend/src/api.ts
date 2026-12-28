@@ -407,7 +407,7 @@ export const api = {
     date_to?: string;
     league?: string;
     source?: string;
-    view_mode?: 'legacy' | 'strict_dir';
+    view_mode?: 'legacy' | 'strict_dir' | 'ai_hmm' | 'trifecta';
   }) => {
     const qs = new URLSearchParams();
     if (params?.date_from) qs.set('date_from', params.date_from);

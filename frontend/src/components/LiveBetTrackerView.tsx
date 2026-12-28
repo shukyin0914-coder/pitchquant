@@ -173,15 +173,23 @@ export const LiveBetTrackerView: React.FC = () => {
     );
   };
 
-  const renderSystemRatePill = (prefix: string, view: LiveBetViewRate, isStrict: boolean) => {
+  const renderSystemRatePill = (
+    prefix: string,
+    view: LiveBetViewRate,
+    tone: 'strict' | 'legacy' | 'ai',
+    title?: string
+  ) => {
     const recSideZh = view.rec_side === 'HOME' ? '主' : view.rec_side === 'AWAY' ? '客' : '';
     let cls = 'bg-slate-800/85 border-slate-700/80 text-slate-300';
     let text = `${prefix} 觀望 (已買 ${view.bet_prob_pct.toFixed(1)}%)`;
 
     if (view.aligned === true) {
-      cls = isStrict
-        ? 'bg-emerald-500/18 border-emerald-400/55 text-emerald-200'
-        : 'bg-sky-500/18 border-sky-400/55 text-sky-200';
+      cls =
+        tone === 'strict'
+          ? 'bg-emerald-500/18 border-emerald-400/55 text-emerald-200'
+          : tone === 'ai'
+          ? 'bg-fuchsia-500/20 border-fuchsia-400/55 text-fuchsia-200'
+          : 'bg-sky-500/18 border-sky-400/55 text-sky-200';
       text = `${prefix} 買${recSideZh} ${view.bet_prob_pct.toFixed(1)}% ✓`;
     } else if (view.aligned === false) {
       cls = 'bg-rose-500/15 border-rose-500/45 text-rose-200';
@@ -190,6 +198,7 @@ export const LiveBetTrackerView: React.FC = () => {
 
     return (
       <span
+        title={title}
         className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[10.5px] font-bold num ${cls}`}
       >
         {text}
@@ -578,8 +587,27 @@ export const LiveBetTrackerView: React.FC = () => {
                                   ⚠️ 聯賽最新已轉 {leg.system_rates.current_league_code}盤
                                 </span>
                               )}
-                              {renderSystemRatePill('🎯 新睇法', leg.system_rates.strict_dir, true)}
-                              {renderSystemRatePill('🔄 舊睇法', leg.system_rates.legacy, false)}
+                              {leg.system_rates.is_trifecta && (
+                                <span
+                                  title="新睇法 ＋ 舊睇法 ＋ AI自學習 HMM 三者一致達標 ≥60%"
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                                    leg.system_rates.trifecta_aligned
+                                      ? 'bg-gradient-to-r from-orange-500/25 via-amber-500/25 to-emerald-500/25 text-amber-100 border-orange-400/70'
+                                      : 'bg-rose-500/20 text-rose-200 border-rose-400/60'
+                                  }`}
+                                >
+                                  {leg.system_rates.trifecta_aligned ? '🔥 三合一鐵膽 ✓' : '🔥 三合一推對家'}
+                                </span>
+                              )}
+                              {renderSystemRatePill('🎯 新睇法', leg.system_rates.strict_dir, 'strict')}
+                              {renderSystemRatePill('🔄 舊睇法', leg.system_rates.legacy, 'legacy')}
+                              {leg.system_rates.ai_hmm &&
+                                renderSystemRatePill(
+                                  '🧠 AI自學習',
+                                  leg.system_rates.ai_hmm,
+                                  'ai',
+                                  `HMM A盤 ${leg.system_rates.ai_hmm.hmm_prob_a_pct ?? 50}% / B盤 ${leg.system_rates.ai_hmm.hmm_prob_b_pct ?? 50}% · 自學權重 新${leg.system_rates.ai_hmm.w_strict_pct ?? 60}%`
+                                )}
                             </div>
                           )}
                         </div>

@@ -901,6 +901,31 @@ def _compute_leg_system_rates(
         ab_cond_map=pred.get("ab_conditional"),
         loop_tiers_map=pred.get("loop_tiers"),
     )
+    ai_v = pred.get("ai_hmm_view") or {}
+    ai_home = float(ai_v.get("home_prob_pct", 50.0))
+    ai_away = float(ai_v.get("away_prob_pct", 50.0))
+    ai_rec = str(ai_v.get("recommendation") or "NEUTRAL")
+    ai_bet_p = ai_home if bet_side == "HOME" else ai_away
+    ai_rec_p = ai_home if ai_rec == "HOME" else (ai_away if ai_rec == "AWAY" else max(ai_home, ai_away))
+    ai_aligned: Optional[bool] = (ai_rec == bet_side) if ai_rec in ("HOME", "AWAY") else None
+    is_trifecta = bool(
+        ai_rec in ("HOME", "AWAY")
+        and strict_info["rec_side"] == ai_rec
+        and legacy_info["rec_side"] == ai_rec
+    )
+    ai_info = {
+        "home_prob_pct": round(ai_home, 1),
+        "away_prob_pct": round(ai_away, 1),
+        "bet_prob_pct": round(ai_bet_p, 1),
+        "rec_side": ai_rec,
+        "rec_prob_pct": round(ai_rec_p, 1),
+        "aligned": ai_aligned,
+        "tier": "TRIFECTA" if is_trifecta else ("AI_HMM" if ai_rec in ("HOME", "AWAY") else "NONE"),
+        "hmm_prob_a_pct": float(ai_v.get("hmm_prob_a_pct", 50.0)),
+        "hmm_prob_b_pct": float(ai_v.get("hmm_prob_b_pct", 50.0)),
+        "w_strict_pct": float(ai_v.get("w_strict_pct", 60.0)),
+    }
+
     cur_lg_code = normalize_ab_code(current_league_code)
     return {
         "cycle_code": cycle_code,
@@ -908,8 +933,11 @@ def _compute_leg_system_rates(
         "league_switched": bool(cycle_code in ("A", "B") and cur_lg_code in ("A", "B") and cur_lg_code != cycle_code),
         "frozen": True,
         "odds_source": odds_source,
+        "is_trifecta": is_trifecta,
+        "trifecta_aligned": bool(is_trifecta and ai_rec == bet_side),
         "strict_dir": strict_info,
         "legacy": legacy_info,
+        "ai_hmm": ai_info,
     }
 
 
@@ -1069,7 +1097,7 @@ def _enrich_tickets_with_live_scores(
             if raw_frozen:
                 try:
                     parsed_sr = json.loads(raw_frozen) if isinstance(raw_frozen, str) else raw_frozen
-                    if isinstance(parsed_sr, dict) and "strict_dir" in parsed_sr and "legacy" in parsed_sr:
+                    if isinstance(parsed_sr, dict) and "strict_dir" in parsed_sr and "legacy" in parsed_sr and "ai_hmm" in parsed_sr:
                         sr = dict(parsed_sr)
                         sr["frozen"] = True
                         sr["current_league_code"] = normalize_ab_code(cur_lg_code)

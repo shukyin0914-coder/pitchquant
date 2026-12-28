@@ -251,15 +251,16 @@ export const PatternMatrixView: React.FC = () => {
       // ignore
     }
   };
-  const [oddsViewMode, setOddsViewMode] = useState<'strict_dir' | 'legacy'>(() => {
+  const [oddsViewMode, setOddsViewMode] = useState<'strict_dir' | 'legacy' | 'ai_hmm'>(() => {
     try {
       const saved = localStorage.getItem('pq_odds_view_mode');
-      return saved === 'legacy' ? 'legacy' : 'strict_dir';
+      if (saved === 'legacy' || saved === 'ai_hmm' || saved === 'strict_dir') return saved;
+      return 'strict_dir';
     } catch {
       return 'strict_dir';
     }
   });
-  const toggleOddsViewMode = (next: 'strict_dir' | 'legacy') => {
+  const toggleOddsViewMode = (next: 'strict_dir' | 'legacy' | 'ai_hmm') => {
     setOddsViewMode(next);
     try {
       localStorage.setItem('pq_odds_view_mode', next);
@@ -295,7 +296,7 @@ export const PatternMatrixView: React.FC = () => {
 
   // Mode 2: Pending Settle A/B selection + filter + league filter + time sort + Step-3 auto-cycle feedback
   const [pendingCode, setPendingCode] = useState<Record<number, string>>({});
-  const [pendingFilter, setPendingFilter] = useState<'all' | 'recommended'>('all');
+  const [pendingFilter, setPendingFilter] = useState<'all' | 'recommended' | 'trifecta'>('all');
   const [pendingLeagueFilter, setPendingLeagueFilter] = useState<string>('ALL');
   const [pendingSortOrder, setPendingSortOrder] = useState<'asc' | 'desc'>('asc');
   const [cycleFeedback, setCycleFeedback] = useState<CycleFeedback | null>(null);
@@ -1203,12 +1204,16 @@ export const PatternMatrixView: React.FC = () => {
                     </h3>
                     <div className="text-[11px] text-slate-400 mt-0.5">
                       資料庫 {askResult.db_settled_matches.toLocaleString()} 場 ·{' '}
-                      {oddsViewMode === 'strict_dir' ? '🎯 新睇法（嚴格分主客 0.00）' : '🔄 舊睇法（主客鏡像）'} ·{' '}
-                      {autoCycleMode ? '聯賽自動循環' : '純直球盤口'}
+                      {oddsViewMode === 'ai_hmm'
+                        ? '🧠 AI自學習（HMM機率融合）'
+                        : oddsViewMode === 'strict_dir'
+                        ? '🎯 新睇法（嚴格分主客 0.00）'
+                        : '🔄 舊睇法（主客鏡像）'}{' '}
+                      · {autoCycleMode ? '聯賽自動循環' : '純直球盤口'}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
+                    <div className="inline-flex flex-wrap items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
                       <button
                         type="button"
                         onClick={() => toggleOddsViewMode('strict_dir')}
@@ -1230,6 +1235,17 @@ export const PatternMatrixView: React.FC = () => {
                         }`}
                       >
                         🔄 舊睇法·鏡像
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleOddsViewMode('ai_hmm')}
+                        className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                          oddsViewMode === 'ai_hmm'
+                            ? 'bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/60'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        🧠 AI自學習
                       </button>
                     </div>
                     <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
@@ -1285,21 +1301,38 @@ export const PatternMatrixView: React.FC = () => {
                         : autoCycleCode
                         ? 'AUTO_CYCLE'
                         : 'NONE';
+                    const isAiMode = oddsViewMode === 'ai_hmm' && !!m.ai_hmm_view;
                     const isStrict = oddsViewMode === 'strict_dir' && !!m.strict_dir_view;
                     const sd = m.strict_dir_view;
+                    const aiV = m.ai_hmm_view;
                     const activeAbCondMap = isStrict ? sd?.ab_conditional : m.ab_conditional;
                     const activeLoopTiersMap = isStrict ? sd?.loop_tiers : m.loop_tiers;
                     const lockedCond = lockMode !== 'AUTO' ? activeAbCondMap?.[lockMode] : null;
                     const activeTier = lockMode !== 'AUTO' ? activeLoopTiersMap?.[lockMode] : null;
                     const hasTierPick = !!(
+                      !isAiMode &&
                       activeTier &&
                       activeTier.tier !== 'NONE' &&
                       (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
                     );
-                    const effHome = lockedCond ? lockedCond.home_prob_pct : isStrict ? sd!.home_prob_pct : m.home_prob_pct;
-                    const effAway = lockedCond ? lockedCond.away_prob_pct : isStrict ? sd!.away_prob_pct : m.away_prob_pct;
+                    const effHome = isAiMode
+                      ? aiV!.home_prob_pct
+                      : lockedCond
+                      ? lockedCond.home_prob_pct
+                      : isStrict
+                      ? sd!.home_prob_pct
+                      : m.home_prob_pct;
+                    const effAway = isAiMode
+                      ? aiV!.away_prob_pct
+                      : lockedCond
+                      ? lockedCond.away_prob_pct
+                      : isStrict
+                      ? sd!.away_prob_pct
+                      : m.away_prob_pct;
                     const effWin = Math.max(effHome, effAway);
-                    const effRec = hasTierPick
+                    const effRec = isAiMode
+                      ? aiV!.recommendation
+                      : hasTierPick
                       ? activeTier!.side!
                       : lockedCond
                       ? lockedCond.recommendation
@@ -1326,7 +1359,9 @@ export const PatternMatrixView: React.FC = () => {
                       <div
                         key={`rank_${idx}`}
                         className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                          lockMode !== 'AUTO'
+                          aiV?.is_trifecta
+                            ? 'bg-gradient-to-r from-orange-500/15 via-amber-500/12 to-emerald-500/15 border-orange-400/65'
+                            : lockMode !== 'AUTO'
                             ? lockMode === 'A'
                               ? 'bg-amber-500/10 border-amber-400/45'
                               : 'bg-violet-500/10 border-violet-400/45'
@@ -1358,7 +1393,22 @@ export const PatternMatrixView: React.FC = () => {
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {aiV?.is_trifecta && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-orange-500/25 text-orange-100 border border-orange-400/70 font-black text-[10px]">
+                              🔥 三合一鐵膽
+                            </span>
+                          )}
+                          {!aiV?.is_trifecta && aiV?.ai_blocked_pair && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-200 border border-rose-400/45 font-bold text-[10px]">
+                              🛡️ AI擋雷
+                            </span>
+                          )}
+                          {!isAiMode && !aiV?.is_trifecta && aiV && aiV.recommendation !== 'NEUTRAL' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-400/50 font-black text-[10px] num">
+                              🧠 AI買{aiV.recommendation === 'HOME' ? '主' : '客'} {aiV.win_prob_pct}%
+                            </span>
+                          )}
                           {lockMode !== 'AUTO' ? (
                             <span
                               className={`px-1.5 py-0.5 rounded-md font-black text-[10px] border ${
@@ -1400,12 +1450,12 @@ export const PatternMatrixView: React.FC = () => {
                               🛡️ 已避鏡像
                             </span>
                           )}
-                          {!isStrict && legRec !== 'NEUTRAL' && sdRec === legRec && (
+                          {!isStrict && !isAiMode && legRec !== 'NEUTRAL' && sdRec === legRec && (
                             <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 font-black text-[10px]">
                               🎯 分主客確認
                             </span>
                           )}
-                          {!isStrict && legRec !== 'NEUTRAL' && sdRec === 'NEUTRAL' && (
+                          {!isStrict && !isAiMode && legRec !== 'NEUTRAL' && sdRec === 'NEUTRAL' && (
                             <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/40 font-bold text-[10px]">
                               ⚠️ 僅鏡像
                             </span>
@@ -1416,7 +1466,7 @@ export const PatternMatrixView: React.FC = () => {
                                 ? 'bg-emerald-500/20 text-emerald-300'
                                 : effRec === 'AWAY'
                                 ? 'bg-sky-500/20 text-sky-300'
-                                : !isStrict && m.league_polarity_signal?.triggered
+                                : !isStrict && !isAiMode && m.league_polarity_signal?.triggered
                                 ? 'bg-sky-500/15 text-sky-200'
                                 : 'bg-slate-800 text-slate-400'
                             }`}
@@ -1425,7 +1475,7 @@ export const PatternMatrixView: React.FC = () => {
                               ? `買主 ${effHome}%`
                               : effRec === 'AWAY'
                               ? `買客 ${effAway}%`
-                              : !isStrict && m.league_polarity_signal?.triggered
+                              : !isStrict && !isAiMode && m.league_polarity_signal?.triggered
                               ? `⚡買${m.league_polarity_signal.side === 'HOME' ? '主' : '客'}`
                               : `觀望 ${effWin}%`}
                           </span>
@@ -1454,8 +1504,10 @@ export const PatternMatrixView: React.FC = () => {
                     : autoCycleCode
                     ? 'AUTO_CYCLE'
                     : 'NONE';
+                const isAiMode = oddsViewMode === 'ai_hmm' && !!m.ai_hmm_view;
                 const isStrict = oddsViewMode === 'strict_dir' && !!m.strict_dir_view;
                 const sd = m.strict_dir_view;
+                const aiV = m.ai_hmm_view;
                 const activeAbCondMap = isStrict ? sd?.ab_conditional : m.ab_conditional;
                 const activeLoopTiersMap = isStrict ? sd?.loop_tiers : m.loop_tiers;
                 const activeRawEvidence = isStrict ? sd?.raw_evidence : m.raw_evidence;
@@ -1463,21 +1515,38 @@ export const PatternMatrixView: React.FC = () => {
                 const lockedCond = lockMode !== 'AUTO' ? activeAbCondMap?.[lockMode] : null;
                 const activeTier = lockMode !== 'AUTO' ? activeLoopTiersMap?.[lockMode] : null;
                 const hasTierPick = !!(
+                  !isAiMode &&
                   activeTier &&
                   activeTier.tier !== 'NONE' &&
                   (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
                 );
-                const effHome = lockedCond ? lockedCond.home_prob_pct : isStrict ? sd!.home_prob_pct : m.home_prob_pct;
-                const effAway = lockedCond ? lockedCond.away_prob_pct : isStrict ? sd!.away_prob_pct : m.away_prob_pct;
+                const effHome = isAiMode
+                  ? aiV!.home_prob_pct
+                  : lockedCond
+                  ? lockedCond.home_prob_pct
+                  : isStrict
+                  ? sd!.home_prob_pct
+                  : m.home_prob_pct;
+                const effAway = isAiMode
+                  ? aiV!.away_prob_pct
+                  : lockedCond
+                  ? lockedCond.away_prob_pct
+                  : isStrict
+                  ? sd!.away_prob_pct
+                  : m.away_prob_pct;
                 const effWin = Math.max(effHome, effAway);
-                const effRec = hasTierPick
+                const effRec = isAiMode
+                  ? aiV!.recommendation
+                  : hasTierPick
                   ? activeTier!.side!
                   : lockedCond
                   ? lockedCond.recommendation
                   : isStrict
                   ? sd!.recommendation
                   : m.recommendation;
-                const effRecLabel = hasTierPick
+                const effRecLabel = isAiMode
+                  ? aiV!.rec_label
+                  : hasTierPick
                   ? activeTier!.side_label || (effRec === 'HOME' ? `買主：${m.home_team}` : `買客：${m.away_team}`)
                   : lockedCond
                   ? effRec === 'HOME'
@@ -1555,7 +1624,9 @@ export const PatternMatrixView: React.FC = () => {
                 return (
                 <div
                   key={idx}
-                  className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-3.5"
+                  className={`bg-[#121826] border rounded-2xl p-4 space-y-3.5 ${
+                    aiV?.is_trifecta ? 'border-orange-400/65 ring-1 ring-orange-400/25' : 'border-slate-800'
+                  }`}
                 >
                   {/* 1. Clean Header — Single Direct Recommendation */}
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1595,6 +1666,11 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {aiV?.is_trifecta && (
+                        <span className="px-2 py-1 rounded-xl text-xs font-black bg-gradient-to-r from-orange-500/30 via-amber-500/25 to-emerald-500/25 text-orange-100 border border-orange-400/70">
+                          🔥 三合一鐵膽
+                        </span>
+                      )}
                       {m.league_polarity_signal?.is_dual_core ? (
                         <span className="px-2 py-1 rounded-xl text-xs font-black bg-emerald-400/25 text-emerald-200 border border-emerald-400/60">
                           💎 雙核共振
@@ -1639,7 +1715,8 @@ export const PatternMatrixView: React.FC = () => {
                             : 'bg-slate-800 text-slate-300 border-slate-700'
                         }`}
                       >
-                        {effRecLabel} {hasTierPick ? '' : `(${effWin}%)`}
+                        {effRecLabel}{' '}
+                        {hasTierPick || (isAiMode && effRec === 'NEUTRAL') ? '' : `(${effWin}%)`}
                       </span>
                     </div>
                   </div>
@@ -1674,7 +1751,7 @@ export const PatternMatrixView: React.FC = () => {
                         [{m.home_line}] @{m.home_odds.toFixed(2)}
                       </div>
                       <div className="num text-sm font-black text-emerald-400 mt-1">
-                        {lockMode !== 'AUTO' ? `${lockMode}盤試算 ` : '盤口勝率 '}
+                        {isAiMode ? '🧠 AI自學習 ' : lockMode !== 'AUTO' ? `${lockMode}盤試算 ` : '盤口勝率 '}
                         {effHome}%
                       </div>
                     </div>
@@ -1690,7 +1767,7 @@ export const PatternMatrixView: React.FC = () => {
                         [{m.away_line}] @{m.away_odds.toFixed(2)}
                       </div>
                       <div className="num text-sm font-black text-sky-400 mt-1">
-                        {lockMode !== 'AUTO' ? `${lockMode}盤試算 ` : '盤口勝率 '}
+                        {isAiMode ? '🧠 AI自學習 ' : lockMode !== 'AUTO' ? `${lockMode}盤試算 ` : '盤口勝率 '}
                         {effAway}%
                       </div>
                     </div>
@@ -1728,8 +1805,51 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
                   )}
 
+                  {/* AI Self-Learning HMM + 3-Way Trifecta Signal Strip */}
+                  {aiV && (
+                    <div
+                      className={`px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 num ${
+                        aiV.is_trifecta
+                          ? 'bg-gradient-to-r from-orange-500/15 via-amber-500/12 to-emerald-500/15 border-orange-400/60 text-orange-100'
+                          : aiV.ai_blocked_pair
+                          ? 'bg-rose-500/10 border-rose-400/45 text-rose-200'
+                          : aiV.recommendation !== 'NEUTRAL'
+                          ? 'bg-fuchsia-500/12 border-fuchsia-400/45 text-fuchsia-100'
+                          : 'bg-[#0a0e17] border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-black">
+                          {aiV.is_trifecta
+                            ? `🔥 三合一鐵膽（新＋舊＋AI 一致買${aiV.trifecta_side === 'HOME' ? '主' : '客'}）`
+                            : aiV.ai_blocked_pair
+                            ? `🛡️ AI擋雷：新+舊雖一致，但 HMM 僅 ${aiV.win_prob_pct}%（未達 60%）`
+                            : `🧠 AI自學習 HMM：${
+                                aiV.recommendation === 'HOME'
+                                  ? `買主 ${aiV.home_prob_pct}%`
+                                  : aiV.recommendation === 'AWAY'
+                                  ? `買客 ${aiV.away_prob_pct}%`
+                                  : `觀望 (${aiV.win_prob_pct}%)`
+                              }`}
+                        </span>
+                        <span className="text-[10.5px] opacity-85">
+                          · HMM 估 A盤 {aiV.hmm_prob_a_pct}% / B盤 {aiV.hmm_prob_b_pct}% · 自學權重 新{aiV.w_strict_pct}%/舊{aiV.w_legacy_pct}%
+                        </span>
+                      </div>
+                      {!isAiMode && (
+                        <button
+                          type="button"
+                          onClick={() => toggleOddsViewMode('ai_hmm')}
+                          className="text-[10.5px] underline opacity-85 hover:opacity-100 cursor-pointer shrink-0 font-bold"
+                        >
+                          切去 AI 視角 →
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {/* Dual-View Cross-Check Strip (New Strict Home/Away vs Old Legacy Mirror) */}
-                  {crossNote && (
+                  {crossNote && !isAiMode && (
                     <div
                       className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold flex flex-wrap items-center justify-between gap-2 ${
                         crossNote.tone === 'emerald'
@@ -1985,9 +2105,13 @@ export const PatternMatrixView: React.FC = () => {
           effectivePendingLeague === 'ALL'
             ? allPending
             : allPending.filter((r) => (r.league || '未分類').trim() === effectivePendingLeague);
+        const triPending = leagueScopedPending.filter((r) => !!r.suggestion?.ai_hmm_view?.is_trifecta);
         const recPending = leagueScopedPending.filter((r) => {
           const s = r.suggestion;
           if (!s) return false;
+          if (oddsViewMode === 'ai_hmm' && s.ai_hmm_view) {
+            return s.ai_hmm_view.recommendation === 'HOME' || s.ai_hmm_view.recommendation === 'AWAY';
+          }
           const isStrict = oddsViewMode === 'strict_dir' && !!s.strict_dir_view;
           const sd = s.strict_dir_view;
           const lgLk = leagueCodeLocks[r.league];
@@ -2002,7 +2126,12 @@ export const PatternMatrixView: React.FC = () => {
           const effR = cond ? cond.recommendation : s.recommendation;
           return effR === 'HOME' || effR === 'AWAY' || s.league_polarity_signal?.triggered;
         });
-        const visiblePending = pendingFilter === 'recommended' ? recPending : leagueScopedPending;
+        const visiblePending =
+          pendingFilter === 'trifecta'
+            ? triPending
+            : pendingFilter === 'recommended'
+            ? recPending
+            : leagueScopedPending;
 
         return (
         <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-4">
@@ -2017,7 +2146,9 @@ export const PatternMatrixView: React.FC = () => {
                 )}
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                {oddsViewMode === 'strict_dir'
+                {oddsViewMode === 'ai_hmm'
+                  ? '🧠 AI自學習（HMM 機率融合 · 線上自學權重）· 完場直接撳「主/客勝出」免標 A/B 自動入庫＋即時重訓'
+                  : oddsViewMode === 'strict_dir'
                   ? '🎯 新睇法（主客分家 0.00）· 完場直接撳「主/客勝出」免標 A/B 自動判盤＆偵測轉盤'
                   : autoCycleMode
                   ? '🔄 舊睇法（主客鏡像 · 聯賽循環）· 完場直接撳「主/客勝出」免標 A/B 自動判盤'
@@ -2026,7 +2157,7 @@ export const PatternMatrixView: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-1 rounded-xl border border-slate-800 text-[11px] font-black">
+              <div className="inline-flex flex-wrap items-center gap-1 bg-[#0a0e17] p-1 rounded-xl border border-slate-800 text-[11px] font-black">
                 <button
                   type="button"
                   onClick={() => toggleOddsViewMode('strict_dir')}
@@ -2048,6 +2179,17 @@ export const PatternMatrixView: React.FC = () => {
                   }`}
                 >
                   🔄 舊睇法·鏡像
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleOddsViewMode('ai_hmm')}
+                  className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                    oddsViewMode === 'ai_hmm'
+                      ? 'bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/60'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  🧠 AI自學習
                 </button>
               </div>
               <div className="inline-flex items-center gap-1 bg-[#0a0e17] p-1 rounded-xl border border-slate-800 text-[11px] font-black">
@@ -2097,6 +2239,17 @@ export const PatternMatrixView: React.FC = () => {
                     }`}
                   >
                     ★ 只睇有建議 ({recPending.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingFilter('trifecta')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                      pendingFilter === 'trifecta'
+                        ? 'bg-orange-500/25 text-orange-200 border border-orange-400/55'
+                        : 'text-orange-300/80 hover:text-orange-200'
+                    }`}
+                  >
+                    🔥 三合一 ({triPending.length})
                   </button>
                 </div>
               )}
@@ -2230,22 +2383,45 @@ export const PatternMatrixView: React.FC = () => {
               {visiblePending.map((r) => {
                 const codeVal = pendingCode[r.id] || '';
                 const sug = r.suggestion;
+                const isAiMode = oddsViewMode === 'ai_hmm' && !!sug?.ai_hmm_view;
                 const isStrict = oddsViewMode === 'strict_dir' && !!sug?.strict_dir_view;
                 const sd = sug?.strict_dir_view;
+                const aiV = sug?.ai_hmm_view;
                 const cs = sug?.league_cycle_state;
                 const lgLk = leagueCodeLocks[r.league];
                 const effCode = lgLk || (autoCycleMode ? cs?.current_code : undefined);
                 const cond = effCode ? (isStrict ? sd?.ab_conditional?.[effCode] : sug?.ab_conditional?.[effCode]) : null;
                 const activeTier = effCode ? (isStrict ? sd?.loop_tiers?.[effCode] : sug?.loop_tiers?.[effCode]) : null;
                 const hasTierPick = !!(
+                  !isAiMode &&
                   activeTier &&
                   activeTier.tier !== 'NONE' &&
                   (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
                 );
-                const effHome = cond ? cond.home_prob_pct : isStrict ? sd?.home_prob_pct : sug?.home_prob_pct;
-                const effAway = cond ? cond.away_prob_pct : isStrict ? sd?.away_prob_pct : sug?.away_prob_pct;
-                const effWin = cond ? Math.max(cond.home_prob_pct, cond.away_prob_pct) : isStrict ? sd?.win_prob_pct : sug?.win_prob_pct;
-                const effRec = hasTierPick
+                const effHome = isAiMode
+                  ? aiV?.home_prob_pct
+                  : cond
+                  ? cond.home_prob_pct
+                  : isStrict
+                  ? sd?.home_prob_pct
+                  : sug?.home_prob_pct;
+                const effAway = isAiMode
+                  ? aiV?.away_prob_pct
+                  : cond
+                  ? cond.away_prob_pct
+                  : isStrict
+                  ? sd?.away_prob_pct
+                  : sug?.away_prob_pct;
+                const effWin = isAiMode
+                  ? aiV?.win_prob_pct
+                  : cond
+                  ? Math.max(cond.home_prob_pct, cond.away_prob_pct)
+                  : isStrict
+                  ? sd?.win_prob_pct
+                  : sug?.win_prob_pct;
+                const effRec = isAiMode
+                  ? aiV?.recommendation
+                  : hasTierPick
                   ? activeTier!.side!
                   : cond
                   ? cond.recommendation
@@ -2275,7 +2451,9 @@ export const PatternMatrixView: React.FC = () => {
                   <div
                     key={r.id}
                     className={`bg-[#0a0e17] border rounded-xl p-3.5 space-y-3 ${
-                      effCode
+                      aiV?.is_trifecta
+                        ? 'border-orange-400/70 ring-1 ring-orange-400/25'
+                        : effCode
                         ? effCode === 'A'
                           ? 'border-amber-400/45'
                           : 'border-violet-400/45'
@@ -2331,6 +2509,11 @@ export const PatternMatrixView: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {aiV?.is_trifecta && (
+                          <span className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-orange-500/30 via-amber-500/25 to-emerald-500/25 text-orange-100 border border-orange-400/70 text-[10px] font-black">
+                            🔥 三合一鐵膽
+                          </span>
+                        )}
                         {effCode ? (
                           <span
                             className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${
@@ -2364,12 +2547,12 @@ export const PatternMatrixView: React.FC = () => {
                             🛡️ 已避鏡像（舊推{legRec === 'HOME' ? '主' : '客'}）
                           </span>
                         )}
-                        {!isStrict && legRec !== 'NEUTRAL' && sdRec === legRec && (
+                        {!isStrict && !isAiMode && legRec !== 'NEUTRAL' && sdRec === legRec && (
                           <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 text-[10px] font-black">
                             🎯 新睇法同向
                           </span>
                         )}
-                        {!isStrict && legRec !== 'NEUTRAL' && sdRec === 'NEUTRAL' && (
+                        {!isStrict && !isAiMode && legRec !== 'NEUTRAL' && sdRec === 'NEUTRAL' && (
                           <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
                             ⚠️ 僅鏡像（慎入串關）
                           </span>
@@ -2382,7 +2565,7 @@ export const PatternMatrixView: React.FC = () => {
                                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
                                 : isAwayRec
                                 ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
-                                : !isStrict && !lgLk && sug.league_polarity_signal?.triggered
+                                : !isStrict && !isAiMode && !lgLk && sug.league_polarity_signal?.triggered
                                 ? 'bg-sky-500/15 text-sky-200 border-sky-400/45'
                                 : 'bg-slate-800/90 text-slate-300 border-slate-700'
                             }`}
@@ -2391,6 +2574,8 @@ export const PatternMatrixView: React.FC = () => {
                               ? `買主 (${effHome}%)`
                               : isAwayRec
                               ? `買客 (${effAway}%)`
+                              : isAiMode
+                              ? `AI觀望 (${effWin}%)`
                               : !isStrict && !lgLk && sug.league_polarity_signal?.triggered
                               ? `⚡ 買${sug.league_polarity_signal.side === 'HOME' ? '主' : '客'}`
                               : cond
@@ -2412,7 +2597,37 @@ export const PatternMatrixView: React.FC = () => {
                       </div>
                     </div>
 
-                    {effCode && activeTier && activeTier.tier !== 'NONE' && (
+                    {aiV && (
+                      <div
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-1.5 num ${
+                          aiV.is_trifecta
+                            ? 'bg-gradient-to-r from-orange-500/15 via-amber-500/12 to-emerald-500/15 border-orange-400/55 text-orange-100 font-bold'
+                            : aiV.ai_blocked_pair
+                            ? 'bg-rose-500/10 border-rose-400/40 text-rose-200 font-semibold'
+                            : aiV.recommendation !== 'NEUTRAL'
+                            ? 'bg-fuchsia-500/12 border-fuchsia-400/40 text-fuchsia-100 font-semibold'
+                            : 'bg-[#121826] border-slate-800 text-slate-400'
+                        }`}
+                      >
+                        <span>
+                          {aiV.is_trifecta
+                            ? `🔥 三合一鐵膽（新＋舊＋AI 一致買${aiV.trifecta_side === 'HOME' ? '主' : '客'} ${aiV.win_prob_pct}%）`
+                            : aiV.ai_blocked_pair
+                            ? `🛡️ AI擋雷：新+舊雖一致，HMM 僅 ${aiV.win_prob_pct}%`
+                            : `🧠 AI自學習 HMM：${
+                                aiV.recommendation === 'HOME'
+                                  ? `買主 ${aiV.home_prob_pct}%`
+                                  : aiV.recommendation === 'AWAY'
+                                  ? `買客 ${aiV.away_prob_pct}%`
+                                  : `觀望 (${aiV.win_prob_pct}%)`
+                              }`}
+                        </span>
+                        <span className="text-[10px] opacity-80">
+                          A {aiV.hmm_prob_a_pct}% / B {aiV.hmm_prob_b_pct}% · 新{aiV.w_strict_pct}%
+                        </span>
+                      </div>
+                    )}
+                    {!isAiMode && effCode && activeTier && activeTier.tier !== 'NONE' && (
                       <div
                         className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
                           activeTier.tier === 'P1'
