@@ -48,13 +48,26 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     ...((options?.headers as Record<string, string>) || {}),
   };
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    credentials: 'include',
-    ...options,
-    headers,
-  });
+  const method = (options?.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 2 : 1;
 
-  if (!res.ok) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await fetch(`${API_BASE}${path}`, {
+      credentials: 'include',
+      ...options,
+      headers,
+    });
+
+    if (res.ok) {
+      return res.json();
+    }
+
+    // Auto-retry idempotent GET once on transient Vercel/Neon cold-start 502/503/504
+    if (attempt < maxAttempts && (res.status === 502 || res.status === 503 || res.status === 504)) {
+      await new Promise((r) => window.setTimeout(r, 1200));
+      continue;
+    }
+
     let msg = `HTTP ${res.status}`;
     try {
       const err = await res.json();
@@ -66,7 +79,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     errObj.status = res.status;
     throw errObj;
   }
-  return res.json();
+
+  throw new Error('連線逾時，請稍後再試');
 }
 
 export const api = {
@@ -100,7 +114,7 @@ export const api = {
   },
   getMeta: () => request<MetaResponse>('/meta'),
   getOverview: () => request<OverviewResponse>('/overview'),
-  syncData: (leagues?: string[], seasons?: string[]) =>
+  syncData: (leagues?: string[], seasons?: string[], recentDays?: number) =>
     request<{
       total_rows_processed: number;
       files_ok: number;
@@ -109,7 +123,11 @@ export const api = {
       details: { league: string; season: string; status: string; rows: number; message: string }[];
     }>('/data/sync', {
       method: 'POST',
-      body: JSON.stringify({ leagues, seasons }),
+      body: JSON.stringify({
+        leagues,
+        seasons,
+        recent_days: recentDays ?? null,
+      }),
     }),
   uploadCsv: async (file: File, leagueCode: string, season: string) => {
     const fd = new FormData();

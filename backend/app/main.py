@@ -75,6 +75,7 @@ from .team_zh import EN_TO_ZH
 from .models.analytics import (
     _MODEL_CACHE,
     _TRENDS_CACHE,
+    clear_overview_cache,
     compute_league_trends,
     compute_team_profile,
     get_database_overview,
@@ -147,6 +148,7 @@ async def auth_middleware(request: Request, call_next):
 class SyncRequest(BaseModel):
     leagues: Optional[List[str]] = None
     seasons: Optional[List[str]] = None
+    recent_days: Optional[int] = None
 
 
 class Odds1X2(BaseModel):
@@ -424,9 +426,14 @@ def overview() -> Dict[str, Any]:
 
 @app.post("/api/data/sync")
 async def sync_data(req: SyncRequest) -> Dict[str, Any]:
-    res = await sync_football_data(leagues=req.leagues, seasons=req.seasons)
+    res = await sync_football_data(
+        leagues=req.leagues,
+        seasons=req.seasons,
+        recent_days=req.recent_days,
+    )
     _MODEL_CACHE.clear()
     _TRENDS_CACHE.clear()
+    clear_overview_cache()
     return res
 
 
@@ -441,6 +448,7 @@ async def upload_csv(
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
     res = import_custom_csv(content, league_code=league_code.upper(), season=season)
     _MODEL_CACHE.clear()
+    clear_overview_cache()
     return res
 
 

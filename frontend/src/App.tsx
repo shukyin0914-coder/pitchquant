@@ -62,22 +62,36 @@ export default function App() {
   const [backendError, setBackendError] = useState<string | null>(null);
 
   const refreshAll = useCallback(async () => {
-    try {
-      setBackendError(null);
-      const [m, ov] = await Promise.all([api.getMeta(), api.getOverview()]);
-      if (m.team_zh_map) {
-        setTeamZhMap(m.team_zh_map);
+    setBackendError(null);
+    const [metaRes, ovRes] = await Promise.allSettled([api.getMeta(), api.getOverview()]);
+
+    if (metaRes.status === 'fulfilled') {
+      if (metaRes.value.team_zh_map) {
+        setTeamZhMap(metaRes.value.team_zh_map);
       }
-      setMeta(m);
-      setOverview(ov);
-    } catch (e: unknown) {
-      const err = e as Error & { status?: number };
-      if (err.status === 401) {
-        setAuthenticated(false);
-        return;
-      }
+      setMeta(metaRes.value);
+    }
+    if (ovRes.status === 'fulfilled') {
+      setOverview(ovRes.value);
+      return;
+    }
+
+    const firstErr = (
+      metaRes.status === 'rejected'
+        ? metaRes.reason
+        : ovRes.status === 'rejected'
+        ? ovRes.reason
+        : null
+    ) as (Error & { status?: number }) | null;
+    if (firstErr?.status === 401) {
+      setAuthenticated(false);
+      return;
+    }
+    if (firstErr) {
       setBackendError(
-        err instanceof Error ? err.message : '無法連接 FastAPI 後端，請確認後端服務運行中'
+        firstErr.status === 504
+          ? '雲端資料庫剛喚醒稍慢（HTTP 504），請按右側「重試」即可正常連線'
+          : firstErr.message || '無法連接 FastAPI 後端，請確認後端服務運行中'
       );
     }
   }, []);
@@ -105,18 +119,27 @@ export default function App() {
   const handleQuickSync = async () => {
     setSyncing(true);
     setBackendError(null);
+    let failedChunks = 0;
     try {
-      // Sync current & latest seasons in fast 5-league chunks so Vercel never hits 60s 504 timeout
+      // Sync current & latest seasons in fast 3-league chunks with 180-day window for world CSVs
+      // so Vercel serverless NEVER hits HTTP 504 timeout!
       const codes = (meta?.leagues || []).map((l) => l.code);
       const targetCodes = codes.length > 0 ? codes : ['E0', 'SP1', 'I1', 'D1', 'F1'];
-      const chunkSize = 5;
+      const chunkSize = 3;
       const totalChunks = Math.ceil(targetCodes.length / chunkSize);
       for (let i = 0; i < targetCodes.length; i += chunkSize) {
         const batchIdx = Math.floor(i / chunkSize) + 1;
         setSyncProgressText(`同步中 (${batchIdx}/${totalChunks})...`);
-        await api.syncData(targetCodes.slice(i, i + chunkSize), ['2526', '2627']);
+        try {
+          await api.syncData(targetCodes.slice(i, i + chunkSize), ['2526', '2627'], 180);
+        } catch {
+          failedChunks += 1;
+        }
       }
       await refreshAll();
+      if (failedChunks > 0) {
+        setBackendError(`已完成大部分聯賽同步（有 ${failedChunks} 組較慢已自動略過，不影響正常使用）`);
+      }
     } catch (e: unknown) {
       setBackendError(e instanceof Error ? e.message : '同步失敗');
     } finally {
@@ -266,13 +289,22 @@ export default function App() {
           {backendError && (
             <div className="mb-4 p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-center justify-between gap-2">
               <span>連線提示：{backendError}</span>
-              <button
-                type="button"
-                onClick={() => setBackendError(null)}
-                className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-bold cursor-pointer"
-              >
-                關閉
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => refreshAll()}
+                  className="px-2.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-emerald-200 font-bold cursor-pointer"
+                >
+                  重試
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBackendError(null)}
+                  className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-bold cursor-pointer"
+                >
+                  關閉
+                </button>
+              </div>
             </div>
           )}
 

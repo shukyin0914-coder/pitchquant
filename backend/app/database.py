@@ -115,21 +115,35 @@ class _PGConnWrapper:
 
 def get_connection() -> Any:
     if is_postgres():
+        import time as _time
         import psycopg2
         from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
         url = get_database_url()
-        try:
-            raw = psycopg2.connect(url)
-        except psycopg2.OperationalError as exc:
-            if "channel_binding" in str(exc).lower() and "channel_binding" in url:
-                parsed = urlparse(url)
-                qs = [(k, v) for k, v in parse_qsl(parsed.query) if k.lower() != "channel_binding"]
-                fallback_url = urlunparse(parsed._replace(query=urlencode(qs)))
-                raw = psycopg2.connect(fallback_url)
-            else:
-                raise
-        return _PGConnWrapper(raw)
+
+        def _connect(conn_url: str) -> Any:
+            return psycopg2.connect(conn_url, connect_timeout=10)
+
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                raw = _connect(url)
+                return _PGConnWrapper(raw)
+            except psycopg2.OperationalError as exc:
+                if "channel_binding" in str(exc).lower() and "channel_binding" in url:
+                    parsed = urlparse(url)
+                    qs = [(k, v) for k, v in parse_qsl(parsed.query) if k.lower() != "channel_binding"]
+                    url = urlunparse(parsed._replace(query=urlencode(qs)))
+                    try:
+                        raw = _connect(url)
+                        return _PGConnWrapper(raw)
+                    except psycopg2.OperationalError as exc2:
+                        last_exc = exc2
+                else:
+                    last_exc = exc
+                if attempt == 0:
+                    _time.sleep(0.4)
+        raise last_exc  # type: ignore[misc]
 
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row

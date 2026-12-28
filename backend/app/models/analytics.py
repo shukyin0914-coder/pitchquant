@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import time
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -9,9 +10,15 @@ from ..database import db_session, query_matches
 from .dixon_coles import DixonColesModel, asian_handicap_outcome
 from .elo import EloEngine
 
-# Simple in-memory model & trends caches
+# Simple in-memory model, trends & overview caches
 _MODEL_CACHE: Dict[Tuple[str, int, str, float], Tuple[DixonColesModel, EloEngine]] = {}
 _TRENDS_CACHE: Dict[Tuple[str, int, str], Dict[str, Any]] = {}
+_OVERVIEW_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_OVERVIEW_CACHE_TTL_SEC = 120.0
+
+
+def clear_overview_cache() -> None:
+    _OVERVIEW_CACHE.clear()
 
 
 def get_fitted_models(
@@ -768,8 +775,12 @@ def compute_team_profile(league_code: str, team_name: str) -> Dict[str, Any]:
 
 
 def get_database_overview() -> Dict[str, Any]:
+    now = time.monotonic()
+    cached = _OVERVIEW_CACHE.get("default")
+    if cached and (now - cached[0]) < _OVERVIEW_CACHE_TTL_SEC:
+        return cached[1]
+
     with db_session() as conn:
-        total_matches = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
         league_stats = conn.execute(
             """
             SELECT
@@ -806,6 +817,7 @@ def get_database_overview() -> Dict[str, Any]:
             """
         ).fetchall()
 
+    total_matches = sum(int(r["matches"] or 0) for r in league_stats)
     leagues_out = []
     for r in league_stats:
         d = dict(r)
@@ -819,10 +831,12 @@ def get_database_overview() -> Dict[str, Any]:
         matrix[r["league_code"]][r["season"]] = r["matches"]
         all_seasons.add(r["season"])
 
-    return {
+    result = {
         "total_matches": total_matches,
         "leagues": leagues_out,
         "seasons_available": sorted(all_seasons),
         "coverage_matrix": dict(matrix),
         "recent_syncs": [dict(r) for r in recent_syncs],
     }
+    _OVERVIEW_CACHE["default"] = (now, result)
+    return result
