@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -114,15 +115,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
+# Register auth middleware BEFORE CORSMiddleware so CORSMiddleware stays outermost (ensuring 401s include CORS headers)
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
@@ -140,6 +133,42 @@ async def auth_middleware(request: Request, call_next):
                 content={"detail": "請先登入 (Authentication required)"},
             )
     return await call_next(request)
+
+
+_DEFAULT_ALLOWED_ORIGINS = [
+    "https://pitchquant-tau.vercel.app",
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:3000",
+]
+_ENV_ORIGINS = [
+    o.strip()
+    for o in os.getenv("ALLOWED_ORIGINS", "").split(",")
+    if o.strip() and o.strip() != "*"
+]
+_ALLOWED_ORIGINS = list(dict.fromkeys(_DEFAULT_ALLOWED_ORIGINS + _ENV_ORIGINS))
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_ALLOWED_ORIGINS,
+    allow_origin_regex=r"^https://pitchquant[a-z0-9\-]*\.vercel\.app$",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+def _safe_error_detail(exc: Exception) -> str:
+    msg = str(exc)
+    # Strip any accidental API key query params before returning to client
+    msg = re.sub(r"([?&]key=)[^&\s\"']+", r"\1***", msg, flags=re.IGNORECASE)
+    return msg[:300]
+
+
+MAX_IMAGE_UPLOAD_BYTES = 12 * 1024 * 1024  # 12 MB
+MAX_CSV_UPLOAD_BYTES = 15 * 1024 * 1024    # 15 MB
 
 
 # -------------------- Pydantic Schemas --------------------
@@ -349,6 +378,11 @@ class OcrPayloadRequest(BaseModel):
     target_date: Optional[str] = None
 
 
+class OcrBatchPayloadRequest(BaseModel):
+    payloads: List[OcrPayloadRequest] = Field(default_factory=list, max_length=12)
+    save_as_pending: bool = True
+
+
 class SimCreateManualRequest(BaseModel):
     title: Optional[str] = None
     target_date: Optional[str] = None
@@ -446,6 +480,8 @@ async def upload_csv(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(content) > MAX_CSV_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="CSV 檔案過大（上限 15 MB）")
     res = import_custom_csv(content, league_code=league_code.upper(), season=season)
     _MODEL_CACHE.clear()
     clear_overview_cache()
@@ -512,7 +548,7 @@ def league_recent_matches(league_code: str, limit: int = 25) -> Dict[str, Any]:
             ORDER BY match_date DESC, id DESC
             LIMIT ?
             """,
-            (league_code, min(limit, 100)),
+            (league_code, max(1, min(limit, 100))),
         ).fetchall()
     return {
         "league_code": league_code,
@@ -882,6 +918,8 @@ async def upload_pattern_screenshot(
     img_bytes = await file.read()
     if not img_bytes:
         raise HTTPException(status_code=400, detail="圖片檔案為空")
+    if len(img_bytes) > MAX_IMAGE_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="圖片檔案過大（上限 12 MB）")
     archived_name = _archive_screenshot(img_bytes, file.filename or "screenshot.jpg")
     key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     try:
@@ -912,9 +950,9 @@ async def upload_pattern_screenshot(
             "records": parsed,
         }
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=_safe_error_detail(exc))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=_safe_error_detail(exc))
 
 
 @app.post("/api/patterns/reprocess-archive")
@@ -1043,6 +1081,8 @@ async def analyze_pattern_screenshot(
     img_bytes = await file.read()
     if not img_bytes:
         raise HTTPException(status_code=400, detail="圖片檔案為空")
+    if len(img_bytes) > MAX_IMAGE_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="圖片檔案過大（上限 12 MB）")
     key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     try:
         if key:
@@ -1066,9 +1106,9 @@ async def analyze_pattern_screenshot(
         res["engine"] = engine
         return res
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=_safe_error_detail(exc))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=_safe_error_detail(exc))
 
 
 @app.post("/api/patterns/analyze-fixtures")
@@ -1095,6 +1135,49 @@ def analyze_pattern_ocr_payload(req: OcrPayloadRequest) -> Dict[str, Any]:
     )
     res = analyze_upcoming_fixtures(parsed, save_as_pending=req.save_as_pending)
     res["engine"] = "browser_tesseract"
+    return res
+
+
+@app.post("/api/patterns/analyze-ocr-batch")
+def analyze_pattern_ocr_batch(req: OcrBatchPayloadRequest) -> Dict[str, Any]:
+    if not req.payloads:
+        raise HTTPException(status_code=400, detail="請先揀選最少 1 張截圖")
+    merged: List[Dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, str, str]] = set()
+    per_image_counts: List[Dict[str, Any]] = []
+    for p in req.payloads:
+        raw = {
+            "width": p.width,
+            "height": p.height,
+            "texts": [t.model_dump() for t in p.texts],
+            "red_grid": p.red_grid,
+            "green_grid": p.green_grid,
+        }
+        parsed = parse_hkjc_from_ocr_payload(
+            raw=raw,
+            filename=p.filename or "upcoming.jpg",
+            expect_annotations=False,
+        )
+        added_here = 0
+        for fx in parsed:
+            k = (
+                str(fx.get("match_date") or "").strip(),
+                str(fx.get("home_team") or "").strip(),
+                str(fx.get("away_team") or "").strip(),
+                str(fx.get("home_line") or "").strip(),
+            )
+            if k in seen_keys:
+                continue
+            seen_keys.add(k)
+            merged.append(fx)
+            added_here += 1
+        per_image_counts.append(
+            {"filename": p.filename, "extracted": len(parsed), "unique_added": added_here}
+        )
+    res = analyze_upcoming_fixtures(merged, save_as_pending=req.save_as_pending)
+    res["engine"] = "browser_tesseract_batch"
+    res["images_processed"] = len(req.payloads)
+    res["per_image_counts"] = per_image_counts
     return res
 
 
@@ -1300,6 +1383,8 @@ async def simulator_create_from_screenshot(
     img_bytes = await file.read()
     if not img_bytes:
         raise HTTPException(status_code=400, detail="圖片檔案為空")
+    if len(img_bytes) > MAX_IMAGE_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="圖片檔案過大（上限 12 MB）")
     key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     try:
         if key:
@@ -1326,9 +1411,9 @@ async def simulator_create_from_screenshot(
             source_image=file.filename,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=_safe_error_detail(exc))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=_safe_error_detail(exc))
 
 
 @app.patch("/api/simulator/picks/{pick_id}/verify")

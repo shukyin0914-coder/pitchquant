@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Camera,
@@ -28,10 +28,17 @@ import type {
   UpcomingAnalysisResponse,
 } from '../types';
 import { KpiCard } from './FormBadges';
-import { AbBreakdownPanel } from './AbBreakdownPanel';
-import { GoldenPairsView } from './GoldenPairsView';
-import { PredictionScoreboardView } from './PredictionScoreboardView';
 import { RawEvidenceDrawer } from './RawEvidenceDrawer';
+
+const AbBreakdownPanel = lazy(() =>
+  import('./AbBreakdownPanel').then((m) => ({ default: m.AbBreakdownPanel }))
+);
+const GoldenPairsView = lazy(() =>
+  import('./GoldenPairsView').then((m) => ({ default: m.GoldenPairsView }))
+);
+const PredictionScoreboardView = lazy(() =>
+  import('./PredictionScoreboardView').then((m) => ({ default: m.PredictionScoreboardView }))
+);
 
 const ALL_LINES_OPTIONS = [
   '0', '0/-0.5', '0/+0.5', '-0.5', '+0.5', '-0.5/-1', '+0.5/+1',
@@ -186,10 +193,27 @@ const LeagueTrailStrip: React.FC<{
 };
 
 export const PatternMatrixView: React.FC = () => {
-  const [mode, setMode] = useState<ModeTab>('ask');
+  const [mode, setModeState] = useState<ModeTab>(() => {
+    try {
+      const saved = sessionStorage.getItem('pq_pattern_mode') as ModeTab | null;
+      const valid: ModeTab[] = ['ask', 'golden', 'pending', 'scoreboard', 'matrix', 'upload'];
+      return saved && valid.includes(saved) ? saved : 'ask';
+    } catch {
+      return 'ask';
+    }
+  });
+  const setMode = useCallback((next: ModeTab) => {
+    setModeState(next);
+    try {
+      sessionStorage.setItem('pq_pattern_mode', next);
+    } catch {
+      // ignore
+    }
+  }, []);
   const [data, setData] = useState<PatternMatrixResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [boardRefreshTick, setBoardRefreshTick] = useState(0);
+  const matrixReqIdRef = useRef(0);
 
   // Filters for Matrix
   const [matrixViewMode, setMatrixViewMode] = useState<'by_league' | 'ab_deep' | 'by_line'>('by_league');
@@ -226,10 +250,32 @@ export const PatternMatrixView: React.FC = () => {
   const [serverHasOcr, setServerHasOcr] = useState<boolean>(true);
   const [ocrStatus, setOcrStatus] = useState<string>('');
 
-  // Mode 1: Ask Upcoming Screenshot
+  // Mode 1: Ask Upcoming Screenshot (persisted in sessionStorage so switching to HKJC app never wipes results!)
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
-  const [askResult, setAskResult] = useState<UpcomingAnalysisResponse | null>(null);
+  const [askResult, setAskResultState] = useState<UpcomingAnalysisResponse | null>(() => {
+    try {
+      const raw = sessionStorage.getItem('pq_ask_result');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as UpcomingAnalysisResponse;
+      return parsed && Array.isArray(parsed.results) ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  const setAskResult = useCallback((next: UpcomingAnalysisResponse | null) => {
+    setAskResultState(next);
+    try {
+      if (next) {
+        sessionStorage.setItem('pq_ask_result', JSON.stringify(next));
+      } else {
+        sessionStorage.removeItem('pq_ask_result');
+      }
+    } catch {
+      // ignore quota errors on huge batches
+    }
+  }, []);
+  const [askFilter, setAskFilter] = useState<'all' | 'recommended' | 'trifecta'>('all');
   const [askCodeLocks, setAskCodeLocks] = useState<Record<number, 'AUTO' | 'A' | 'B'>>({});
   const [openAbDrawer, setOpenAbDrawer] = useState<Record<number, boolean>>({});
   const [saveAsPending, setSaveAsPending] = useState(true);
@@ -357,6 +403,7 @@ export const PatternMatrixView: React.FC = () => {
   };
 
   const loadMatrix = useCallback(() => {
+    const reqId = ++matrixReqIdRef.current;
     setLoading(true);
     api
       .getPatternMatrix({
@@ -366,9 +413,13 @@ export const PatternMatrixView: React.FC = () => {
         side: sideFilter,
         min_count: minCount,
       })
-      .then(setData)
+      .then((res) => {
+        if (reqId === matrixReqIdRef.current) setData(res);
+      })
       .catch(console.error)
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (reqId === matrixReqIdRef.current) setLoading(false);
+      });
     setBoardRefreshTick((t) => t + 1);
   }, [leagueFilter, abFilter, lineFilter, sideFilter, minCount]);
 
@@ -393,22 +444,91 @@ export const PatternMatrixView: React.FC = () => {
   };
 
   const handleAskScreenshot = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []).slice(0, 12);
+    if (files.length === 0) return;
     setAsking(true);
     setAskError(null);
     setOcrStatus('');
     try {
       const useBrowserOcr = !serverHasOcr && !apiKey.trim();
       let res: UpcomingAnalysisResponse;
-      if (useBrowserOcr) {
-        const payload = await extractOcrAndColorGridInBrowser(file, setOcrStatus);
-        setOcrStatus('正在運算 A/B 代碼、上輪原始盤對比及勝率排行...');
-        res = await api.analyzeOcrPayload({ ...payload, save_as_pending: saveAsPending });
+
+      if (files.length === 1) {
+        const file = files[0];
+        if (useBrowserOcr) {
+          const payload = await extractOcrAndColorGridInBrowser(file, setOcrStatus);
+          setOcrStatus('正在運算 A/B 代碼、上輪原始盤對比及勝率排行...');
+          res = await api.analyzeOcrPayload({ ...payload, save_as_pending: saveAsPending });
+        } else {
+          res = await api.analyzeUpcomingScreenshot(file, apiKey, saveAsPending);
+        }
+        res = { ...res, images_processed: 1 };
+      } else if (useBrowserOcr) {
+        const payloads: Record<string, unknown>[] = [];
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          setOcrStatus(`正在辨識第 ${i + 1}/${files.length} 張截圖（${f.name}）...`);
+          const p = await extractOcrAndColorGridInBrowser(f, (msg) =>
+            setOcrStatus(`第 ${i + 1}/${files.length} 張：${msg}`)
+          );
+          payloads.push({ ...p, save_as_pending: saveAsPending });
+        }
+        setOcrStatus(`已讀完 ${files.length} 張截圖，正在合併去重並產生 🔥 三合一總排行榜...`);
+        res = await api.analyzeOcrBatch(payloads, saveAsPending);
       } else {
-        res = await api.analyzeUpcomingScreenshot(file, apiKey, saveAsPending);
+        // Server OCR / Gemini batch: analyze each image sequentially, deduplicate overlapping matches, merge into 1 ranked batch
+        const mergedFixtures: Array<{
+          match_date: string;
+          kickoff_time?: string | null;
+          league: string;
+          home_team: string;
+          away_team: string;
+          home_line: string;
+          home_odds: number;
+          away_line: string;
+          away_odds: number;
+        }> = [];
+        const seen = new Set<string>();
+        let totalSaved = 0;
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          setOcrStatus(`正在分析第 ${i + 1}/${files.length} 張截圖（${f.name}）...`);
+          const part = await api.analyzeUpcomingScreenshot(f, apiKey, saveAsPending);
+          totalSaved += part.saved_pending || 0;
+          for (const m of part.results || []) {
+            const k = `${m.match_date}|${m.home_team}|${m.away_team}|${m.home_line}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            mergedFixtures.push({
+              match_date: m.match_date,
+              kickoff_time: m.kickoff_time,
+              league: m.league,
+              home_team: m.home_team,
+              away_team: m.away_team,
+              home_line: m.home_line,
+              home_odds: m.home_odds,
+              away_line: m.away_line,
+              away_odds: m.away_odds,
+            });
+          }
+        }
+        if (mergedFixtures.length === 0) {
+          res = {
+            db_settled_matches: data?.summary.total_matches || 0,
+            fixtures_analyzed: 0,
+            saved_pending: 0,
+            images_processed: files.length,
+            results: [],
+          };
+        } else {
+          setOcrStatus(`已合併 ${files.length} 張共 ${mergedFixtures.length} 場，正在統一排行...`);
+          const combined = await api.analyzeFixtures(mergedFixtures, false);
+          res = { ...combined, saved_pending: totalSaved, images_processed: files.length };
+        }
       }
+
       setAskResult(res);
+      setAskFilter('all');
       setAskCodeLocks({});
       setOpenAbDrawer({});
       loadMatrix();
@@ -1015,23 +1135,27 @@ export const PatternMatrixView: React.FC = () => {
 
       {/* ================= MODE: DAILY LIVE PREDICTION SCOREBOARD ================= */}
       {mode === 'scoreboard' && (
-        <PredictionScoreboardView
-          refreshSignal={boardRefreshTick}
-          onGoToPending={() => setMode('pending')}
-          onGoToAsk={() => setMode('ask')}
-        />
+        <Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">載入實戰戰績中...</div>}>
+          <PredictionScoreboardView
+            refreshSignal={boardRefreshTick}
+            onGoToPending={() => setMode('pending')}
+            onGoToAsk={() => setMode('ask')}
+          />
+        </Suspense>
       )}
 
       {/* ================= MODE: LIVE 0.00 GOLDEN PAIRS & A/B PASSWORD DICTIONARY ================= */}
       {mode === 'golden' && (
-        <GoldenPairsView
-          refreshSignal={boardRefreshTick}
-          onDataMutated={loadMatrix}
-          initialSubTab={goldenSubTab}
-          leagueCodeLocks={leagueCodeLocks}
-          onLockLeagueCode={handleLockLeagueCode}
-          onGoToAsk={() => setMode('ask')}
-        />
+        <Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">載入黃金密碼表中...</div>}>
+          <GoldenPairsView
+            refreshSignal={boardRefreshTick}
+            onDataMutated={loadMatrix}
+            initialSubTab={goldenSubTab}
+            leagueCodeLocks={leagueCodeLocks}
+            onLockLeagueCode={handleLockLeagueCode}
+            onGoToAsk={() => setMode('ask')}
+          />
+        </Suspense>
       )}
 
       {/* ================= MODE 1: ASK UPCOMING SCREENSHOT (100% PURE HKJC DB) ================= */}
@@ -1144,13 +1268,14 @@ export const PatternMatrixView: React.FC = () => {
 
             <div className="space-y-2.5">
               <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#00d084] hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer transition shadow-lg shadow-emerald-500/20 touch-manipulation">
-                <Sparkles className="w-4 h-4" />
+                <Sparkles className="w-4 h-4 shrink-0" />
                 {asking
                   ? ocrStatus || '正在運算 A/B 判定與勝率排行...'
-                  : '📸 揀一張馬會讓球截圖即時分析（免 API Key）'}
+                  : '📸 揀 1 張或多張馬會讓球截圖合併問盤（免 API Key）'}
                 <input
                   type="file"
                   accept="image/*"
+                  multiple
                   disabled={asking}
                   onChange={handleAskScreenshot}
                   className="hidden"
@@ -1206,14 +1331,64 @@ export const PatternMatrixView: React.FC = () => {
             </div>
           )}
 
-          {askResult && askResult.fixtures_analyzed > 0 && (
+          {askResult && askResult.fixtures_analyzed > 0 && (() => {
+            const indexedAsk = askResult.results.map((m, idx) => {
+              const lgLock = leagueCodeLocks[m.league];
+              const autoCycleCode = autoCycleMode ? m.league_cycle_state?.current_code : undefined;
+              const lockMode: 'AUTO' | 'A' | 'B' =
+                askCodeLocks[idx] !== undefined ? askCodeLocks[idx] : lgLock || autoCycleCode || 'AUTO';
+              const isAiMode = oddsViewMode === 'ai_hmm' && !!m.ai_hmm_view;
+              const isStrict = oddsViewMode === 'strict_dir' && !!m.strict_dir_view;
+              const sd = m.strict_dir_view;
+              const aiV = m.ai_hmm_view;
+              const activeAbCondMap = isStrict ? sd?.ab_conditional : m.ab_conditional;
+              const activeLoopTiersMap = isStrict ? sd?.loop_tiers : m.loop_tiers;
+              const lockedCond = lockMode !== 'AUTO' ? activeAbCondMap?.[lockMode] : null;
+              const activeTier = lockMode !== 'AUTO' ? activeLoopTiersMap?.[lockMode] : null;
+              const hasTierPick = !!(
+                !isAiMode &&
+                activeTier &&
+                activeTier.tier !== 'NONE' &&
+                (activeTier.side === 'HOME' || activeTier.side === 'AWAY')
+              );
+              const effRec = isAiMode
+                ? aiV!.recommendation
+                : hasTierPick
+                ? activeTier!.side!
+                : lockedCond
+                ? lockedCond.recommendation
+                : isStrict
+                ? sd!.recommendation
+                : m.recommendation;
+              const isRec =
+                effRec === 'HOME' ||
+                effRec === 'AWAY' ||
+                (!isStrict && !isAiMode && !!m.league_polarity_signal?.triggered);
+              const isTri = !!aiV?.is_trifecta;
+              return { m, idx, isRec, isTri };
+            });
+            const askRecCount = indexedAsk.filter((x) => x.isRec).length;
+            const askTriCount = indexedAsk.filter((x) => x.isTri).length;
+            const filteredAsk =
+              askFilter === 'trifecta'
+                ? indexedAsk.filter((x) => x.isTri)
+                : askFilter === 'recommended'
+                ? indexedAsk.filter((x) => x.isRec)
+                : indexedAsk;
+
+            return (
             <div className="space-y-4">
-              {/* Top Ranked Summary Card ("6場邊場最易勝出排行") */}
+              {/* Top Ranked Summary Card ("全日／今批篩選排行") */}
               <div className="bg-[#121826] border border-amber-500/35 rounded-2xl p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-black text-amber-300 inline-flex items-center gap-1.5">
-                      <Trophy className="w-4 h-4" /> 今批 {askResult.fixtures_analyzed} 場篩選排行
+                    <h3 className="text-sm font-black text-amber-300 inline-flex flex-wrap items-center gap-1.5">
+                      <Trophy className="w-4 h-4" />
+                      <span>
+                        {askResult.images_processed && askResult.images_processed > 1
+                          ? `已合併 ${askResult.images_processed} 張截圖 · 共 ${askResult.fixtures_analyzed} 場總排行`
+                          : `今批 ${askResult.fixtures_analyzed} 場篩選排行`}
+                      </span>
                     </h3>
                     <div className="text-[11px] text-slate-400 mt-0.5">
                       資料庫 {askResult.db_settled_matches.toLocaleString()} 場 ·{' '}
@@ -1226,6 +1401,41 @@ export const PatternMatrixView: React.FC = () => {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex flex-wrap items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
+                      <button
+                        type="button"
+                        onClick={() => setAskFilter('all')}
+                        className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                          askFilter === 'all'
+                            ? 'bg-slate-800 text-slate-100'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        全部 ({askResult.fixtures_analyzed})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAskFilter('recommended')}
+                        className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                          askFilter === 'recommended'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/45'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        ★ 有建議 ({askRecCount})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAskFilter('trifecta')}
+                        className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                          askFilter === 'trifecta'
+                            ? 'bg-orange-500/25 text-orange-100 border border-orange-400/60'
+                            : 'text-orange-300/85 hover:text-orange-200'
+                        }`}
+                      >
+                        🔥 三合一 ({askTriCount})
+                      </button>
+                    </div>
                     <div className="inline-flex flex-wrap items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
                       <button
                         type="button"
@@ -1293,11 +1503,27 @@ export const PatternMatrixView: React.FC = () => {
                         已入待補錄 ({askResult.saved_pending}) →
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAskResult(null);
+                        setAskFilter('all');
+                      }}
+                      title="清除今批分析暫存結果"
+                      className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-400 hover:text-rose-300 font-bold cursor-pointer touch-manipulation"
+                    >
+                      清除
+                    </button>
                   </div>
                 </div>
 
+                {filteredAsk.length === 0 ? (
+                  <div className="py-5 text-center text-xs text-slate-400 bg-[#0a0e17] border border-slate-800 rounded-xl">
+                    今批賽事未有符合此篩選條件嘅場次，可撳返「全部 ({askResult.fixtures_analyzed})」查看。
+                  </div>
+                ) : (
                 <div className="space-y-1.5">
-                  {askResult.results.map((m, idx) => {
+                  {filteredAsk.map(({ m, idx }) => {
                     const lgLock = leagueCodeLocks[m.league];
                     const autoCycleCode = autoCycleMode ? m.league_cycle_state?.current_code : undefined;
                     const lockMode: 'AUTO' | 'A' | 'B' =
@@ -1497,10 +1723,11 @@ export const PatternMatrixView: React.FC = () => {
                     );
                   })}
                 </div>
+                )}
               </div>
 
               {/* Clean Match Cards: Auto-Cycle League Regime OR Direct Exact-Odds Score */}
-              {askResult.results.map((m, idx) => {
+              {filteredAsk.map(({ m, idx }) => {
                 const lgLock = leagueCodeLocks[m.league];
                 const autoCycleCode = autoCycleMode ? m.league_cycle_state?.current_code : undefined;
                 const lockMode: 'AUTO' | 'A' | 'B' =
@@ -2084,7 +2311,8 @@ export const PatternMatrixView: React.FC = () => {
                 );
               })}
             </div>
-          )}
+            );
+          })()}
         </div>
       )}
 
@@ -3119,7 +3347,9 @@ export const PatternMatrixView: React.FC = () => {
             )}
 
             {matrixViewMode === 'ab_deep' ? (
-              <AbBreakdownPanel />
+              <Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">載入 A/B 深度細分中...</div>}>
+                <AbBreakdownPanel />
+              </Suspense>
             ) : loading || !data ? (
               <div className="py-12 text-center text-slate-400 text-xs">載入盤路大表中...</div>
             ) : matrixViewMode === 'by_league' ? (
@@ -3185,22 +3415,24 @@ export const PatternMatrixView: React.FC = () => {
                                   [lg.league]: !isOpen,
                                 }))
                               }
-                              className="w-full px-3.5 py-3 bg-[#151d2e] border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer touch-manipulation hover:bg-[#192338]"
+                              className="block w-full px-3.5 py-3 bg-[#151d2e] border-b border-slate-800/80 text-left cursor-pointer touch-manipulation hover:bg-[#192338]"
                             >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="text-sm font-black text-slate-100 truncate">
-                                  {lg.league}
-                                </span>
-                                <span className="px-2 py-0.5 rounded-full bg-slate-800 text-sky-300 num text-[11px] font-bold shrink-0">
-                                  {lg.matches} 場
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-2.5 text-[11px] num shrink-0">
-                                <span className="text-emerald-400 font-semibold">主勝 {lg.home_win}</span>
-                                <span className="text-sky-400 font-semibold">客勝 {lg.away_win}</span>
-                                <span className="text-slate-400 font-sans ml-1">
-                                  {isOpen ? '▲' : '▼'}
-                                </span>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-sm font-black text-slate-100 truncate">
+                                    {lg.league}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-800 text-sky-300 num text-[11px] font-bold shrink-0">
+                                    {lg.matches} 場
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2.5 text-[11px] num shrink-0">
+                                  <span className="text-emerald-400 font-semibold">主勝 {lg.home_win}</span>
+                                  <span className="text-sky-400 font-semibold">客勝 {lg.away_win}</span>
+                                  <span className="text-slate-400 font-sans ml-1">
+                                    {isOpen ? '▲' : '▼'}
+                                  </span>
+                                </div>
                               </div>
                             </button>
 

@@ -1061,6 +1061,7 @@ export interface UpcomingAnalysisResponse {
   markov_stay_rate_pct?: number;
   fixtures_analyzed: number;
   saved_pending: number;
+  images_processed?: number;
   results: UpcomingAnalysisMatch[];
 }
 

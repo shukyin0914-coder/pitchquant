@@ -149,6 +149,7 @@ def get_connection() -> Any:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
     return conn
 
 
@@ -297,6 +298,7 @@ CREATE TABLE IF NOT EXISTS hkjc_odds_snapshots (
 );
 
 CREATE INDEX IF NOT EXISTS idx_hkjc_snapshots_fixture ON hkjc_odds_snapshots(fixture_id, captured_at ASC);
+CREATE INDEX IF NOT EXISTS idx_hkjc_fixtures_status_lg ON hkjc_fixtures(status, league_code, match_date DESC);
 
 CREATE TABLE IF NOT EXISTS hkjc_pattern_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -318,6 +320,9 @@ CREATE TABLE IF NOT EXISTS hkjc_pattern_records (
 
 CREATE INDEX IF NOT EXISTS idx_pattern_league ON hkjc_pattern_records(league);
 CREATE INDEX IF NOT EXISTS idx_pattern_lines ON hkjc_pattern_records(home_line, away_line);
+CREATE INDEX IF NOT EXISTS idx_pattern_res_date_id ON hkjc_pattern_records(result, match_date, id);
+CREATE INDEX IF NOT EXISTS idx_pattern_home_team ON hkjc_pattern_records(home_team);
+CREATE INDEX IF NOT EXISTS idx_pattern_away_team ON hkjc_pattern_records(away_team);
 
 CREATE TABLE IF NOT EXISTS simulation_batches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -391,6 +396,8 @@ CREATE TABLE IF NOT EXISTS pattern_prediction_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pred_logs_date ON pattern_prediction_logs(match_date DESC);
+CREATE INDEX IF NOT EXISTS idx_pred_logs_record_id ON pattern_prediction_logs(record_id);
+CREATE INDEX IF NOT EXISTS idx_pred_logs_res_date ON pattern_prediction_logs(actual_result, match_date DESC);
 
 CREATE TABLE IF NOT EXISTS live_bet_tickets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -432,9 +439,9 @@ def _postgres_schema() -> str:
 def init_db() -> None:
     with db_session() as conn:
         if is_postgres():
-            # Fast-path for serverless cold starts: 1 single roundtrip if latest schema is installed!
+            # Fast-path for serverless cold starts: 1 single roundtrip once latest schema + indexes are installed!
             row = conn.execute(
-                "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='live_bet_legs' AND column_name='pre_rates_json'"
+                "SELECT indexname FROM pg_indexes WHERE schemaname='public' AND indexname='idx_pred_logs_record_id'"
             ).fetchone()
             if row and row[0]:
                 return

@@ -118,7 +118,8 @@ def upsert_pattern_records(records: List[Dict[str, Any]]) -> Dict[str, int]:
     skipped = 0
 
     with db_session() as conn:
-        for r in records:
+        for idx_r, r in enumerate(records):
+            sp_name = f"sp_ups_{idx_r}"
             try:
                 match_date = str(r.get("match_date", "")).strip()
                 league = str(r.get("league", "")).strip()
@@ -151,52 +152,77 @@ def upsert_pattern_records(records: List[Dict[str, Any]]) -> Dict[str, int]:
                     skipped += 1
                     continue
 
-                ex = conn.execute(
-                    """
-                    SELECT id FROM hkjc_pattern_records
-                    WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
-                    """,
-                    (match_date, home_team, away_team, home_line),
-                ).fetchone()
+                conn.execute(f"SAVEPOINT {sp_name}")
+                try:
+                    ex = conn.execute(
+                        """
+                        SELECT id, result FROM hkjc_pattern_records
+                        WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
+                        """,
+                        (match_date, home_team, away_team, home_line),
+                    ).fetchone()
 
-                if ex:
-                    conn.execute(
-                        """
-                        UPDATE hkjc_pattern_records
-                        SET league = ?, kickoff_time = COALESCE(?, kickoff_time),
-                            home_odds = ?, away_line = ?, away_odds = ?,
-                            result = ?, zheng_fan = COALESCE(?, zheng_fan),
-                            source_image = COALESCE(?, source_image)
-                        WHERE id = ?
-                        """,
-                        (league, kickoff, home_odds, away_line, away_odds, result, zf, src_img, ex["id"]),
-                    )
-                    updated += 1
-                else:
-                    conn.execute(
-                        """
-                        INSERT INTO hkjc_pattern_records (
-                            source_image, match_date, kickoff_time, league,
-                            home_team, away_team, home_line, home_odds,
-                            away_line, away_odds, result, zheng_fan
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            src_img,
-                            match_date,
-                            kickoff,
-                            league,
-                            home_team,
-                            away_team,
-                            home_line,
-                            home_odds,
-                            away_line,
-                            away_odds,
-                            result,
-                            zf,
-                        ),
-                    )
-                    inserted += 1
+                    if ex:
+                        prev_res = str(ex["result"] or "").upper()
+                        conn.execute(
+                            """
+                            UPDATE hkjc_pattern_records
+                            SET league = ?, kickoff_time = COALESCE(?, kickoff_time),
+                                home_odds = ?, away_line = ?, away_odds = ?,
+                                result = ?, zheng_fan = COALESCE(?, zheng_fan),
+                                source_image = COALESCE(?, source_image)
+                            WHERE id = ?
+                            """,
+                            (league, kickoff, home_odds, away_line, away_odds, result, zf, src_img, ex["id"]),
+                        )
+                        if result in ("HOME_WIN", "AWAY_WIN"):
+                            upd_row = conn.execute(
+                                "SELECT * FROM hkjc_pattern_records WHERE id = ?",
+                                (ex["id"],),
+                            ).fetchone()
+                            if upd_row:
+                                upd_d = dict(upd_row)
+                                upd_d["zheng_fan"] = normalize_ab_code(upd_d.get("zheng_fan"))
+                                _sync_prediction_log_settlement(
+                                    conn,
+                                    upd_d,
+                                    was_pending=(prev_res == "PENDING"),
+                                    prior_ctx=None,
+                                )
+                        updated += 1
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO hkjc_pattern_records (
+                                source_image, match_date, kickoff_time, league,
+                                home_team, away_team, home_line, home_odds,
+                                away_line, away_odds, result, zheng_fan
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                src_img,
+                                match_date,
+                                kickoff,
+                                league,
+                                home_team,
+                                away_team,
+                                home_line,
+                                home_odds,
+                                away_line,
+                                away_odds,
+                                result,
+                                zf,
+                            ),
+                        )
+                        inserted += 1
+                    conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                except Exception:
+                    try:
+                        conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                        conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    except Exception:
+                        pass
+                    skipped += 1
             except Exception:
                 skipped += 1
 
@@ -868,16 +894,13 @@ async def parse_hkjc_screenshot_with_gemini(
     last_err = None
     async with httpx.AsyncClient(timeout=45.0) as client:
         for model in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-            resp = await client.post(url, json=payload)
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            resp = await client.post(url, headers={"x-goog-api-key": key}, json=payload)
             if resp.status_code == 200:
                 data = resp.json()
-                text = (
-                    data.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "[]")
-                )
+                cands = data.get("candidates") or []
+                parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
+                text = str(parts[0].get("text", "[]")) if parts else "[]"
                 # Strip markdown code fences if present
                 cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE)
                 parsed = json.loads(cleaned)
@@ -1448,16 +1471,27 @@ def export_full_backup_json() -> Dict[str, Any]:
         "simulation_batches",
         "simulation_picks",
         "hkjc_fixtures",
-        "hkjc_snapshots",
+        "hkjc_odds_snapshots",
+        "saved_bets",
+        "live_bet_tickets",
+        "live_bet_legs",
     )
     tables_out: Dict[str, List[Dict[str, Any]]] = {}
     counts: Dict[str, int] = {}
 
     with db_session() as conn:
-        for tbl in user_tables:
+        for idx_t, tbl in enumerate(user_tables):
+            sp = f"sp_exp_{idx_t}"
             try:
+                conn.execute(f"SAVEPOINT {sp}")
                 rows = [dict(r) for r in conn.execute(f"SELECT * FROM {tbl} ORDER BY id ASC").fetchall()]
+                conn.execute(f"RELEASE SAVEPOINT {sp}")
             except Exception:
+                try:
+                    conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+                    conn.execute(f"RELEASE SAVEPOINT {sp}")
+                except Exception:
+                    pass
                 rows = []
             # Ensure JSON-safe serialization (timestamps / Decimals)
             clean_rows: List[Dict[str, Any]] = []
@@ -1502,11 +1536,13 @@ def restore_full_backup_json(payload: Dict[str, Any], mode: str = "merge") -> Di
     updated = 0
     skipped = 0
 
+    logs_restored = 0
     with db_session() as conn:
         if m == "replace":
             conn.execute("DELETE FROM hkjc_pattern_records")
 
-        for r in raw_recs:
+        for idx_r, r in enumerate(raw_recs):
+            sp = f"sp_rst_{idx_r}"
             try:
                 match_date = str(r.get("match_date") or "").strip()
                 league = str(r.get("league") or "").strip()
@@ -1527,8 +1563,8 @@ def restore_full_backup_json(payload: Dict[str, Any], mode: str = "merge") -> Di
                     skipped += 1
                     continue
 
-                ex = None
-                if m == "merge":
+                conn.execute(f"SAVEPOINT {sp}")
+                try:
                     ex = conn.execute(
                         """
                         SELECT id FROM hkjc_pattern_records
@@ -1537,45 +1573,135 @@ def restore_full_backup_json(payload: Dict[str, Any], mode: str = "merge") -> Di
                         (match_date, home_team, away_team, home_line),
                     ).fetchone()
 
-                if ex:
-                    conn.execute(
-                        """
-                        UPDATE hkjc_pattern_records
-                        SET league = ?, kickoff_time = ?, home_odds = ?,
-                            away_line = ?, away_odds = ?, result = ?,
-                            zheng_fan = ?, source_image = COALESCE(?, source_image)
-                        WHERE id = ?
-                        """,
-                        (league, kickoff, home_odds, away_line, away_odds, res, zf, src_img, ex["id"]),
-                    )
-                    updated += 1
-                else:
-                    conn.execute(
-                        """
-                        INSERT INTO hkjc_pattern_records (
-                            source_image, match_date, kickoff_time, league,
-                            home_team, away_team, home_line, home_odds,
-                            away_line, away_odds, result, zheng_fan
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            src_img,
-                            match_date,
-                            kickoff,
-                            league,
-                            home_team,
-                            away_team,
-                            home_line,
-                            home_odds,
-                            away_line,
-                            away_odds,
-                            res,
-                            zf,
-                        ),
-                    )
-                    inserted += 1
+                    if ex:
+                        conn.execute(
+                            """
+                            UPDATE hkjc_pattern_records
+                            SET league = ?, kickoff_time = ?, home_odds = ?,
+                                away_line = ?, away_odds = ?, result = ?,
+                                zheng_fan = ?, source_image = COALESCE(?, source_image)
+                            WHERE id = ?
+                            """,
+                            (league, kickoff, home_odds, away_line, away_odds, res, zf, src_img, ex["id"]),
+                        )
+                        updated += 1
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO hkjc_pattern_records (
+                                source_image, match_date, kickoff_time, league,
+                                home_team, away_team, home_line, home_odds,
+                                away_line, away_odds, result, zheng_fan
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                src_img,
+                                match_date,
+                                kickoff,
+                                league,
+                                home_team,
+                                away_team,
+                                home_line,
+                                home_odds,
+                                away_line,
+                                away_odds,
+                                res,
+                                zf,
+                            ),
+                        )
+                        inserted += 1
+                    conn.execute(f"RELEASE SAVEPOINT {sp}")
+                except Exception:
+                    try:
+                        conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+                        conn.execute(f"RELEASE SAVEPOINT {sp}")
+                    except Exception:
+                        pass
+                    skipped += 1
             except Exception:
                 skipped += 1
+
+        # Also restore pattern_prediction_logs if included in backup (prevents losing live scoreboard!)
+        raw_logs = tables.get("pattern_prediction_logs")
+        if isinstance(raw_logs, list) and raw_logs:
+            if m == "replace":
+                conn.execute("DELETE FROM pattern_prediction_logs")
+            for idx_l, lg_r in enumerate(raw_logs):
+                sp_l = f"sp_rlog_{idx_l}"
+                try:
+                    md_l = str(lg_r.get("match_date") or "").strip()
+                    ht_l = str(lg_r.get("home_team") or "").strip()
+                    at_l = str(lg_r.get("away_team") or "").strip()
+                    hl_l = normalize_hkjc_line(str(lg_r.get("home_line") or ""))
+                    if not md_l or not ht_l or not at_l or not hl_l:
+                        continue
+                    conn.execute(f"SAVEPOINT {sp_l}")
+                    try:
+                        ex_l = conn.execute(
+                            """
+                            SELECT id FROM pattern_prediction_logs
+                            WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
+                            """,
+                            (md_l, ht_l, at_l, hl_l),
+                        ).fetchone()
+                        if not ex_l:
+                            # Relink record_id to matching hkjc_pattern_records row if present
+                            rec_match = conn.execute(
+                                """
+                                SELECT id FROM hkjc_pattern_records
+                                WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
+                                """,
+                                (md_l, ht_l, at_l, hl_l),
+                            ).fetchone()
+                            linked_rid = int(rec_match["id"]) if rec_match else None
+                            conn.execute(
+                                """
+                                INSERT INTO pattern_prediction_logs (
+                                    record_id, match_date, kickoff_time, league,
+                                    home_team, away_team, home_line, home_odds,
+                                    away_line, away_odds,
+                                    pred_side, pred_team, pred_source, pred_label, pred_win_prob,
+                                    cycle_code, direct_side, direct_win_prob, is_golden_pair,
+                                    actual_result, actual_code, is_hit, pnl, settled_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    linked_rid,
+                                    md_l,
+                                    lg_r.get("kickoff_time"),
+                                    str(lg_r.get("league") or ""),
+                                    ht_l,
+                                    at_l,
+                                    hl_l,
+                                    round(float(lg_r.get("home_odds") or 1.9), 2),
+                                    normalize_hkjc_line(str(lg_r.get("away_line") or "")),
+                                    round(float(lg_r.get("away_odds") or 1.9), 2),
+                                    str(lg_r.get("pred_side") or "NEUTRAL"),
+                                    lg_r.get("pred_team"),
+                                    str(lg_r.get("pred_source") or "NEUTRAL"),
+                                    lg_r.get("pred_label"),
+                                    float(lg_r.get("pred_win_prob") or 50.0),
+                                    normalize_ab_code(lg_r.get("cycle_code")),
+                                    str(lg_r.get("direct_side") or "NEUTRAL"),
+                                    float(lg_r.get("direct_win_prob") or 50.0),
+                                    int(lg_r.get("is_golden_pair") or 0),
+                                    str(lg_r.get("actual_result") or "PENDING"),
+                                    normalize_ab_code(lg_r.get("actual_code")),
+                                    lg_r.get("is_hit"),
+                                    lg_r.get("pnl"),
+                                    lg_r.get("settled_at"),
+                                ),
+                            )
+                            logs_restored += 1
+                        conn.execute(f"RELEASE SAVEPOINT {sp_l}")
+                    except Exception:
+                        try:
+                            conn.execute(f"ROLLBACK TO SAVEPOINT {sp_l}")
+                            conn.execute(f"RELEASE SAVEPOINT {sp_l}")
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
 
     return {
         "mode": m,
@@ -1583,6 +1709,7 @@ def restore_full_backup_json(payload: Dict[str, Any], mode: str = "merge") -> Di
         "inserted": inserted,
         "updated": updated,
         "skipped": skipped,
+        "logs_restored": logs_restored,
     }
 
 
@@ -2828,16 +2955,13 @@ async def parse_upcoming_screenshot_with_gemini(
     last_err = None
     async with httpx.AsyncClient(timeout=45.0) as client:
         for model in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-            resp = await client.post(url, json=payload)
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            resp = await client.post(url, headers={"x-goog-api-key": key}, json=payload)
             if resp.status_code == 200:
                 data = resp.json()
-                text = (
-                    data.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "[]")
-                )
+                cands = data.get("candidates") or []
+                parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
+                text = str(parts[0].get("text", "[]")) if parts else "[]"
                 cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE)
                 parsed = json.loads(cleaned)
                 if not isinstance(parsed, list):

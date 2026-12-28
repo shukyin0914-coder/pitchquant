@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   CalendarDays,
@@ -63,8 +63,11 @@ export const PredictionScoreboardView: React.FC<Props> = ({
   const [activeLeagueMetric, setActiveLeagueMetric] = useState<LeagueMetricTab | null>(null);
   const [minTwoSettled, setMinTwoSettled] = useState(false);
   const [pnlSortAsc, setPnlSortAsc] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const reqIdRef = useRef(0);
 
   const loadScoreboard = useCallback(() => {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     api
       .getPredictionScoreboard({
@@ -74,9 +77,13 @@ export const PredictionScoreboardView: React.FC<Props> = ({
         source,
         view_mode: viewMode,
       })
-      .then(setData)
+      .then((res) => {
+        if (reqId === reqIdRef.current) setData(res);
+      })
       .catch(console.error)
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (reqId === reqIdRef.current) setLoading(false);
+      });
   }, [dateFrom, dateTo, league, source, viewMode]);
 
   useEffect(() => {
@@ -837,60 +844,62 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                 key={day.date}
                 className="bg-[#121826] border border-slate-800 rounded-2xl overflow-hidden"
               >
-                {/* Day Summary Header */}
+                {/* Day Summary Header (iOS Safari safe: block button wrapping inner flex div) */}
                 <button
                   type="button"
                   onClick={() =>
                     setExpandedDates((prev) => ({ ...prev, [day.date]: !isOpen }))
                   }
-                  className="w-full px-4 py-3 bg-[#151e30] hover:bg-[#19243a] flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer touch-manipulation transition"
+                  className="block w-full px-4 py-3 bg-[#151e30] hover:bg-[#19243a] text-left cursor-pointer touch-manipulation transition"
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-sm font-black text-slate-100 num">
-                      <CalendarDays className="w-4 h-4 text-sky-400" /> {day.date}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold num">
-                      入 {day.submitted} 場 · 出飛 {day.picked} 場
-                    </span>
-                    {day.pending > 0 && (
-                      <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10.5px] font-black num">
-                        ⏳ 待完場 {day.pending}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-black text-slate-100 num">
+                        <CalendarDays className="w-4 h-4 text-sky-400" /> {day.date}
                       </span>
-                    )}
-                  </div>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold num">
+                        入 {day.submitted} 場 · 出飛 {day.picked} 場
+                      </span>
+                      {day.pending > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10.5px] font-black num">
+                          ⏳ 待完場 {day.pending}
+                        </span>
+                      )}
+                    </div>
 
-                  <div className="flex items-center gap-2 num text-xs">
-                    {day.settled_picked > 0 ? (
-                      <>
-                        <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-black">
-                          ✅ 過 {day.hits}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-300 font-black">
-                          ❌ 輸 {day.misses}
-                        </span>
-                        <span className="font-black text-sky-300">
-                          {day.hit_rate_pct}%
-                        </span>
-                        <span
-                          className={`font-black ${
-                            day.pnl > 0
-                              ? 'text-emerald-400'
-                              : day.pnl < 0
-                              ? 'text-rose-400'
-                              : 'text-slate-400'
-                          }`}
-                        >
-                          {day.pnl > 0 ? `+${day.pnl.toFixed(2)}u` : `${day.pnl.toFixed(2)}u`}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-slate-500 text-[11px]">暫未結算出飛場次</span>
-                    )}
-                    {isOpen ? (
-                      <ChevronUp className="w-4 h-4 text-slate-400" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-slate-400" />
-                    )}
+                    <div className="flex items-center gap-2 num text-xs">
+                      {day.settled_picked > 0 ? (
+                        <>
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-black">
+                            ✅ 過 {day.hits}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-300 font-black">
+                            ❌ 輸 {day.misses}
+                          </span>
+                          <span className="font-black text-sky-300">
+                            {day.hit_rate_pct}%
+                          </span>
+                          <span
+                            className={`font-black ${
+                              day.pnl > 0
+                                ? 'text-emerald-400'
+                                : day.pnl < 0
+                                ? 'text-rose-400'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {day.pnl > 0 ? `+${day.pnl.toFixed(2)}u` : `${day.pnl.toFixed(2)}u`}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-slate-500 text-[11px]">暫未結算出飛場次</span>
+                      )}
+                      {isOpen ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400" />
+                      )}
+                    </div>
                   </div>
                 </button>
 
@@ -1101,14 +1110,36 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                               </span>
                             )}
 
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteLog(it.id)}
-                              title="移除此筆戰績紀錄（不影響資料庫場次）"
-                              className="p-1.5 rounded-lg bg-[#0a0e17] border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-500/40 cursor-pointer touch-manipulation"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {confirmDeleteId === it.id ? (
+                              <div className="inline-flex items-center gap-1 bg-rose-500/15 border border-rose-500/55 rounded-lg px-2 py-0.5 text-[10.5px]">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    handleDeleteLog(it.id);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-rose-500 text-white font-black cursor-pointer touch-manipulation"
+                                >
+                                  確定刪
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-1 py-0.5 text-slate-300 hover:text-white font-bold cursor-pointer touch-manipulation"
+                                >
+                                  取消
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(it.id)}
+                                title="移除此筆戰績紀錄（不影響資料庫場次）"
+                                className="p-2 rounded-lg bg-[#0a0e17] border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-500/40 cursor-pointer touch-manipulation"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );

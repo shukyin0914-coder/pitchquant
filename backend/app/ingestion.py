@@ -250,6 +250,12 @@ def parse_football_data_csv(
 def upsert_matches(records: List[Tuple[Any, ...]]) -> int:
     if not records:
         return 0
+    # Deduplicate by conflict key (league_code, match_date, home_team, away_team) so
+    # PostgreSQL execute_values ON CONFLICT DO UPDATE never hits CardinalityViolation!
+    dedup_map: Dict[Tuple[Any, Any, Any, Any], Tuple[Any, ...]] = {}
+    for rec in records:
+        dedup_map[(rec[0], rec[2], rec[3], rec[4])] = rec
+    records = list(dedup_map.values())
     sql = """
         INSERT INTO matches (
             league_code, season, match_date, home_team, away_team,

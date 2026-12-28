@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   Archive,
   Compass,
@@ -15,15 +15,31 @@ import {
 import { api } from './api';
 import { setTeamZhMap } from './teamZh';
 import type { MetaResponse, OverviewResponse } from './types';
-import { OverviewView } from './components/OverviewView';
-import { SimulatorView } from './components/SimulatorView';
 import { PatternMatrixView } from './components/PatternMatrixView';
-import { LiveBetTrackerView } from './components/LiveBetTrackerView';
-import { MatchDataManagerView } from './components/MatchDataManagerView';
-import { HkjcVaultView } from './components/HkjcVaultView';
-import { ExplorerView } from './components/ExplorerView';
-import { DataLedgerView } from './components/DataLedgerView';
 import { LoginView } from './components/LoginView';
+
+// Code-split all non-default tabs so initial mobile bundle excludes Recharts (~450KB+) & secondary views
+const LiveBetTrackerView = lazy(() =>
+  import('./components/LiveBetTrackerView').then((m) => ({ default: m.LiveBetTrackerView }))
+);
+const MatchDataManagerView = lazy(() =>
+  import('./components/MatchDataManagerView').then((m) => ({ default: m.MatchDataManagerView }))
+);
+const SimulatorView = lazy(() =>
+  import('./components/SimulatorView').then((m) => ({ default: m.SimulatorView }))
+);
+const OverviewView = lazy(() =>
+  import('./components/OverviewView').then((m) => ({ default: m.OverviewView }))
+);
+const ExplorerView = lazy(() =>
+  import('./components/ExplorerView').then((m) => ({ default: m.ExplorerView }))
+);
+const HkjcVaultView = lazy(() =>
+  import('./components/HkjcVaultView').then((m) => ({ default: m.HkjcVaultView }))
+);
+const DataLedgerView = lazy(() =>
+  import('./components/DataLedgerView').then((m) => ({ default: m.DataLedgerView }))
+);
 
 type TabId = 'patterns' | 'live' | 'records' | 'simulator' | 'overview' | 'explorer' | 'hkjc' | 'data';
 
@@ -46,7 +62,23 @@ const NAV_ITEMS: {
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabId>('patterns');
+  const [activeTab, setActiveTabState] = useState<TabId>(() => {
+    try {
+      const saved = sessionStorage.getItem('pq_active_tab') as TabId | null;
+      const valid: TabId[] = ['patterns', 'live', 'records', 'simulator', 'overview', 'explorer', 'hkjc', 'data'];
+      return saved && valid.includes(saved) ? saved : 'patterns';
+    } catch {
+      return 'patterns';
+    }
+  });
+  const setActiveTab = useCallback((next: TabId) => {
+    setActiveTabState(next);
+    try {
+      sessionStorage.setItem('pq_active_tab', next);
+    } catch {
+      // ignore
+    }
+  }, []);
   const [navLeague, setNavLeague] = useState<string | undefined>(undefined);
   const [navTeam, setNavTeam] = useState<string | undefined>(undefined);
 
@@ -73,7 +105,9 @@ export default function App() {
     }
     if (ovRes.status === 'fulfilled') {
       setOverview(ovRes.value);
-      return;
+      if (metaRes.status === 'fulfilled') {
+        return;
+      }
     }
 
     const firstErr = (
@@ -309,40 +343,46 @@ export default function App() {
           )}
 
           {activeTab === 'patterns' && <PatternMatrixView />}
-          {activeTab === 'live' && <LiveBetTrackerView />}
-          {activeTab === 'records' && <MatchDataManagerView />}
-          {activeTab === 'simulator' && <SimulatorView />}
-          {activeTab === 'overview' && (
-            <OverviewView
-              overview={overview}
-              onSync={handleQuickSync}
-              syncing={syncing}
-              onNavigate={handleNavigate}
-            />
-          )}
-          {activeTab === 'explorer' && (
-            <ExplorerView
-              overview={overview}
-              initialLeague={navLeague}
-              initialTeam={navTeam}
-              onSync={handleQuickSync}
-              syncing={syncing}
-            />
-          )}
-          {activeTab === 'hkjc' && (
-            <HkjcVaultView
-              meta={meta}
-              overview={overview}
-              onRefreshOverview={refreshAll}
-            />
-          )}
-          {activeTab === 'data' && (
-            <DataLedgerView
-              meta={meta}
-              overview={overview}
-              onRefreshOverview={refreshAll}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-xs text-slate-400">載入分頁模組中...</div>
+            }
+          >
+            {activeTab === 'live' && <LiveBetTrackerView />}
+            {activeTab === 'records' && <MatchDataManagerView />}
+            {activeTab === 'simulator' && <SimulatorView />}
+            {activeTab === 'overview' && (
+              <OverviewView
+                overview={overview}
+                onSync={handleQuickSync}
+                syncing={syncing}
+                onNavigate={handleNavigate}
+              />
+            )}
+            {activeTab === 'explorer' && (
+              <ExplorerView
+                overview={overview}
+                initialLeague={navLeague}
+                initialTeam={navTeam}
+                onSync={handleQuickSync}
+                syncing={syncing}
+              />
+            )}
+            {activeTab === 'hkjc' && (
+              <HkjcVaultView
+                meta={meta}
+                overview={overview}
+                onRefreshOverview={refreshAll}
+              />
+            )}
+            {activeTab === 'data' && (
+              <DataLedgerView
+                meta={meta}
+                overview={overview}
+                onRefreshOverview={refreshAll}
+              />
+            )}
+          </Suspense>
         </div>
       </main>
 

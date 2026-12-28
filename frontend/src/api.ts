@@ -493,6 +493,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  analyzeOcrBatch: (payloads: Record<string, unknown>[], saveAsPending = true) =>
+    request<UpcomingAnalysisResponse>('/patterns/analyze-ocr-batch', {
+      method: 'POST',
+      body: JSON.stringify({ payloads, save_as_pending: saveAsPending }),
+    }),
   analyzeFixtures: (
     fixtures: Array<{
       match_date: string;

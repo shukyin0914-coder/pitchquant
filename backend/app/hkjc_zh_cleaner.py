@@ -344,6 +344,9 @@ def clean_hkjc_league(raw: str) -> str:
     s = re.sub(r"^[•·‧・©®™@＠#＃\$＄\[\]【】〔〕［］()（）「」『』<>《》,，.。;；:：\s]+", "", s)
     # Early cut on spam/watermark suffixes glued onto a valid league (e.g. "德國串組聯費：00※...")
     s = re.sub(r"[：:].*$", "", s)
+    # Preserve valid spaced prefixes like "U21 歐國外" or "亞冠盃 2" before stripping trailing OCR noise
+    s = re.sub(r"\b(U\d{2})\s+([\u4e00-\u9fff])", r"\1\2", s, flags=re.IGNORECASE)
+    s = re.sub(r"(亞冠盃)\s+(2)\b", r"\1\2", s)
     # Strip icon/bracket noise after space or opening bracket (ASCII + full-width!)
     s = re.sub(r"\s+.*$", "", s)
     s = re.sub(r"[（(【\[［〔「『<｛《].*$", "", s)
@@ -363,15 +366,42 @@ def clean_hkjc_league(raw: str) -> str:
     if s in CANONICAL_LEAGUE_SET:
         return s
 
-    # Fuzzy snap to canonical HKJC league if very close (1-char OCR typo on >= 4-char league name)
+    # Fuzzy snap to canonical HKJC league ONLY if country/prefix matches and tier keywords match
+    # (prevents 蘇格蘭冠軍聯賽 -> 英格蘭冠軍聯賽, 波蘭乙組聯賽 -> 荷蘭乙組聯賽, 比利時超級盃 -> 比利時盃!)
     if len(s) >= 4 and not _DATE_RE.search(s) and not _TIME_RE.search(s):
         matches = difflib.get_close_matches(s, CANONICAL_HKJC_LEAGUES, n=1, cutoff=0.80)
         if matches:
             cand = matches[0]
-            # Never snap 女子 <-> non-女子 or 甲組 <-> 乙組
-            if ("女子" in s) == ("女子" in cand) and ("乙組" in s) == ("乙組" in cand) and ("甲組" in s) == ("甲組" in cand):
+            tier_guards = ("女子", "甲組", "乙組", "丙組", "超級", "冠軍", "聯賽盃", "超級盃", "足總盃")
+            same_tiers = all((g in s) == (g in cand) for g in tier_guards)
+            # Require at least the first character (country/region) to match unless very high similarity with 2nd char match
+            same_region = (s[0] == cand[0]) or (len(s) >= 5 and s[1:3] == cand[1:3] and difflib.SequenceMatcher(None, s, cand).ratio() >= 0.86)
+            if same_tiers and same_region:
                 return cand
     return s
+
+
+_TEAM_CHAR_FIXES = (
+    ("联", "聯"),
+    ("赛", "賽"),
+    ("国", "國"),
+    ("兰", "蘭"),
+    ("尔", "爾"),
+    ("马", "馬"),
+    ("亚", "亞"),
+    ("罗", "羅"),
+    ("伦", "倫"),
+    ("维", "維"),
+    ("纳", "納"),
+    ("萨", "薩"),
+    ("达", "達"),
+    ("贝", "貝"),
+    ("门", "門"),
+    ("队", "隊"),
+    ("圣", "聖"),
+    ("汉", "漢"),
+    ("欧", "歐"),
+)
 
 
 def clean_hkjc_team(raw: str) -> str:
@@ -386,8 +416,8 @@ def clean_hkjc_team(raw: str) -> str:
     s = re.sub(r"([\u4e00-\u9fff])\s+", r"\1", s)
     s = re.sub(r"\s+([\u4e00-\u9fff])", r"\1", s)
     s = s.strip()
-    for old, new in _CHAR_FIXES[:18]:
-        # Only apply safe simplified->HK traditional char fixes on teams
+    for old, new in _TEAM_CHAR_FIXES:
+        # Explicit safe simplified->HK traditional char fixes on teams
         s = s.replace(old, new)
     if s in _TEAM_EXACT_MAP:
         return _TEAM_EXACT_MAP[s]

@@ -200,11 +200,22 @@ _EXTRA_ZH_TO_EN: Dict[str, List[str]] = {
     "阿拉伯建築": ["arab contractors", "al mokawloon"],
 }
 
+# Keep ONLY non-distinguishing club boilerplate in _STOP_WORDS so same-city rivals
+# (Man Utd vs Man City, AC Milan vs Inter Milan, Bristol City vs Bristol Rovers,
+# Real Madrid vs Atletico Madrid) NEVER collide!
 _STOP_WORDS = {
-    "fc", "afc", "sc", "cf", "ac", "cd", "ca", "rcd", "ud", "sd", "sv", "vfb", "vfl", "tsv", "fk", "sk",
-    "club", "de", "la", "el", "the", "united", "utd", "city", "town", "rovers", "wanderers", "athletic",
-    "albion", "hotspur", "county", "football", "calcio", "sporting", "real", "saint", "st",
+    "fc", "afc", "sc", "cf", "cd", "ca", "rcd", "ud", "sd", "sv", "vfb", "vfl", "tsv", "fk", "sk",
+    "club", "de", "la", "el", "the", "football", "calcio", "saint", "st",
 }
+
+_RIVAL_CONFLICT_PAIRS = (
+    ({"united", "utd"}, {"city", "rovers", "wednesday"}),
+    ({"city"}, {"united", "utd", "rovers", "wanderers"}),
+    ({"ac"}, {"inter", "internazionale"}),
+    ({"inter", "internazionale"}, {"ac"}),
+    ({"real"}, {"atletico"}),
+    ({"atletico"}, {"real"}),
+)
 
 # Short in-memory cache so 30s polling stays fast and polite to ESPN
 _ESPN_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
@@ -259,13 +270,31 @@ def _team_match_score(zh_team: str, espn_names: List[str]) -> float:
             return 0.0
 
     best = 0.0
+    all_cand_tokens = set()
+    for c in cands:
+        all_cand_tokens.update(c.split())
+
     for c in cands:
         ct = _core_tokens(c)
+        c_all = set(c.split())
         for e in espn_norms:
             if c == e:
                 return 1.0
+            e_all = set(e.split())
+            # Guard against same-city rival false positives across ALL aliases of the club
+            # (e.g. AC Milan ["ac milan", "milan"] vs Inter Milan; Man Utd vs Man City)
+            rival_conflict = any(
+                (all_cand_tokens & g1) and (e_all & g2) and not (all_cand_tokens & g2) and not (e_all & g1)
+                for g1, g2 in _RIVAL_CONFLICT_PAIRS
+            )
+            if rival_conflict:
+                continue
             if len(c) >= 4 and (c in e or e in c):
-                best = max(best, 0.92)
+                # Avoid short generic city substring collision like "milan" inside "inter milan" when prefix differs
+                if len(c_all) == 1 and len(e_all) >= 2 and any(e_all & g for g, _ in _RIVAL_CONFLICT_PAIRS):
+                    pass
+                else:
+                    best = max(best, 0.92)
             et = _core_tokens(e)
             if ct and et:
                 inter = ct & et
@@ -394,7 +423,8 @@ def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
     cur_away: Optional[str] = None
     cur_kickoff: Optional[str] = None
 
-    code_re = re.compile(r"\b(FB\d{3,5})\b", re.IGNORECASE)
+    # Match FB0909 even when glued directly to Chinese text (e.g. "FB0909英格蘭超級聯賽")
+    code_re = re.compile(r"(?<![A-Z0-9])(FB\d{3,5})(?!\d)", re.IGNORECASE)
     # Explicit date+time only (avoids phone status-bar clock false positives like "12:05")
     dt_dmy_re = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\s+(\d{1,2}:\d{2})\b")
     dt_ymd_re = re.compile(r"\b\d{4}-(\d{2})-(\d{2})\s+(\d{1,2}:\d{2})\b")
@@ -470,8 +500,9 @@ def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
                         "kickoff_hk": cur_kickoff,
                     }
                 )
-                # Reset per-leg fields so next leg starts cleanly
+                # Reset per-leg fields so next leg starts cleanly (never bleed previous league!)
                 cur_code = None
+                cur_league = ""
                 cur_home = None
                 cur_away = None
                 cur_kickoff = None
@@ -495,6 +526,11 @@ def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
 def _fetch_espn_slug(slug: str, date_param: Optional[str] = None) -> List[Dict[str, Any]]:
     cache_key = f"{slug}:{date_param or 'now'}"
     now = time.monotonic()
+    # Prune expired entries periodically so warm Vercel instances never leak memory
+    if len(_ESPN_CACHE) > 96:
+        stale = [k for k, (ts, _) in _ESPN_CACHE.items() if (now - ts) >= _CACHE_TTL_SEC * 3]
+        for k in stale:
+            _ESPN_CACHE.pop(k, None)
     cached = _ESPN_CACHE.get(cache_key)
     if cached and (now - cached[0]) < _CACHE_TTL_SEC:
         return cached[1]
@@ -961,6 +997,14 @@ def _match_leg_to_db_record(
     if not ht or not at or not db_records:
         return None
 
+    # Parse betslip kickoff MM/DD if available so a brand-new rematch NEVER wrongly binds to last week's settled game!
+    leg_ko = str(leg.get("kickoff_hk") or "").strip()
+    leg_md_dt: Optional[datetime] = None
+    m_ko = re.match(r"^(\d{2})/(\d{2})\s+", leg_ko)
+    if m_ko:
+        sk = _infer_sort_key_from_mmdd(leg_ko)
+        leg_md_dt = _parse_sort_key_hk(sk) if sk else None
+
     best_rec: Optional[Dict[str, Any]] = None
     best_score = 0.0
     for rec in db_records:
@@ -970,6 +1014,16 @@ def _match_leg_to_db_record(
         as_ = _zh_team_sim(at, str(rec.get("away_team") or ""))
         if as_ < 0.70:
             continue
+        # Date compatibility check when kickoff_hk is known (allow ±2 days for UTC/HK date shift)
+        if leg_md_dt and rec.get("match_date"):
+            try:
+                rec_dt = datetime.strptime(str(rec["match_date"])[:10], "%Y-%m-%d").replace(
+                    tzinfo=timezone(timedelta(hours=8))
+                )
+                if abs((leg_md_dt.date() - rec_dt.date()).days) > 2:
+                    continue
+            except Exception:
+                pass
         score = hs + as_
         if rec.get("kickoff_time"):
             score += 0.12
@@ -991,6 +1045,7 @@ def _fetch_recent_pattern_records(conn: Any) -> Tuple[List[Dict[str, Any]], List
     pattern_rows: List[Dict[str, Any]] = []
     log_rows_out: List[Dict[str, Any]] = []
     try:
+        conn.execute("SAVEPOINT sp_rec_pat")
         rows = conn.execute(
             """
             SELECT match_date, kickoff_time, league, home_team, away_team,
@@ -1002,13 +1057,19 @@ def _fetch_recent_pattern_records(conn: Any) -> Tuple[List[Dict[str, Any]], List
             """,
             (cutoff,),
         ).fetchall()
+        conn.execute("RELEASE SAVEPOINT sp_rec_pat")
         for r in rows:
             d = dict(r)
             d["_src"] = "pattern"
             pattern_rows.append(d)
     except Exception:
-        pass
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT sp_rec_pat")
+            conn.execute("RELEASE SAVEPOINT sp_rec_pat")
+        except Exception:
+            pass
     try:
+        conn.execute("SAVEPOINT sp_rec_log")
         log_rows = conn.execute(
             """
             SELECT match_date, kickoff_time, league, home_team, away_team,
@@ -1021,12 +1082,17 @@ def _fetch_recent_pattern_records(conn: Any) -> Tuple[List[Dict[str, Any]], List
             """,
             (cutoff,),
         ).fetchall()
+        conn.execute("RELEASE SAVEPOINT sp_rec_log")
         for r in log_rows:
             d = dict(r)
             d["_src"] = "log"
             log_rows_out.append(d)
     except Exception:
-        pass
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT sp_rec_log")
+            conn.execute("RELEASE SAVEPOINT sp_rec_log")
+        except Exception:
+            pass
     return pattern_rows, log_rows_out
 
 
@@ -1156,26 +1222,40 @@ def _enrich_tickets_with_live_scores(
                 db_res = str((db_rec or {}).get("result") or "").upper()
 
                 if db_res in ("HOME_WIN", "AWAY_WIN"):
-                    # Sync settled result directly from your 待補錄 / 賽事資料庫 (crucial for non-ESPN leagues like Egypt!)
+                    # Verify bet handicap line matches DB opening line before grading via DB result
                     side_u = str(leg.get("bet_side") or "").upper()
-                    won = (side_u == "HOME" and db_res == "HOME_WIN") or (
-                        side_u == "AWAY" and db_res == "AWAY_WIN"
+                    leg_ln = normalize_hkjc_line(str(leg.get("bet_line") or ""))
+                    db_ln = normalize_hkjc_line(
+                        str((db_rec or {}).get("home_line" if side_u == "HOME" else "away_line") or "")
                     )
-                    ah = (
-                        {
-                            "code": "WIN",
-                            "color": "green",
-                            "label": "贏盤 (已補錄)",
-                            "detail": "已由待補錄結算確認過盤",
+                    line_ok = (not leg_ln) or (not db_ln) or (leg_ln == db_ln)
+                    if line_ok:
+                        # Sync settled result directly from your 待補錄 / 賽事資料庫 (crucial for non-ESPN leagues like Egypt!)
+                        won = (side_u == "HOME" and db_res == "HOME_WIN") or (
+                            side_u == "AWAY" and db_res == "AWAY_WIN"
+                        )
+                        ah = (
+                            {
+                                "code": "WIN",
+                                "color": "green",
+                                "label": "贏盤 (已補錄)",
+                                "detail": "已由待補錄結算確認過盤",
+                            }
+                            if won
+                            else {
+                                "code": "LOSS",
+                                "color": "red",
+                                "label": "輸盤 (已補錄)",
+                                "detail": "已由待補錄結算確認未過盤",
+                            }
+                        )
+                    else:
+                        ah = {
+                            "code": "UNMATCHED",
+                            "color": "slate",
+                            "label": "已完場·盤口不同",
+                            "detail": f"飛單盤口 [{leg_ln}] 與資料庫 [{db_ln}] 不同，請以馬會實單為準",
                         }
-                        if won
-                        else {
-                            "code": "LOSS",
-                            "color": "red",
-                            "label": "輸盤 (已補錄)",
-                            "detail": "已由待補錄結算確認未過盤",
-                        }
-                    )
                     leg["live"] = {
                         "matched": True,
                         "state": "FT",

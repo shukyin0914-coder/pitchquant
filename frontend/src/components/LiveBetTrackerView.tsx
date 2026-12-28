@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, Clock, Radio, RefreshCw, Trash2, User } from 'lucide-react';
 import { api } from '../api';
 import { extractBetSlipLinesInBrowser } from '../browserOcr';
@@ -28,10 +28,17 @@ export const LiveBetTrackerView: React.FC = () => {
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc'); // asc = nearest kickoff first
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
+  const [confirmSwitchId, setConfirmSwitchId] = useState<number | null>(null);
+  const [confirmDeleteTicketId, setConfirmDeleteTicketId] = useState<number | null>(null);
+  const reqIdRef = useRef(0);
+  const activeOwnerRef = useRef<LiveBetOwner>(ownerTab);
+  activeOwnerRef.current = ownerTab;
 
   const handleSelectOwnerTab = (next: LiveBetOwner) => {
     setOwnerTab(next);
     setConfirmClearAll(false);
+    setConfirmSwitchId(null);
+    setConfirmDeleteTicketId(null);
     try {
       localStorage.setItem('pq_live_owner', next);
     } catch {
@@ -41,18 +48,25 @@ export const LiveBetTrackerView: React.FC = () => {
 
   const loadLiveBets = useCallback(
     async (silent = false) => {
+      const reqId = ++reqIdRef.current;
+      const targetOwner = ownerTab;
       if (!silent) setRefreshing(true);
       try {
-        const res = await api.getLiveBets(ownerTab);
+        const res = await api.getLiveBets(targetOwner);
+        // Guard against stale async response overwriting a newly switched Leo <-> Hints tab
+        if (reqId !== reqIdRef.current || activeOwnerRef.current !== targetOwner) return;
         setData(res);
         setError(null);
       } catch (err) {
+        if (reqId !== reqIdRef.current) return;
         if (!silent) {
           setError(err instanceof Error ? err.message : '拉取實時比分失敗');
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (reqId === reqIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [ownerTab]
@@ -65,21 +79,33 @@ export const LiveBetTrackerView: React.FC = () => {
   useEffect(() => {
     if (!pollSeconds || pollSeconds <= 0) return;
     const timer = window.setInterval(() => {
+      // Pause background polling when tab is hidden (e.g. switched to HKJC app)
+      if (document.hidden) return;
       loadLiveBets(true);
     }, pollSeconds * 1000);
-    return () => window.clearInterval(timer);
+    const onVisChange = () => {
+      if (!document.hidden) {
+        loadLiveBets(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
   }, [pollSeconds, loadLiveBets]);
 
   const handleUploadSlip = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const uploadOwner = activeOwnerRef.current;
     setUploading(true);
     setError(null);
     setOcrStatus('正在讀取馬會投注飛截圖...');
     try {
       const { filename, lines } = await extractBetSlipLinesInBrowser(file, setOcrStatus);
-      setOcrStatus(`正在解析場次（存入 ${ownerTab}）並拉取實時比分...`);
-      await api.uploadLiveBetSlipOcr({ filename, lines, owner: ownerTab });
+      setOcrStatus(`正在解析場次（存入 ${uploadOwner}）並拉取實時比分...`);
+      await api.uploadLiveBetSlipOcr({ filename, lines, owner: uploadOwner });
       await loadLiveBets(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : '讀單失敗，請確認截圖清晰顯示隊名及讓球盤口賠率');
@@ -93,22 +119,24 @@ export const LiveBetTrackerView: React.FC = () => {
   const handleSwitchTicketOwner = async (ticketId: number, currentOwner: LiveBetOwner) => {
     const nextOwner: LiveBetOwner = currentOwner === 'Leo' ? 'Hints' : 'Leo';
     try {
+      setConfirmSwitchId(null);
       await api.updateLiveBetOwner(ticketId, nextOwner);
       await loadLiveBets(true);
     } catch (err) {
-      console.error(err);
+      setError(err instanceof Error ? err.message : '轉移飛單失敗');
     }
   };
 
   const handleDeleteTicket = async (ticketId: number) => {
     try {
+      setConfirmDeleteTicketId(null);
       await api.deleteLiveBetTicket(ticketId);
       setData((prev) =>
         prev ? { ...prev, tickets: prev.tickets.filter((t) => t.id !== ticketId) } : prev
       );
       loadLiveBets(true);
     } catch (err) {
-      console.error(err);
+      setError(err instanceof Error ? err.message : '刪除飛單失敗');
     }
   };
 
@@ -430,18 +458,43 @@ export const LiveBetTrackerView: React.FC = () => {
                 {/* Ticket Header & Live Survival Strip */}
                 <div className="px-4 py-3 bg-[#151e30] border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchTicketOwner(tk.id, tk.owner)}
-                      title="撳一下切換此飛歸屬（Leo ⇄ Hints）"
-                      className={`px-2 py-0.5 rounded-lg text-[11px] font-black border cursor-pointer touch-manipulation transition ${
-                        tk.owner === 'Hints'
-                          ? 'bg-sky-500/20 text-sky-200 border-sky-400/55 hover:bg-sky-500/30'
-                          : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/55 hover:bg-emerald-500/30'
-                      }`}
-                    >
-                      👤 {tk.owner} ⇄
-                    </button>
+                    {confirmSwitchId === tk.id ? (
+                      <div className="inline-flex items-center gap-1 bg-amber-500/15 border border-amber-400/60 rounded-lg px-2 py-0.5 text-[11px] font-black">
+                        <span className="text-amber-200">
+                          轉俾 {tk.owner === 'Leo' ? 'Hints' : 'Leo'}?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchTicketOwner(tk.id, tk.owner)}
+                          className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 cursor-pointer touch-manipulation"
+                        >
+                          確定
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmSwitchId(null)}
+                          className="px-1 py-0.5 rounded text-slate-300 hover:text-white cursor-pointer touch-manipulation"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmSwitchId(tk.id);
+                          setConfirmDeleteTicketId(null);
+                        }}
+                        title="撳兩下確認切換此飛歸屬（Leo ⇄ Hints）"
+                        className={`px-2 py-1 rounded-lg text-[11px] font-black border cursor-pointer touch-manipulation transition ${
+                          tk.owner === 'Hints'
+                            ? 'bg-sky-500/20 text-sky-200 border-sky-400/55 hover:bg-sky-500/30'
+                            : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/55 hover:bg-emerald-500/30'
+                        }`}
+                      >
+                        👤 {tk.owner} ⇄
+                      </button>
+                    )}
                     <span className="text-sm font-black text-slate-100">{tk.title}</span>
                     <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold num">
                       共 {s.total} 場
@@ -475,14 +528,36 @@ export const LiveBetTrackerView: React.FC = () => {
                         ⏳ 未開 {s.pre}
                       </span>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTicket(tk.id)}
-                      title="刪除整張飛"
-                      className="p-1.5 rounded-lg bg-[#0a0e17] border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 cursor-pointer touch-manipulation"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {confirmDeleteTicketId === tk.id ? (
+                      <div className="inline-flex items-center gap-1 bg-rose-500/15 border border-rose-500/55 rounded-lg px-2 py-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTicket(tk.id)}
+                          className="px-1.5 py-0.5 rounded bg-rose-500 text-white font-black cursor-pointer touch-manipulation"
+                        >
+                          確定刪飛
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteTicketId(null)}
+                          className="px-1 py-0.5 rounded text-slate-300 hover:text-white font-bold cursor-pointer touch-manipulation"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteTicketId(tk.id);
+                          setConfirmSwitchId(null);
+                        }}
+                        title="刪除整張飛"
+                        className="p-2 rounded-lg bg-[#0a0e17] border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 cursor-pointer touch-manipulation"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
