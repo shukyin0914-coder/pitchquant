@@ -1627,6 +1627,25 @@ export interface PatternDuplicatesAuditResponse {
   log_duplicate_groups: number;
   orphan_logs: number;
   extra_logs: number;
+  ghost_pending_logs?: Array<{
+    id: number;
+    match_date: string;
+    kickoff_time: string | null;
+    league: string;
+    home_team: string;
+    away_team: string;
+    home_line: string;
+    reason: string;
+  }>;
+  desync_settled_logs?: Array<{
+    id: number;
+    record_id: number;
+    match_date: string;
+    home_team: string;
+    away_team: string;
+    actual_result: string;
+  }>;
+  stale_record_id_logs?: number;
   total_cleanable: number;
   record_groups: PatternDuplicateGroup[];
   log_groups: Array<{
@@ -1646,5 +1665,6 @@ export interface PatternDuplicatesCleanupResponse {
   logs_relinked: number;
   logs_removed: number;
   orphan_logs_removed: number;
+  logs_synced_settled?: number;
   total_removed: number;
 }

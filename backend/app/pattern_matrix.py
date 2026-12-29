@@ -244,18 +244,28 @@ def _sync_log_metadata_safe(
     home_team: str,
     away_team: str,
 ) -> None:
-    """Sync non-prediction metadata (date/time/league/team names) to pattern_prediction_logs safely without violating UNIQUE."""
+    """Sync non-prediction metadata (date/time/league/team names) to the VERIFIED matching log safely without violating UNIQUE."""
+    cand = {
+        "match_date": match_date,
+        "kickoff_time": kickoff_time,
+        "league": league,
+        "home_team": home_team,
+        "away_team": away_team,
+    }
+    log_ex = _find_existing_prediction_log(conn, cand, record_id)
+    if not log_ex:
+        return
     sp = f"sp_logmeta_{record_id}"
     try:
         conn.execute(f"SAVEPOINT {sp}")
         conn.execute(
             """
             UPDATE pattern_prediction_logs
-            SET match_date = ?, kickoff_time = COALESCE(NULLIF(?, ''), kickoff_time),
+            SET record_id = ?, match_date = ?, kickoff_time = COALESCE(NULLIF(?, ''), kickoff_time),
                 league = ?, home_team = ?, away_team = ?
-            WHERE record_id = ?
+            WHERE id = ?
             """,
-            (match_date, kickoff_time or "", league, home_team, away_team, record_id),
+            (record_id, match_date, kickoff_time or "", league, home_team, away_team, int(log_ex["id"])),
         )
         conn.execute(f"RELEASE SAVEPOINT {sp}")
     except Exception:
@@ -1163,11 +1173,17 @@ def seed_initial_7_screenshots() -> Dict[str, int]:
 
 def delete_pattern_record(record_id: int) -> None:
     with db_session() as conn:
-        cur = conn.execute("DELETE FROM hkjc_pattern_records WHERE id = ?", (record_id,))
-        if cur.rowcount == 0:
+        rec_row = conn.execute("SELECT * FROM hkjc_pattern_records WHERE id = ?", (record_id,)).fetchone()
+        if not rec_row:
             raise ValueError("Record not found")
-        # Also remove linked prediction log so deleted records never linger as ghost duplicates in 實戰戰績!
-        conn.execute("DELETE FROM pattern_prediction_logs WHERE record_id = ?", (record_id,))
+        rec_d = dict(rec_row)
+        conn.execute("DELETE FROM hkjc_pattern_records WHERE id = ?", (record_id,))
+        # Safely remove ONLY verified matching prediction log(s) (never touches unrelated stale record_ids!)
+        for _ in range(5):
+            log_m = _find_existing_prediction_log(conn, rec_d, record_id)
+            if not log_m:
+                break
+            conn.execute("DELETE FROM pattern_prediction_logs WHERE id = ?", (int(log_m["id"]),))
 
 
 def settle_pattern_record(
@@ -1601,8 +1617,20 @@ def batch_update_pattern_records(ids: List[int], action: str) -> Dict[str, Any]:
         elif act == "CLEAR_CODE":
             cur = conn.execute(f"UPDATE hkjc_pattern_records SET zheng_fan = NULL WHERE id IN ({placeholders})", clean_ids)
         else:
+            del_rows = [
+                dict(r)
+                for r in conn.execute(
+                    f"SELECT * FROM hkjc_pattern_records WHERE id IN ({placeholders})",
+                    clean_ids,
+                ).fetchall()
+            ]
             cur = conn.execute(f"DELETE FROM hkjc_pattern_records WHERE id IN ({placeholders})", clean_ids)
-            conn.execute(f"DELETE FROM pattern_prediction_logs WHERE record_id IN ({placeholders})", clean_ids)
+            for dr in del_rows:
+                for _ in range(5):
+                    log_m = _find_existing_prediction_log(conn, dr, int(dr["id"]))
+                    if not log_m:
+                        break
+                    conn.execute("DELETE FROM pattern_prediction_logs WHERE id = ?", (int(log_m["id"]),))
         affected = int(cur.rowcount or 0)
     return {"action": act, "affected": affected}
 
@@ -2040,14 +2068,19 @@ def _find_existing_prediction_log(
     cand: Dict[str, Any],
     record_id: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Find an existing prediction log by record_id FIRST, then by unified match identity (±1 day, ignoring line shift / 1-char typo)."""
+    """
+    Find an existing prediction log by VERIFIED record_id FIRST (guarding against stale post-restore record_ids!),
+    then by unified match identity (±1 day, ignoring line shift / 1-char typo).
+    """
     if record_id:
         by_rid = conn.execute(
             "SELECT * FROM pattern_prediction_logs WHERE record_id = ? ORDER BY id ASC LIMIT 1",
             (record_id,),
         ).fetchone()
         if by_rid:
-            return dict(by_rid)
+            d_rid = dict(by_rid)
+            if are_same_hkjc_match(cand, d_rid):
+                return d_rid
 
     dates = _date_window_3(str(cand.get("match_date") or ""))
     if not dates:
@@ -2073,7 +2106,7 @@ def _record_frozen_prediction(conn: Any, item: Dict[str, Any], record_id: Option
     """
     ex = _find_existing_prediction_log(conn, item, record_id)
     if ex:
-        if record_id and not ex.get("record_id"):
+        if record_id and ex.get("record_id") != record_id:
             conn.execute("UPDATE pattern_prediction_logs SET record_id = ? WHERE id = ?", (record_id, ex["id"]))
         if item.get("kickoff_time") and not str(ex.get("kickoff_time") or "").strip():
             conn.execute(
@@ -2132,19 +2165,11 @@ def _sync_prediction_log_settlement(
     from datetime import datetime, timezone
 
     rid = int(rec["id"])
-    log_row = conn.execute("SELECT * FROM pattern_prediction_logs WHERE record_id = ?", (rid,)).fetchone()
-    if not log_row:
-        log_row = conn.execute(
-            """
-            SELECT * FROM pattern_prediction_logs
-            WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?
-            """,
-            (rec["match_date"], rec["home_team"], rec["away_team"], rec["home_line"]),
-        ).fetchone()
+    log = _find_existing_prediction_log(conn, rec, rid)
 
     res = str(rec.get("result") or "PENDING").strip().upper()
 
-    if not log_row and was_pending and res in ("HOME_WIN", "AWAY_WIN"):
+    if not log and was_pending and res in ("HOME_WIN", "AWAY_WIN"):
         try:
             ctx_use = prior_ctx
             if ctx_use is None:
@@ -2169,14 +2194,13 @@ def _sync_prediction_log_settlement(
             }
             pred = predict_fixture_with_ab_engine(fx_norm, ctx_use, include_league_model=False)
             _record_frozen_prediction(conn, pred, rid)
-            log_row = conn.execute("SELECT * FROM pattern_prediction_logs WHERE record_id = ?", (rid,)).fetchone()
+            log = _find_existing_prediction_log(conn, rec, rid)
         except Exception:
-            log_row = None
+            log = None
 
-    if not log_row:
+    if not log:
         return
 
-    log = dict(log_row)
     ac = normalize_ab_code(rec.get("zheng_fan"))
     if res in ("HOME_WIN", "AWAY_WIN"):
         win_side = "HOME" if res == "HOME_WIN" else "AWAY"
@@ -3155,9 +3179,14 @@ def analyze_upcoming_fixtures(
                             "UPDATE hkjc_pattern_records SET kickoff_time = ? WHERE id = ?",
                             (item["kickoff_time"], pending_id),
                         )
-                        conn.execute(
-                            "UPDATE pattern_prediction_logs SET kickoff_time = COALESCE(NULLIF(kickoff_time, ''), ?) WHERE record_id = ?",
-                            (item["kickoff_time"], pending_id),
+                        _sync_log_metadata_safe(
+                            conn,
+                            pending_id,
+                            str(ex["match_date"]),
+                            item["kickoff_time"],
+                            str(ex["league"]),
+                            str(ex["home_team"]),
+                            str(ex["away_team"]),
                         )
                 else:
                     cur = conn.execute(
@@ -3402,16 +3431,18 @@ def _cluster_duplicate_logs(
 
     pair_reasons: Dict[Tuple[int, int], str] = {}
 
-    # 1. Exact same non-null record_id
+    # 1. Exact same non-null record_id (ONLY when both logs represent the same football match!)
     by_rid: Dict[int, List[int]] = defaultdict(list)
     for idx, l in enumerate(logs):
         rid = l.get("record_id")
         if rid is not None:
             by_rid[int(rid)].append(idx)
     for idxs in by_rid.values():
-        for i in range(1, len(idxs)):
-            union(idxs[0], idxs[i])
-            pair_reasons[(idxs[0], idxs[i])] = "DUP_RECORD_ID"
+        for i in range(len(idxs)):
+            for j in range(i + 1, len(idxs)):
+                if are_same_hkjc_match(logs[idxs[i]], logs[idxs[j]]):
+                    union(idxs[i], idxs[j])
+                    pair_reasons[(idxs[i], idxs[j])] = "DUP_RECORD_ID"
 
     # 2. Same match within ±1 day (line shift, midnight drift, OCR typo)
     from datetime import date as _date, timedelta as _td
@@ -3460,10 +3491,55 @@ def _cluster_duplicate_logs(
     return out
 
 
+def _build_records_date_index(
+    rec_rows: List[Dict[str, Any]],
+) -> Tuple[Dict[int, Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
+    by_id: Dict[int, Dict[str, Any]] = {}
+    by_date: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in rec_rows:
+        by_id[int(r["id"])] = r
+        md = str(r.get("match_date") or "").strip()[:10]
+        if md:
+            by_date[md].append(r)
+    return by_id, by_date
+
+
+def _resolve_true_record_for_log(
+    log: Dict[str, Any],
+    rec_by_id: Dict[int, Dict[str, Any]],
+    rec_by_date: Dict[str, List[Dict[str, Any]]],
+) -> Optional[Dict[str, Any]]:
+    """Find the TRUE matching `hkjc_pattern_records` row for a prediction log (never fooled by stale post-restore record_ids!)."""
+    rid = log.get("record_id")
+    if rid is not None:
+        direct = rec_by_id.get(int(rid))
+        if direct and are_same_hkjc_match(log, direct):
+            return direct
+
+    best: Optional[Dict[str, Any]] = None
+    best_sc: Tuple[int, int] = (-1, -1)
+    for d_str in _date_window_3(str(log.get("match_date") or "")):
+        for r in rec_by_date.get(d_str, []):
+            if not are_same_hkjc_match(log, r):
+                continue
+            res_u = str(r.get("result") or "").upper()
+            # Prefer HOME_WIN/AWAY_WIN > PENDING > PUSH
+            rk = 3 if res_u in ("HOME_WIN", "AWAY_WIN") else (2 if res_u == "PENDING" else 1)
+            sc = (rk, int(r["id"]))
+            if sc > best_sc:
+                best_sc = sc
+                best = r
+    return best
+
+
 def audit_duplicate_pattern_records() -> Dict[str, Any]:
     """
-    Read-only full audit of duplicates across `hkjc_pattern_records` AND `pattern_prediction_logs`.
-    Shows exact KEEP vs DROP preview for every group so users can review before 1-click merge cleanup.
+    Read-only full database health & duplicate audit across `hkjc_pattern_records` AND `pattern_prediction_logs`:
+      1. Duplicate match records (變盤重複 / 跨午夜差 1 日 / OCR 錯字重複)
+      2. Duplicate prediction logs (同場多筆實戰戰績)
+      3. Ghost PENDING logs whose match was already deleted or PUSHed from `hkjc_pattern_records` (e.g. stuck '待補錄賽果'!)
+      4. Desynced PENDING logs whose true record in `hkjc_pattern_records` is ALREADY settled (HOME_WIN/AWAY_WIN)
+      5. Stale/broken `record_id` links from earlier backup restores (relinked automatically during cleanup)
     """
     from collections import Counter
 
@@ -3478,9 +3554,7 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
         ]
 
     team_freq: Counter[str] = Counter()
-    valid_rec_ids = set()
     for r in rec_rows:
-        valid_rec_ids.add(int(r["id"]))
         team_freq[clean_hkjc_team(str(r.get("home_team") or ""))] += 1
         team_freq[clean_hkjc_team(str(r.get("away_team") or ""))] += 1
 
@@ -3521,14 +3595,6 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
             }
         )
 
-    record_groups.sort(
-        key=lambda g: (
-            0 if g["keep"]["result"] == "PENDING" or any(d["result"] == "PENDING" for d in g["drops"]) else 1,
-            g["keep"]["match_date"],
-        ),
-        reverse=False,
-    )
-    # Sort newest date first within pending & settled
     pending_grps = sorted(
         [g for g in record_groups if g["keep"]["result"] == "PENDING" or any(d["result"] == "PENDING" for d in g["drops"])],
         key=lambda g: g["keep"]["match_date"],
@@ -3541,16 +3607,69 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
     )
     record_groups = pending_grps + settled_grps
 
-    orphan_logs = [
-        l for l in log_rows
-        if l.get("record_id") is not None and int(l["record_id"]) not in valid_rec_ids
-    ]
-    non_orphan_logs = [
-        l for l in log_rows
-        if l.get("record_id") is None or int(l["record_id"]) in valid_rec_ids
-    ]
-    log_clusters = _cluster_duplicate_logs(non_orphan_logs)
-    extra_logs = sum(len(g) - 1 for g, _ in log_clusters) + len(orphan_logs)
+    # Resolve every log's TRUE record (detects stale post-restore record_ids, ghost PENDING logs, and desynced settlements!)
+    rec_by_id, rec_by_date = _build_records_date_index(rec_rows)
+    ghost_pending_logs: List[Dict[str, Any]] = []
+    desync_settled_logs: List[Dict[str, Any]] = []
+    stale_record_id_logs = 0
+    live_logs: List[Dict[str, Any]] = []
+
+    for l in log_rows:
+        true_rec = _resolve_true_record_for_log(l, rec_by_id, rec_by_date)
+        l_res = str(l.get("actual_result") or "PENDING").strip().upper()
+        if true_rec is None:
+            if l_res == "PENDING":
+                ghost_pending_logs.append(
+                    {
+                        "id": int(l["id"]),
+                        "match_date": str(l.get("match_date") or ""),
+                        "kickoff_time": l.get("kickoff_time"),
+                        "league": str(l.get("league") or ""),
+                        "home_team": clean_hkjc_team(str(l.get("home_team") or "")),
+                        "away_team": clean_hkjc_team(str(l.get("away_team") or "")),
+                        "home_line": str(l.get("home_line") or ""),
+                        "reason": "賽事庫已無此場（已刪除／走盤）",
+                    }
+                )
+                continue
+            live_logs.append(l)
+            continue
+
+        tr_res = str(true_rec.get("result") or "PENDING").strip().upper()
+        if l_res == "PENDING" and tr_res == "PUSH":
+            ghost_pending_logs.append(
+                {
+                    "id": int(l["id"]),
+                    "match_date": str(l.get("match_date") or ""),
+                    "kickoff_time": l.get("kickoff_time"),
+                    "league": str(l.get("league") or ""),
+                    "home_team": clean_hkjc_team(str(l.get("home_team") or "")),
+                    "away_team": clean_hkjc_team(str(l.get("away_team") or "")),
+                    "home_line": str(l.get("home_line") or ""),
+                    "reason": "賽事已走盤（PUSH）",
+                }
+            )
+            continue
+
+        if l.get("record_id") != int(true_rec["id"]):
+            stale_record_id_logs += 1
+
+        if l_res == "PENDING" and tr_res in ("HOME_WIN", "AWAY_WIN"):
+            desync_settled_logs.append(
+                {
+                    "id": int(l["id"]),
+                    "record_id": int(true_rec["id"]),
+                    "match_date": str(true_rec.get("match_date") or l.get("match_date") or ""),
+                    "home_team": clean_hkjc_team(str(true_rec.get("home_team") or "")),
+                    "away_team": clean_hkjc_team(str(true_rec.get("away_team") or "")),
+                    "actual_result": tr_res,
+                }
+            )
+        live_logs.append(l)
+
+    log_clusters = _cluster_duplicate_logs(live_logs)
+    dup_log_extras = sum(len(g) - 1 for g, _ in log_clusters)
+    extra_logs = dup_log_extras + len(ghost_pending_logs)
 
     log_groups_out: List[Dict[str, Any]] = []
     for grp, reasons in log_clusters:
@@ -3576,6 +3695,7 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
             }
         )
 
+    total_cleanable = extra_records + extra_logs + len(desync_settled_logs)
     return {
         "total_records": len(rec_rows),
         "total_logs": len(log_rows),
@@ -3583,9 +3703,12 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
         "extra_records": extra_records,
         "pending_extra_records": pending_extra_records,
         "log_duplicate_groups": len(log_groups_out),
-        "orphan_logs": len(orphan_logs),
+        "orphan_logs": len(ghost_pending_logs),
         "extra_logs": extra_logs,
-        "total_cleanable": extra_records + extra_logs,
+        "ghost_pending_logs": ghost_pending_logs,
+        "desync_settled_logs": desync_settled_logs,
+        "stale_record_id_logs": stale_record_id_logs,
+        "total_cleanable": total_cleanable,
         "record_groups": record_groups,
         "log_groups": log_groups_out,
     }
@@ -3593,11 +3716,12 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
 
 def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
     """
-    Atomically merge & clean all duplicate records in `hkjc_pattern_records` AND `pattern_prediction_logs`:
-      1. Preserves settled results, A/B labels, kickoff times, real leagues, and clean team names.
-      2. Re-links `pattern_prediction_logs.record_id` before deleting duplicate records.
-      3. Deduplicates `pattern_prediction_logs` keeping the original earliest frozen pre-match pick
-         (never overwriting pre-match predictions!).
+    Atomically repair database integrity & clean all duplicates across `hkjc_pattern_records` AND `pattern_prediction_logs`:
+      1. Merges duplicate `hkjc_pattern_records` (preserving settled results, A/B labels, kickoff times, real leagues, clean names).
+      2. Safely relinks every `pattern_prediction_logs.record_id` to its VERIFIED matching record (fixes stale post-restore IDs!).
+      3. Auto-grades any `PENDING` log whose true `hkjc_pattern_records` row is already `HOME_WIN`/`AWAY_WIN`.
+      4. Deletes ghost `PENDING` logs whose match no longer exists in `hkjc_pattern_records` or was `PUSH`.
+      5. Deduplicates `pattern_prediction_logs` keeping the original earliest frozen pre-match pick (NEVER overwrites frozen picks!).
     Works identically on SQLite & Cloud Neon PostgreSQL.
     """
     from collections import Counter
@@ -3607,6 +3731,7 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
     logs_relinked = 0
     logs_removed = 0
     orphan_logs_removed = 0
+    logs_synced_settled = 0
 
     with db_session() as conn:
         # Phase 1: Merge duplicate hkjc_pattern_records
@@ -3631,13 +3756,6 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
             conn.execute(f"SAVEPOINT {sp}")
             try:
                 ph = ",".join("?" for _ in drop_ids)
-                # Re-link any prediction logs pointing to dropped records onto keep_id
-                cur_rl = conn.execute(
-                    f"UPDATE pattern_prediction_logs SET record_id = ? WHERE record_id IN ({ph})",
-                    [keep_id, *drop_ids],
-                )
-                logs_relinked += int(cur_rl.rowcount or 0)
-
                 # Delete drops BEFORE updating keep_id (avoids UNIQUE violation on date/team change)
                 cur_del = conn.execute(
                     f"DELETE FROM hkjc_pattern_records WHERE id IN ({ph})",
@@ -3673,30 +3791,59 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                 except Exception:
                     pass
 
-        # Phase 2: Clean orphan & duplicate pattern_prediction_logs
-        remaining_recs = {
-            int(r["id"]): dict(r)
-            for r in conn.execute("SELECT * FROM hkjc_pattern_records").fetchall()
-        }
+        # Phase 2: Relink stale record_ids, delete ghost PENDING logs (deleted/PUSHed records), and auto-grade desynced PENDING logs
+        remaining_rec_list = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM hkjc_pattern_records ORDER BY id ASC").fetchall()
+        ]
+        rec_by_id, rec_by_date = _build_records_date_index(remaining_rec_list)
         all_logs = [
             dict(r)
             for r in conn.execute("SELECT * FROM pattern_prediction_logs ORDER BY id ASC").fetchall()
         ]
 
-        orphan_ids = [
-            int(l["id"])
-            for l in all_logs
-            if l.get("record_id") is not None and int(l["record_id"]) not in remaining_recs
-        ]
-        if orphan_ids:
-            ph_o = ",".join("?" for _ in orphan_ids)
-            cur_o = conn.execute(f"DELETE FROM pattern_prediction_logs WHERE id IN ({ph_o})", orphan_ids)
-            orphan_logs_removed = int(cur_o.rowcount or 0)
-            all_logs = [l for l in all_logs if int(l["id"]) not in set(orphan_ids)]
+        ghost_ids: List[int] = []
+        surviving_logs: List[Dict[str, Any]] = []
+        for l in all_logs:
+            lid = int(l["id"])
+            l_res = str(l.get("actual_result") or "PENDING").strip().upper()
+            true_rec = _resolve_true_record_for_log(l, rec_by_id, rec_by_date)
+            if true_rec is None:
+                if l_res == "PENDING":
+                    ghost_ids.append(lid)
+                    continue
+                if l.get("record_id") is not None:
+                    conn.execute("UPDATE pattern_prediction_logs SET record_id = NULL WHERE id = ?", (lid,))
+                    l["record_id"] = None
+                surviving_logs.append(l)
+                continue
 
-        log_clusters = _cluster_duplicate_logs(all_logs)
+            tr_res = str(true_rec.get("result") or "PENDING").strip().upper()
+            if l_res == "PENDING" and tr_res == "PUSH":
+                ghost_ids.append(lid)
+                continue
+
+            tr_id = int(true_rec["id"])
+            if l.get("record_id") != tr_id:
+                conn.execute("UPDATE pattern_prediction_logs SET record_id = ? WHERE id = ?", (tr_id, lid))
+                l["record_id"] = tr_id
+                logs_relinked += 1
+
+            if l_res == "PENDING" and tr_res in ("HOME_WIN", "AWAY_WIN"):
+                _sync_prediction_log_settlement(conn, true_rec, was_pending=True, prior_ctx=None)
+                l["actual_result"] = tr_res
+                logs_synced_settled += 1
+
+            surviving_logs.append(l)
+
+        if ghost_ids:
+            ph_g = ",".join("?" for _ in ghost_ids)
+            cur_g = conn.execute(f"DELETE FROM pattern_prediction_logs WHERE id IN ({ph_g})", ghost_ids)
+            orphan_logs_removed = int(cur_g.rowcount or 0)
+
+        # Phase 3: Deduplicate remaining pattern_prediction_logs (keeping settled & clean & earliest frozen pick!)
+        log_clusters = _cluster_duplicate_logs(surviving_logs)
         for idx_l, (grp, _reasons) in enumerate(log_clusters):
-            # Prefer settled over pending, clean team name over garbled, then earliest id (original frozen pre-match pick!)
             ordered = sorted(
                 grp,
                 key=lambda x: (
@@ -3721,15 +3868,9 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                 )
                 logs_removed += int(cur_dl.rowcount or 0)
 
-                # Sync kept log's record_id & clean metadata from linked hkjc_pattern_records (keep frozen pick untouched!)
                 linked_rid = keep_l.get("record_id")
-                if linked_rid is None:
-                    for dl in ordered[1:]:
-                        if dl.get("record_id") is not None:
-                            linked_rid = dl["record_id"]
-                            break
-                if linked_rid is not None and int(linked_rid) in remaining_recs:
-                    rec_ref = remaining_recs[int(linked_rid)]
+                rec_ref = rec_by_id.get(int(linked_rid)) if linked_rid is not None else None
+                if rec_ref and are_same_hkjc_match(keep_l, rec_ref):
                     conn.execute(
                         """
                         UPDATE pattern_prediction_logs
@@ -3738,7 +3879,7 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                         WHERE id = ?
                         """,
                         (
-                            int(linked_rid),
+                            int(rec_ref["id"]),
                             rec_ref["match_date"],
                             rec_ref.get("kickoff_time"),
                             rec_ref["league"],
@@ -3763,17 +3904,18 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                 except Exception:
                     pass
 
-        # Phase 3: Ensure any remaining valid log syncs clean metadata from its linked record
+        # Phase 4: Sync clean metadata ONLY when record_id is VERIFIED to be the same match!
         for l_row in conn.execute("SELECT id, record_id, match_date, kickoff_time, home_team, away_team, league FROM pattern_prediction_logs WHERE record_id IS NOT NULL").fetchall():
-            rid = int(l_row["record_id"])
-            rec_ref = remaining_recs.get(rid)
-            if not rec_ref:
+            l_d = dict(l_row)
+            rid = int(l_d["record_id"])
+            rec_ref = rec_by_id.get(rid)
+            if not rec_ref or not are_same_hkjc_match(l_d, rec_ref):
                 continue
             if (
-                str(l_row["match_date"] or "") != str(rec_ref["match_date"] or "")
-                or str(l_row["home_team"] or "") != str(rec_ref["home_team"] or "")
-                or str(l_row["away_team"] or "") != str(rec_ref["away_team"] or "")
-                or (rec_ref.get("kickoff_time") and not str(l_row["kickoff_time"] or "").strip())
+                str(l_d["match_date"] or "") != str(rec_ref["match_date"] or "")
+                or str(l_d["home_team"] or "") != str(rec_ref["home_team"] or "")
+                or str(l_d["away_team"] or "") != str(rec_ref["away_team"] or "")
+                or (rec_ref.get("kickoff_time") and not str(l_d["kickoff_time"] or "").strip())
             ):
                 _sync_log_metadata_safe(
                     conn,
@@ -3791,5 +3933,6 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
         "logs_relinked": logs_relinked,
         "logs_removed": logs_removed,
         "orphan_logs_removed": orphan_logs_removed,
+        "logs_synced_settled": logs_synced_settled,
         "total_removed": records_removed + logs_removed + orphan_logs_removed,
     }

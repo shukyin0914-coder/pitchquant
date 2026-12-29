@@ -173,7 +173,7 @@ export const MatchDataManagerView: React.FC = () => {
       setConfirmCleanDups(false);
       showMsg(
         'ok',
-        `🧹 合併清理完成：合併 ${res.record_groups_merged} 組賽事（清理 ${res.records_removed} 筆重複賽事 + ${res.logs_removed + res.orphan_logs_removed} 筆重複／殘留戰績）`
+        `🧹 健檢清理完成：合併 ${res.record_groups_merged} 組重複賽事（刪 ${res.records_removed} 筆）、清理 ${res.logs_removed} 筆重複戰績 ＋ ${res.orphan_logs_removed} 筆鬼影待補戰績${res.logs_synced_settled ? `、補齊 ${res.logs_synced_settled} 筆已完場戰績` : ''}${res.logs_relinked ? `、修復 ${res.logs_relinked} 筆連結` : ''}`
       );
       await Promise.all([loadRecords(), loadDupAudit(false)]);
       setShowDupPanel(false);
@@ -880,6 +880,37 @@ export const MatchDataManagerView: React.FC = () => {
                     <div key={lg.keep_id} className="text-[11px] text-slate-300">
                       <span className="num text-slate-400 mr-1.5">{lg.match_date}</span>
                       {lg.home_team} vs {lg.away_team}（保留 Log #{lg.keep_id}，移除 #{lg.drop_ids.join(', #')}）
+                    </div>
+                  ))}
+                </div>
+              )}
+              {(dupAudit.ghost_pending_logs?.length ?? 0) > 0 && (
+                <div className="bg-[#0a0e17] border border-amber-500/35 rounded-xl p-3 space-y-1 text-xs">
+                  <div className="font-bold text-amber-300">
+                    👻 殘留「待補錄賽果」鬼影戰績（{dupAudit.ghost_pending_logs?.length} 筆 · 賽事庫已刪除或走盤，將自動清除）
+                  </div>
+                  {dupAudit.ghost_pending_logs?.map((gl) => (
+                    <div key={gl.id} className="text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-1">
+                      <span>
+                        <span className="num text-slate-400 mr-1.5">
+                          {gl.match_date} {gl.kickoff_time || ''}
+                        </span>
+                        {gl.league} · {gl.home_team} vs {gl.away_team} [{gl.home_line}]
+                      </span>
+                      <span className="text-[10px] text-amber-300/90">{gl.reason}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {(dupAudit.desync_settled_logs?.length ?? 0) > 0 && (
+                <div className="bg-[#0a0e17] border border-emerald-500/35 rounded-xl p-3 space-y-1 text-xs">
+                  <div className="font-bold text-emerald-300">
+                    🔄 已完場但戰績漏同步（{dupAudit.desync_settled_logs?.length} 筆 · 將自動補錄賽果計分）
+                  </div>
+                  {dupAudit.desync_settled_logs?.map((dl) => (
+                    <div key={dl.id} className="text-[11px] text-slate-300">
+                      <span className="num text-slate-400 mr-1.5">{dl.match_date}</span>
+                      {dl.home_team} vs {dl.away_team} → {dl.actual_result === 'HOME_WIN' ? '主勝' : '客勝'}
                     </div>
                   ))}
                 </div>
