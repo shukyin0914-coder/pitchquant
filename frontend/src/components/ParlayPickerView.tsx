@@ -18,11 +18,248 @@ import { api } from '../api';
 import type { Parlay5Candidate, Parlay5Response } from '../types';
 
 type StrategyPreset = 'balanced' | 'strict_trifecta' | 'wide_agree';
+type ComboSlot = 'A' | 'B';
 
 interface ParlayPickerViewProps {
   refreshSignal?: number;
   onGoToPending?: () => void;
   onGoToAsk?: () => void;
+}
+
+interface SlipAnalytics {
+  n: number;
+  uniqueLeagues: number;
+  maxSameLg: number;
+  avgSingleWr: number;
+  singleStake: number;
+  singleEvProfit: number;
+  singleRoi: number;
+  allInLabel: string;
+  pAll: number;
+  allInMaxPay: number;
+  allInEvProfit: number;
+  allInRoi: number;
+  p5x6: {
+    label: string;
+    lines: number;
+    totalStake: number;
+    hitProbPct: number;
+    allHitPay: number;
+    minMiss1Pay: number;
+    maxMiss1Pay: number;
+    evProfit: number;
+    roiPct: number;
+  } | null;
+  p5x16: {
+    totalStake: number;
+    hitProbPct: number;
+    allHitPay: number;
+    evProfit: number;
+    roiPct: number;
+  } | null;
+  cashoutLadder: {
+    gapMins: number | null;
+    status: 'PERFECT' | 'TIGHT' | 'CLASH' | 'UNKNOWN';
+    label: string;
+    probFirst4WinPct: number;
+    est5x6Co4wPay: number;
+    est5x1Co4wPay: number;
+    rawProd4: number;
+  } | null;
+}
+
+function computeSlipAnalytics(
+  legs: Parlay5Candidate[],
+  stakePerLine: number,
+  applyQuarterHaircut: boolean
+): SlipAnalytics | null {
+  const n = legs.length;
+  if (n === 0) return null;
+
+  const lgMap: Record<string, number> = {};
+  for (const l of legs) lgMap[l.league] = (lgMap[l.league] || 0) + 1;
+  const maxSameLg = Math.max(...Object.values(lgMap));
+  const uniqueLeagues = Object.keys(lgMap).length;
+
+  const probs = legs.map((l) => {
+    const sameLgPenalty = (lgMap[l.league] - 1) * 0.015;
+    return Math.max(0.42, Math.min(0.76, l.calibrated_win_prob_pct / 100 - sameLgPenalty));
+  });
+  const mults = legs.map((l) => effWinMult(l.pick_odds, l.is_quarter_ball, applyQuarterHaircut));
+  const rawOdds = legs.map((l) => l.pick_odds);
+
+  const expComboReturn = (k: number) => {
+    const combs = combinations(
+      legs.map((_, i) => i),
+      k
+    );
+    let ev = 0;
+    let maxRet = 0;
+    let minSingleRet = Infinity;
+    for (const comb of combs) {
+      let eProd = 1;
+      let mProd = 1;
+      for (const i of comb) {
+        eProd *= probs[i] * mults[i];
+        mProd *= mults[i];
+      }
+      ev += eProd;
+      maxRet += mProd;
+      if (mProd < minSingleRet) minSingleRet = mProd;
+    }
+    return { count: combs.length, ev, maxRet, minSingleRet: Number.isFinite(minSingleRet) ? minSingleRet : 0 };
+  };
+
+  let dp = [1.0];
+  for (const p of probs) {
+    const next = new Array(dp.length + 1).fill(0);
+    for (let h = 0; h < dp.length; h++) {
+      next[h] += dp[h] * (1 - p);
+      next[h + 1] += dp[h] * p;
+    }
+    dp = next;
+  }
+
+  const avgSingleWr = (probs.reduce((a, b) => a + b, 0) / n) * 100;
+  const c1 = expComboReturn(1);
+  const c2 = n >= 2 ? expComboReturn(2) : null;
+  const c3 = n >= 3 ? expComboReturn(3) : null;
+  const c4 = n >= 4 ? expComboReturn(4) : null;
+  const c5 = n >= 5 ? expComboReturn(5) : null;
+
+  const st = Math.max(10, stakePerLine || 50);
+  const singleEvProfit = (c1.ev - n) * st;
+  const singleRoi = ((c1.ev - n) / n) * 100;
+
+  const topC = n === 5 ? c5! : n === 4 ? c4! : n === 3 ? c3! : n === 2 ? c2! : c1;
+  const pAll = (dp[n] || 0) * 100;
+  const allInMaxPay = topC.maxRet * st;
+  const allInEvProfit = (topC.ev - 1) * st;
+  const allInRoi = (topC.ev - 1) * 100;
+
+  let p5x6: SlipAnalytics['p5x6'] = null;
+  if (n === 5 && c4 && c5) {
+    const fourMults = combinations([0, 1, 2, 3, 4], 4).map((comb) =>
+      comb.reduce((acc, i) => acc * mults[i], 1)
+    );
+    const evTot = c4.ev + c5.ev;
+    p5x6 = {
+      label: '5 串 6（容許錯 1 關）',
+      lines: 6,
+      totalStake: 6 * st,
+      hitProbPct: ((dp[4] || 0) + (dp[5] || 0)) * 100,
+      allHitPay: (c4.maxRet + c5.maxRet) * st,
+      minMiss1Pay: Math.min(...fourMults) * st,
+      maxMiss1Pay: Math.max(...fourMults) * st,
+      evProfit: (evTot - 6) * st,
+      roiPct: ((evTot - 6) / 6) * 100,
+    };
+  } else if (n === 4 && c3 && c4) {
+    const threeMults = combinations([0, 1, 2, 3], 3).map((comb) =>
+      comb.reduce((acc, i) => acc * mults[i], 1)
+    );
+    const evTot = c3.ev + c4.ev;
+    p5x6 = {
+      label: '4 串 5（容許錯 1 關）',
+      lines: 5,
+      totalStake: 5 * st,
+      hitProbPct: ((dp[3] || 0) + (dp[4] || 0)) * 100,
+      allHitPay: (c3.maxRet + c4.maxRet) * st,
+      minMiss1Pay: Math.min(...threeMults) * st,
+      maxMiss1Pay: Math.max(...threeMults) * st,
+      evProfit: (evTot - 5) * st,
+      roiPct: ((evTot - 5) / 5) * 100,
+    };
+  } else if (n === 3 && c2 && c3) {
+    const twoMults = combinations([0, 1, 2], 2).map((comb) =>
+      comb.reduce((acc, i) => acc * mults[i], 1)
+    );
+    const evTot = c2.ev + c3.ev;
+    p5x6 = {
+      label: '3 串 4（容許錯 1 關）',
+      lines: 4,
+      totalStake: 4 * st,
+      hitProbPct: ((dp[2] || 0) + (dp[3] || 0)) * 100,
+      allHitPay: (c2.maxRet + c3.maxRet) * st,
+      minMiss1Pay: Math.min(...twoMults) * st,
+      maxMiss1Pay: Math.max(...twoMults) * st,
+      evProfit: (evTot - 4) * st,
+      roiPct: ((evTot - 4) / 4) * 100,
+    };
+  }
+
+  let p5x16: SlipAnalytics['p5x16'] = null;
+  if (n === 5 && c3 && c4 && c5) {
+    const evTot = c3.ev + c4.ev + c5.ev;
+    p5x16 = {
+      totalStake: 16 * st,
+      hitProbPct: ((dp[3] || 0) + (dp[4] || 0) + (dp[5] || 0)) * 100,
+      allHitPay: (c3.maxRet + c4.maxRet + c5.maxRet) * st,
+      evProfit: (evTot - 16) * st,
+      roiPct: ((evTot - 16) / 16) * 100,
+    };
+  }
+
+  let cashoutLadder: SlipAnalytics['cashoutLadder'] = null;
+  if (n === 5) {
+    const t4 = legs[3].kickoff_epoch_ms;
+    const t5 = legs[4].kickoff_epoch_ms;
+    const gapMins = t4 && t5 ? Math.round((t5 - t4) / 60000) : null;
+    const status =
+      gapMins === null
+        ? 'UNKNOWN'
+        : gapMins >= 120
+        ? 'PERFECT'
+        : gapMins >= 45
+        ? 'TIGHT'
+        : 'CLASH';
+    const label =
+      status === 'PERFECT'
+        ? `🟢 完美派彩快階梯（第 5 關遲過頭 4 關 ${formatMinsGap(gapMins!)}，頭 4 關完場先開波！）`
+        : status === 'TIGHT'
+        ? `🟡 時間略緊（第 5 關比第 4 關遲 ${formatMinsGap(gapMins!)}，頭 4 關下半場已可見真章）`
+        : status === 'CLASH'
+        ? `🟠 尾兩關撞開波時間（間隔 ${formatMinsGap(gapMins ?? 0)}），難做賽前派彩快；可撳「✕ 飛走」換較遲開波場次`
+        : '⚪ 部分場次缺開波時間，請先確認時間順序';
+
+    const probFirst4WinPct = probs[0] * probs[1] * probs[2] * probs[3] * 100;
+    const g4 = mults[0] * mults[1] * mults[2] * mults[3];
+    const rawProd4 = rawOdds[0] * rawOdds[1] * rawOdds[2] * rawOdds[3];
+    const pending3s = combinations([0, 1, 2, 3], 3).reduce(
+      (sum, comb) => sum + comb.reduce((acc, i) => acc * mults[i], 1),
+      0
+    );
+    const CO_FACTOR = 0.88;
+    const est5x6Co4wPay = (g4 + CO_FACTOR * (pending3s + g4)) * st;
+    const est5x1Co4wPay = g4 * CO_FACTOR * st;
+    cashoutLadder = {
+      gapMins,
+      status,
+      label,
+      probFirst4WinPct,
+      est5x6Co4wPay,
+      est5x1Co4wPay,
+      rawProd4,
+    };
+  }
+
+  return {
+    n,
+    uniqueLeagues,
+    maxSameLg,
+    avgSingleWr,
+    singleStake: n * st,
+    singleEvProfit,
+    singleRoi,
+    allInLabel: `${n} 串 1`,
+    pAll,
+    allInMaxPay,
+    allInEvProfit,
+    allInRoi,
+    p5x6,
+    p5x16,
+    cashoutLadder,
+  };
 }
 
 function effWinMult(odds: number, isQuarter: boolean, applyHaircut: boolean): number {
@@ -75,14 +312,20 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   const [applyQuarterHaircut, setApplyQuarterHaircut] = useState<boolean>(true);
   const [preferStaggered, setPreferStaggered] = useState<boolean>(false);
 
-  // Interactive leg controls: skip ("飛走") or manually pin from bench
+  // Interactive leg controls (strictly in-memory: browser reload or clicking 「重新整理」 ALWAYS restores skipped legs!)
   const [excludedIds, setExcludedIds] = useState<number[]>([]);
   const [pinnedIds, setPinnedIds] = useState<number[]>([]);
+  const [activeCombo, setActiveCombo] = useState<ComboSlot>('A');
   const [showFilteredOut, setShowFilteredOut] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (resetOverrides = false) => {
     const reqId = ++reqIdRef.current;
+    if (resetOverrides) {
+      setExcludedIds([]);
+      setPinnedIds([]);
+      setActiveCombo('A');
+    }
     setLoading(true);
     setErr(null);
     try {
@@ -102,7 +345,8 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   }, []);
 
   useEffect(() => {
-    loadData();
+    // Re-fetching on mount or parent refreshSignal clears temporary skips so flown-out matches reappear cleanly
+    loadData(true);
   }, [loadData, refreshSignal]);
 
   // Evaluate eligibility of every upcoming candidate under current strategy + odds cap
@@ -149,8 +393,8 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
     return { eligiblePool: elig, rejectedPool: rej };
   }, [data, strategy, maxOdds]);
 
-  // Select Top-5 respecting excludedIds, pinnedIds, maxPerLeague, and optional staggered Cash-Out preference
-  const { selectedLegs, benchPool, skippedItems } = useMemo(() => {
+  // Select Combo A (Primary Top-5) AND Combo B (2nd distinct 5-leg combination when available!)
+  const { combo1Legs, combo1Ids, combo2, activePoolCount, skippedItems } = useMemo(() => {
     const exclSet = new Set(excludedIds);
     const pinSet = new Set(pinnedIds);
     const byId = new Map<number, Parlay5Candidate>();
@@ -188,8 +432,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       lgCounts[c.league] = cnt + 1;
     }
 
-    // 3. Optional staggered Cash-Out optimization: if enabled & all 5 clash at identical kickoff, try swapping slot #5
-    //    with a close-score candidate (>= quality - 5) that kicks off >= 120 mins after the 4th leg!
+    // 3. Optional staggered Cash-Out optimization on Combo A
     if (preferStaggered && chosen.length === 5) {
       const sortedTmp = [...chosen].sort(
         (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
@@ -198,7 +441,6 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       const t5 = sortedTmp[4].kickoff_epoch_ms;
       const currentGap = t4 && t5 ? (t5 - t4) / 60000 : 0;
       if (currentGap < 110 && t4) {
-        // Find lowest non-pinned leg in chosen
         const swappable = chosen.filter((x) => !pinSet.has(x.id)).sort((a, b) => a.quality_score - b.quality_score);
         const dropCand = swappable[0];
         if (dropCand) {
@@ -222,242 +464,100 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       }
     }
 
-    // Strictly sort final picked slip chronologically (早場 → 尾場) for real Cash-Out ladder!
+    // Strictly sort Combo A chronologically (早場 → 尾場)
     chosen.sort(
       (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
     );
 
-    const bench = activePool.filter((c) => !chosenIds.has(c.id));
-    return { selectedLegs: chosen, benchPool: bench, skippedItems: skipped };
-  }, [data, eligiblePool, excludedIds, pinnedIds, maxPerLeague, preferStaggered]);
+    // Build Combo B (2nd distinct 5-leg ticket) ONLY if Combo A is full (5 legs) AND unused eligible matches exist!
+    let c2Out: {
+      legs: Parlay5Candidate[];
+      ids: Set<number>;
+      uniqueCount: number;
+      sharedCount: number;
+      isFullyIndependent: boolean;
+    } | null = null;
 
-  // Compute exact portfolio math, payouts, +EV, league diversification, and Cash-Out timing ladder!
-  const analytics = useMemo(() => {
-    const n = selectedLegs.length;
-    if (n === 0) return null;
+    if (chosen.length === 5) {
+      const unusedEligible = activePool.filter((c) => !chosenIds.has(c.id));
+      const c2Legs: Parlay5Candidate[] = [];
+      const c2Ids = new Set<number>();
+      const c2LgCounts: Record<string, number> = {};
 
-    // Slight league-correlation discount when multiple legs share the same league
-    const lgMap: Record<string, number> = {};
-    for (const l of selectedLegs) lgMap[l.league] = (lgMap[l.league] || 0) + 1;
-    const maxSameLg = Math.max(...Object.values(lgMap));
-    const uniqueLeagues = Object.keys(lgMap).length;
+      // Step 1: Take as many brand-new unused eligible matches as possible (up to 5, respecting maxPerLeague)
+      for (const u of unusedEligible) {
+        if (c2Legs.length >= 5) break;
+        const cnt = c2LgCounts[u.league] || 0;
+        if (cnt >= maxPerLeague) continue;
+        c2Legs.push(u);
+        c2Ids.add(u.id);
+        c2LgCounts[u.league] = cnt + 1;
+      }
 
-    const probs = selectedLegs.map((l) => {
-      // Slightly haircut correlated 2nd/3rd leg in same league by 1.5% so EV is conservative
-      const sameLgPenalty = (lgMap[l.league] - 1) * 0.015;
-      return Math.max(0.42, Math.min(0.76, l.calibrated_win_prob_pct / 100 - sameLgPenalty));
-    });
-    const mults = selectedLegs.map((l) => effWinMult(l.pick_odds, l.is_quarter_ball, applyQuarterHaircut));
-    const rawOdds = selectedLegs.map((l) => l.pick_odds);
-
-    // Exact expected return of a k-fold combo across all C(n, k) combinations:
-    // E[prod_{i in S} M_i * I_i] = prod_{i in S} (p_i * M_i)
-    const expComboReturn = (k: number) => {
-      const combs = combinations(
-        selectedLegs.map((_, i) => i),
-        k
-      );
-      let ev = 0;
-      let maxRet = 0;
-      let minSingleRet = Infinity;
-      for (const comb of combs) {
-        let eProd = 1;
-        let mProd = 1;
-        for (const i of comb) {
-          eProd *= probs[i] * mults[i];
-          mProd *= mults[i];
+      const uniqueCount = c2Legs.length;
+      if (uniqueCount >= 1) {
+        // Step 2: If 1..4 new matches, fill remaining slots with highest-confidence core anchors from Combo A
+        if (c2Legs.length < 5) {
+          const coreAnchors = [...chosen].sort(
+            (a, b) =>
+              (b.is_trifecta ? 1 : 0) - (a.is_trifecta ? 1 : 0) ||
+              b.quality_score - a.quality_score ||
+              a.kickoff_sort_key.localeCompare(b.kickoff_sort_key)
+          );
+          for (const anchor of coreAnchors) {
+            if (c2Legs.length >= 5) break;
+            if (c2Ids.has(anchor.id)) continue;
+            const cnt = c2LgCounts[anchor.league] || 0;
+            if (cnt >= maxPerLeague) continue;
+            c2Legs.push(anchor);
+            c2Ids.add(anchor.id);
+            c2LgCounts[anchor.league] = cnt + 1;
+          }
         }
-        ev += eProd;
-        maxRet += mProd;
-        if (mProd < minSingleRet) minSingleRet = mProd;
+
+        // Only offer Combo B when it forms a complete valid 5-leg slip distinct from Combo A
+        if (c2Legs.length === 5) {
+          c2Legs.sort(
+            (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
+          );
+          c2Out = {
+            legs: c2Legs,
+            ids: c2Ids,
+            uniqueCount,
+            sharedCount: 5 - uniqueCount,
+            isFullyIndependent: uniqueCount === 5,
+          };
+        }
       }
-      return { count: combs.length, ev, maxRet, minSingleRet: Number.isFinite(minSingleRet) ? minSingleRet : 0 };
-    };
-
-    // Exact distribution P(hits == h) via DP
-    let dp = [1.0];
-    for (const p of probs) {
-      const next = new Array(dp.length + 1).fill(0);
-      for (let h = 0; h < dp.length; h++) {
-        next[h] += dp[h] * (1 - p);
-        next[h + 1] += dp[h] * p;
-      }
-      dp = next;
-    }
-
-    const avgSingleWr = (probs.reduce((a, b) => a + b, 0) / n) * 100;
-    const c1 = expComboReturn(1);
-    const c2 = n >= 2 ? expComboReturn(2) : null;
-    const c3 = n >= 3 ? expComboReturn(3) : null;
-    const c4 = n >= 4 ? expComboReturn(4) : null;
-    const c5 = n >= 5 ? expComboReturn(5) : null;
-
-    // 5-leg structures (or dynamic N-leg when N < 5)
-    const st = Math.max(10, stakePerLine || 50);
-
-    // Single flat bet (N x st)
-    const singleEvProfit = (c1.ev - n) * st;
-    const singleRoi = ((c1.ev - n) / n) * 100;
-
-    // All-in N-fold (N串1)
-    const topC = n === 5 ? c5! : n === 4 ? c4! : n === 3 ? c3! : n === 2 ? c2! : c1;
-    const pAll = (dp[n] || 0) * 100;
-    const allInMaxPay = topC.maxRet * st;
-    const allInEvProfit = (topC.ev - 1) * st;
-    const allInRoi = (topC.ev - 1) * 100;
-
-    // 5串6 (or N串(N+1) when N=3..4: 3串4 / 4串5)
-    let p5x6: {
-      label: string;
-      lines: number;
-      totalStake: number;
-      hitProbPct: number;
-      allHitPay: number;
-      minMiss1Pay: number;
-      maxMiss1Pay: number;
-      evProfit: number;
-      roiPct: number;
-    } | null = null;
-    if (n === 5 && c4 && c5) {
-      const fourMults = combinations([0, 1, 2, 3, 4], 4).map((comb) =>
-        comb.reduce((acc, i) => acc * mults[i], 1)
-      );
-      const evTot = c4.ev + c5.ev;
-      p5x6 = {
-        label: '5 串 6（容許錯 1 關）',
-        lines: 6,
-        totalStake: 6 * st,
-        hitProbPct: ((dp[4] || 0) + (dp[5] || 0)) * 100,
-        allHitPay: (c4.maxRet + c5.maxRet) * st,
-        minMiss1Pay: Math.min(...fourMults) * st,
-        maxMiss1Pay: Math.max(...fourMults) * st,
-        evProfit: (evTot - 6) * st,
-        roiPct: ((evTot - 6) / 6) * 100,
-      };
-    } else if (n === 4 && c3 && c4) {
-      const threeMults = combinations([0, 1, 2, 3], 3).map((comb) =>
-        comb.reduce((acc, i) => acc * mults[i], 1)
-      );
-      const evTot = c3.ev + c4.ev;
-      p5x6 = {
-        label: '4 串 5（容許錯 1 關）',
-        lines: 5,
-        totalStake: 5 * st,
-        hitProbPct: ((dp[3] || 0) + (dp[4] || 0)) * 100,
-        allHitPay: (c3.maxRet + c4.maxRet) * st,
-        minMiss1Pay: Math.min(...threeMults) * st,
-        maxMiss1Pay: Math.max(...threeMults) * st,
-        evProfit: (evTot - 5) * st,
-        roiPct: ((evTot - 5) / 5) * 100,
-      };
-    } else if (n === 3 && c2 && c3) {
-      const twoMults = combinations([0, 1, 2], 2).map((comb) =>
-        comb.reduce((acc, i) => acc * mults[i], 1)
-      );
-      const evTot = c2.ev + c3.ev;
-      p5x6 = {
-        label: '3 串 4（容許錯 1 關）',
-        lines: 4,
-        totalStake: 4 * st,
-        hitProbPct: ((dp[2] || 0) + (dp[3] || 0)) * 100,
-        allHitPay: (c2.maxRet + c3.maxRet) * st,
-        minMiss1Pay: Math.min(...twoMults) * st,
-        maxMiss1Pay: Math.max(...twoMults) * st,
-        evProfit: (evTot - 4) * st,
-        roiPct: ((evTot - 4) / 4) * 100,
-      };
-    }
-
-    // 5串16 (only when n === 5)
-    let p5x16: {
-      totalStake: number;
-      hitProbPct: number;
-      allHitPay: number;
-      evProfit: number;
-      roiPct: number;
-    } | null = null;
-    if (n === 5 && c3 && c4 && c5) {
-      const evTot = c3.ev + c4.ev + c5.ev;
-      p5x16 = {
-        totalStake: 16 * st,
-        hitProbPct: ((dp[3] || 0) + (dp[4] || 0) + (dp[5] || 0)) * 100,
-        allHitPay: (c3.maxRet + c4.maxRet + c5.maxRet) * st,
-        evProfit: (evTot - 16) * st,
-        roiPct: ((evTot - 16) / 16) * 100,
-      };
-    }
-
-    // Cash-Out timing ladder analysis (specifically Leg 4 -> Leg 5 gap for 5-leg slips)
-    let cashoutLadder: {
-      gapMins: number | null;
-      status: 'PERFECT' | 'TIGHT' | 'CLASH' | 'UNKNOWN';
-      label: string;
-      probFirst4WinPct: number;
-      est5x6Co4wPay: number;
-      est5x1Co4wPay: number;
-      rawProd4: number;
-    } | null = null;
-
-    if (n === 5) {
-      const t4 = selectedLegs[3].kickoff_epoch_ms;
-      const t5 = selectedLegs[4].kickoff_epoch_ms;
-      const gapMins = t4 && t5 ? Math.round((t5 - t4) / 60000) : null;
-      const status =
-        gapMins === null
-          ? 'UNKNOWN'
-          : gapMins >= 120
-          ? 'PERFECT'
-          : gapMins >= 45
-          ? 'TIGHT'
-          : 'CLASH';
-      const label =
-        status === 'PERFECT'
-          ? `🟢 完美派彩快階梯（第 5 關遲過頭 4 關 ${formatMinsGap(gapMins!)}，頭 4 關完場先開波！）`
-          : status === 'TIGHT'
-          ? `🟡 時間略緊（第 5 關比第 4 關遲 ${formatMinsGap(gapMins!)}，頭 4 關下半場已可見真章）`
-          : status === 'CLASH'
-          ? `🟠 尾兩關撞開波時間（間隔 ${formatMinsGap(gapMins ?? 0)}），難做賽前派彩快；可撳「✕ 飛走」換較遲開波場次`
-          : '⚪ 部分場次缺開波時間，請先確認時間順序';
-
-      const probFirst4WinPct = probs[0] * probs[1] * probs[2] * probs[3] * 100;
-      const g4 = mults[0] * mults[1] * mults[2] * mults[3];
-      const rawProd4 = rawOdds[0] * rawOdds[1] * rawOdds[2] * rawOdds[3];
-      const pending3s = combinations([0, 1, 2, 3], 3).reduce(
-        (sum, comb) => sum + comb.reduce((acc, i) => acc * mults[i], 1),
-        0
-      );
-      const CO_FACTOR = 0.88; // Realistic HKJC ~12% margin
-      const est5x6Co4wPay = (g4 + CO_FACTOR * (pending3s + g4)) * st;
-      const est5x1Co4wPay = g4 * CO_FACTOR * st;
-      cashoutLadder = {
-        gapMins,
-        status,
-        label,
-        probFirst4WinPct,
-        est5x6Co4wPay,
-        est5x1Co4wPay,
-        rawProd4,
-      };
     }
 
     return {
-      n,
-      uniqueLeagues,
-      maxSameLg,
-      avgSingleWr,
-      singleStake: n * st,
-      singleEvProfit,
-      singleRoi,
-      allInLabel: `${n} 串 1`,
-      pAll,
-      allInMaxPay,
-      allInEvProfit,
-      allInRoi,
-      p5x6,
-      p5x16,
-      cashoutLadder,
+      combo1Legs: chosen,
+      combo1Ids: chosenIds,
+      combo2: c2Out,
+      activePoolCount: activePool.length,
+      skippedItems: skipped,
     };
-  }, [selectedLegs, stakePerLine, applyQuarterHaircut]);
+  }, [data, eligiblePool, excludedIds, pinnedIds, maxPerLeague, preferStaggered]);
+
+  const effectiveCombo: ComboSlot = activeCombo === 'B' && combo2 ? 'B' : 'A';
+  const selectedLegs = effectiveCombo === 'B' && combo2 ? combo2.legs : combo1Legs;
+  const selectedIds = effectiveCombo === 'B' && combo2 ? combo2.ids : combo1Ids;
+
+  const benchPool = useMemo(() => {
+    const exclSet = new Set(excludedIds);
+    return eligiblePool.filter((c) => !exclSet.has(c.id) && !selectedIds.has(c.id));
+  }, [eligiblePool, excludedIds, selectedIds]);
+
+  const analyticsA = useMemo(
+    () => computeSlipAnalytics(combo1Legs, stakePerLine, applyQuarterHaircut),
+    [combo1Legs, stakePerLine, applyQuarterHaircut]
+  );
+  const analyticsB = useMemo(
+    () => (combo2 ? computeSlipAnalytics(combo2.legs, stakePerLine, applyQuarterHaircut) : null),
+    [combo2, stakePerLine, applyQuarterHaircut]
+  );
+  const analytics = effectiveCombo === 'B' && analyticsB ? analyticsB : analyticsA;
 
   const handleSkip = (id: number) => {
     setExcludedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
@@ -483,8 +583,14 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
 
   const handleCopySlip = async () => {
     if (selectedLegs.length === 0) return;
+    const comboTitle =
+      effectiveCombo === 'B' && combo2
+        ? combo2.isFullyIndependent
+          ? '組合 B（獨立第二飛）'
+          : `組合 B（輪換 ${combo2.uniqueCount} 場）`
+        : '組合 A（主推首選）';
     const lines = [
-      `🎯 PitchQuant ${selectedLegs.length} 關精選（${data?.generated_at_hk || ''}）`,
+      `🎯 PitchQuant ${selectedLegs.length} 關精選・${comboTitle}（${data?.generated_at_hk || ''}）`,
       ...selectedLegs.map(
         (l, idx) =>
           `${idx + 1}. ${l.match_date} ${l.kickoff_time || '待定'} | ${l.league} | ${l.home_team} vs ${l.away_team} → 買${
@@ -534,11 +640,12 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
             )}
             <button
               type="button"
-              onClick={loadData}
+              onClick={() => loadData(true)}
               disabled={loading}
+              title="重新整理最新未開波賽事並還原所有已飛走場次"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold cursor-pointer touch-manipulation"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 更新
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 重新整理
             </button>
           </div>
         </div>
@@ -747,6 +854,104 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
         </div>
       )}
 
+      {/* Combo A / Combo B Switcher (shown whenever Combo A has 5 legs) */}
+      {combo1Legs.length === 5 && analyticsA && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveCombo('A')}
+            className={`block w-full text-left rounded-2xl p-3 border transition cursor-pointer touch-manipulation ${
+              effectiveCombo === 'A'
+                ? 'bg-gradient-to-r from-emerald-500/20 via-[#121826] to-[#121826] border-emerald-400/65 shadow-sm shadow-emerald-500/10'
+                : 'bg-[#121826] border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-emerald-300">🏆 組合 A · 主推 5 關</span>
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-black text-emerald-200 num">
+                {analyticsA.uniqueLeagues} 聯賽 · 最高分
+              </span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-300 num">
+              {analyticsA.p5x6 && (
+                <>
+                  <span>
+                    5串6 收錢 <b className="text-emerald-300">{analyticsA.p5x6.hitProbPct.toFixed(1)}%</b>
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span>
+                    EV{' '}
+                    <b className={analyticsA.p5x6.roiPct >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                      {analyticsA.p5x6.roiPct >= 0 ? '+' : ''}
+                      {analyticsA.p5x6.roiPct.toFixed(1)}%
+                    </b>
+                  </span>
+                  <span className="text-slate-600">·</span>
+                </>
+              )}
+              <span>
+                均場 <b className="text-slate-100">{analyticsA.avgSingleWr.toFixed(1)}%</b>
+              </span>
+            </div>
+          </button>
+
+          {combo2 && analyticsB ? (
+            <button
+              type="button"
+              onClick={() => setActiveCombo('B')}
+              className={`block w-full text-left rounded-2xl p-3 border transition cursor-pointer touch-manipulation ${
+                effectiveCombo === 'B'
+                  ? 'bg-gradient-to-r from-sky-500/20 via-[#121826] to-[#121826] border-sky-400/65 shadow-sm shadow-sky-500/10'
+                  : 'bg-[#121826] border-slate-800 hover:border-sky-500/40'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-sky-300">🎯 組合 B · 第二組合</span>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-black num border ${
+                    combo2.isFullyIndependent
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                      : 'bg-violet-500/20 border-violet-400/50 text-violet-200'
+                  }`}
+                >
+                  {combo2.isFullyIndependent
+                    ? '完全獨立 5 場'
+                    : `換入 ${combo2.uniqueCount} 場 · 共用 ${combo2.sharedCount} 膽`}
+                </span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-300 num">
+                {analyticsB.p5x6 && (
+                  <>
+                    <span>
+                      5串6 收錢 <b className="text-sky-300">{analyticsB.p5x6.hitProbPct.toFixed(1)}%</b>
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span>
+                      EV{' '}
+                      <b className={analyticsB.p5x6.roiPct >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                        {analyticsB.p5x6.roiPct >= 0 ? '+' : ''}
+                        {analyticsB.p5x6.roiPct.toFixed(1)}%
+                      </b>
+                    </span>
+                    <span className="text-slate-600">·</span>
+                  </>
+                )}
+                <span>
+                  均場 <b className="text-slate-100">{analyticsB.avgSingleWr.toFixed(1)}%</b>
+                </span>
+              </div>
+            </button>
+          ) : (
+            <div className="rounded-2xl p-3 border border-slate-800/80 bg-[#0d1320]/70 flex flex-col justify-center">
+              <div className="text-xs font-bold text-slate-400">🎯 組合 B · 暫未有第二組合</div>
+              <div className="text-[11px] text-slate-500 mt-1">
+                目前合資格場次得 {activePoolCount} 場（需 ≥6 場達標且符合聯賽分散先會自動生成第二組合，唔會夾硬塞弱場）。
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Anti-Force-Fit Guard Banner (< 5 legs) OR Ready Banner (== 5 legs) */}
       {selectedLegs.length > 0 && analytics && (
         <>
@@ -772,21 +977,36 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-100 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div
+              className={`p-3 rounded-2xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                effectiveCombo === 'B'
+                  ? 'bg-sky-500/10 border-sky-500/40 text-sky-100'
+                  : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100'
+              }`}
+            >
               <div className="inline-flex items-center gap-1.5 font-bold">
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <ShieldCheck
+                  className={`w-4 h-4 shrink-0 ${effectiveCombo === 'B' ? 'text-sky-400' : 'text-emerald-400'}`}
+                />
                 <span>
-                  已鎖定最佳 5 關（分散於 <b>{analytics.uniqueLeagues} 個聯賽</b> · 單聯賽最多{' '}
-                  <b>{analytics.maxSameLg} 場</b> · 零唱反調 · 零觀望）
+                  {effectiveCombo === 'B' && combo2
+                    ? combo2.isFullyIndependent
+                      ? `組合 B（完全獨立 5 場，與組合 A 零重複 · 分散於 ${analytics.uniqueLeagues} 個聯賽）`
+                      : `組合 B（換入 ${combo2.uniqueCount} 場新波 ＋ 共用 ${combo2.sharedCount} 場核心鐵膽 · 分散於 ${analytics.uniqueLeagues} 個聯賽）`
+                    : `組合 A 主推 5 關（分散於 ${analytics.uniqueLeagues} 個聯賽 · 單聯賽最多 ${analytics.maxSameLg} 場 · 零唱反調 · 零觀望）`}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={handleCopySlip}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold cursor-pointer touch-manipulation"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer touch-manipulation ${
+                  effectiveCombo === 'B'
+                    ? 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/50 text-sky-200'
+                    : 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/50 text-emerald-200'
+                }`}
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copied ? '已複製 5 關明細' : '複製飛單'}
+                {copied ? '已複製 5 關明細' : `複製組合 ${effectiveCombo} 飛單`}
               </button>
             </div>
           )}
@@ -935,17 +1155,19 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
           <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-black text-slate-100 inline-flex items-center gap-1.5">
-                <Flame className="w-4 h-4 text-amber-400" />
-                系統精選 {selectedLegs.length} 關（已按開波時間 由早 → 晚 排列）
+                <Flame className={`w-4 h-4 ${effectiveCombo === 'B' ? 'text-sky-400' : 'text-amber-400'}`} />
+                {combo1Legs.length === 5 ? `組合 ${effectiveCombo} · ` : ''}系統精選 {selectedLegs.length} 關（已按開波時間 由早 → 晚 排列）
               </h3>
               <span className="text-[11px] text-slate-400">
-                唔鍾意邊場直接撳「✕ 飛走」，即刻自動從後備席補入下一高分場！
+                唔鍾意邊場直接撳「✕ 飛走」，即刻補位；重新整理／撳「重新整理」會出現返！
               </span>
             </div>
 
             <div className="space-y-2.5">
               {selectedLegs.map((m, idx) => {
                 const isPinned = pinnedIds.includes(m.id);
+                const isSharedWithA = effectiveCombo === 'B' && combo1Ids.has(m.id);
+                const isUniqueToB = effectiveCombo === 'B' && !combo1Ids.has(m.id);
                 return (
                   <div
                     key={m.id}
@@ -982,6 +1204,16 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                             }`}
                           >
                             {m.cycle_code}盤{m.league_streak >= 2 ? ` · 連${m.league_streak}` : ''}
+                          </span>
+                        )}
+                        {isUniqueToB && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/45 text-sky-200 text-[10px] font-black">
+                            🆕 第二組獨有
+                          </span>
+                        )}
+                        {isSharedWithA && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                            🔗 共用鐵膽
                           </span>
                         )}
                         {isPinned && (
@@ -1062,6 +1294,19 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                 );
               })}
             </div>
+            {combo2 && (
+              <div className="pt-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setActiveCombo(effectiveCombo === 'A' ? 'B' : 'A')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/45 text-sky-200 text-xs font-black cursor-pointer touch-manipulation"
+                >
+                  {effectiveCombo === 'A'
+                    ? `🎯 切換睇埋「組合 B（${combo2.isFullyIndependent ? '獨立 5 場' : `輪換 ${combo2.uniqueCount} 場`}）」→`
+                    : '← 返去睇「組合 A（主推首選）」'}
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -1071,11 +1316,14 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
         <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-black text-slate-200">
-              📋 達標後備席（{benchPool.length} 場 · 撳「補入」即刻手動鎖定入飛單）
+              📋 達標後備席（{benchPool.length} 場 · 撳「補入」即刻手動鎖定入組合 A）
             </h3>
           </div>
           <div className="space-y-1.5">
-            {benchPool.map((b) => (
+            {benchPool.map((b) => {
+              const inOtherCombo =
+                effectiveCombo === 'A' ? Boolean(combo2?.ids.has(b.id)) : combo1Ids.has(b.id);
+              return (
               <div
                 key={b.id}
                 className="bg-[#0a0e17] border border-slate-800/90 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
@@ -1087,6 +1335,11 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                       · {b.match_date} {b.kickoff_time || ''}
                     </span>
                     <span className="text-amber-300 font-bold">{b.tier_label}</span>
+                    {inOtherCombo && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/35 text-sky-300 text-[10px] font-bold">
+                        已入組合 {effectiveCombo === 'A' ? 'B' : 'A'}
+                      </span>
+                    )}
                   </div>
                   <div className="font-bold text-slate-200 mt-0.5">
                     {b.home_team} vs {b.away_team}
@@ -1098,13 +1351,17 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => handlePinBench(b.id)}
+                  onClick={() => {
+                    handlePinBench(b.id);
+                    setActiveCombo('A');
+                  }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold cursor-pointer touch-manipulation"
                 >
                   <Plus className="w-3.5 h-3.5" /> 補入飛單
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -1113,7 +1370,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       {skippedItems.length > 0 && (
         <div className="bg-[#121826] border border-rose-500/30 rounded-2xl p-3.5 space-y-2">
           <div className="text-xs font-bold text-rose-200">
-            已飛走場次（{skippedItems.length} 場 · 可隨時還原）
+            已飛走場次（{skippedItems.length} 場 · 按下面逐場還原，或重新整理頁面即刻全部出現返）
           </div>
           <div className="flex flex-wrap gap-1.5">
             {skippedItems.map((sk) => (
