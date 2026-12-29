@@ -13,7 +13,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
-import type { PredictionLeagueRow, PredictionScoreboardResponse } from '../types';
+import type {
+  PatternDuplicatesAuditResponse,
+  PredictionLeagueRow,
+  PredictionScoreboardResponse,
+} from '../types';
 
 type LeagueMetricTab = 'hits' | 'misses' | 'win_rate' | 'pnl';
 
@@ -64,7 +68,20 @@ export const PredictionScoreboardView: React.FC<Props> = ({
   const [minTwoSettled, setMinTwoSettled] = useState(false);
   const [pnlSortAsc, setPnlSortAsc] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [dupAudit, setDupAudit] = useState<PatternDuplicatesAuditResponse | null>(null);
+  const [cleaningDups, setCleaningDups] = useState(false);
+  const [confirmCleanup, setConfirmCleanup] = useState(false);
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
   const reqIdRef = useRef(0);
+
+  const loadDupHealth = useCallback(() => {
+    api
+      .auditPatternDuplicates()
+      .then((res) => setDupAudit(res))
+      .catch(() => {
+        // non-blocking background health check
+      });
+  }, []);
 
   const loadScoreboard = useCallback(() => {
     const reqId = ++reqIdRef.current;
@@ -84,7 +101,31 @@ export const PredictionScoreboardView: React.FC<Props> = ({
       .finally(() => {
         if (reqId === reqIdRef.current) setLoading(false);
       });
-  }, [dateFrom, dateTo, league, source, viewMode]);
+    loadDupHealth();
+  }, [dateFrom, dateTo, league, source, viewMode, loadDupHealth]);
+
+  const handleOneClickCleanup = async () => {
+    if (!confirmCleanup) {
+      setConfirmCleanup(true);
+      return;
+    }
+    setCleaningDups(true);
+    setCleanupNotice(null);
+    try {
+      const res = await api.cleanupPatternDuplicates();
+      setConfirmCleanup(false);
+      setCleanupNotice(
+        `✅ 雲端戰績同賽事庫已清理同步：合併 ${res.record_groups_merged} 組重複賽事（刪 ${res.records_removed} 筆）、移除 ${res.logs_removed} 筆重複戰績 ＋ ${res.orphan_logs_removed} 筆鬼影待補戰績${
+          res.logs_synced_settled ? `、補齊 ${res.logs_synced_settled} 筆漏同步賽果` : ''
+        }！`
+      );
+      loadScoreboard();
+    } catch (e) {
+      setCleanupNotice(`⚠️ 清理失敗：${e instanceof Error ? e.message : '未知錯誤'}`);
+    } finally {
+      setCleaningDups(false);
+    }
+  };
 
   useEffect(() => {
     loadScoreboard();
@@ -243,6 +284,59 @@ export const PredictionScoreboardView: React.FC<Props> = ({
             </button>
           </div>
         </div>
+
+        {/* Live Cloud DB Health & 1-Click Ghost/Duplicate Cleanup Banner */}
+        {cleanupNotice && (
+          <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs font-bold flex items-center justify-between gap-2">
+            <span>{cleanupNotice}</span>
+            <button
+              type="button"
+              onClick={() => setCleanupNotice(null)}
+              className="text-emerald-300 hover:text-white text-xs font-black cursor-pointer px-1.5"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+        {dupAudit && dupAudit.total_cleanable > 0 && (
+          <div className="px-3 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-100 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="font-black text-amber-200">
+                🧹 偵測到雲端資料庫有 {dupAudit.total_cleanable} 筆重複／鬼影待補紀錄（例：同場錯字重複、已刪賽事殘留待補）
+              </div>
+              <div className="text-[11px] text-amber-100/85 num">
+                重複賽事 {dupAudit.extra_records} 筆 · 重複戰績 {Math.max(0, dupAudit.extra_logs - dupAudit.orphan_logs)} 筆 · 鬼影待補 {dupAudit.orphan_logs} 筆 · 漏同步賽果 {dupAudit.desync_settled_logs?.length ?? 0} 筆
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleOneClickCleanup}
+                disabled={cleaningDups}
+                className={`px-3 py-1.5 rounded-xl font-black text-xs cursor-pointer touch-manipulation transition ${
+                  confirmCleanup
+                    ? 'bg-rose-500 hover:bg-rose-400 text-slate-950'
+                    : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                }`}
+              >
+                {cleaningDups
+                  ? '清理中...'
+                  : confirmCleanup
+                  ? `再撳確認清理 (${dupAudit.total_cleanable}筆)`
+                  : '一鍵清理同步'}
+              </button>
+              {confirmCleanup && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmCleanup(false)}
+                  className="px-2 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold cursor-pointer"
+                >
+                  取消
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Overall KPIs */}
         {s && (

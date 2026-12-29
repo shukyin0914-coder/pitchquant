@@ -3791,7 +3791,7 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                 except Exception:
                     pass
 
-        # Phase 2: Relink stale record_ids, delete ghost PENDING logs (deleted/PUSHed records), and auto-grade desynced PENDING logs
+        # Phase 2: Relink stale record_ids & delete ghost PENDING logs (deleted/PUSHed records) BEFORE deduplicating
         remaining_rec_list = [
             dict(r)
             for r in conn.execute("SELECT * FROM hkjc_pattern_records ORDER BY id ASC").fetchall()
@@ -3829,11 +3829,6 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                 l["record_id"] = tr_id
                 logs_relinked += 1
 
-            if l_res == "PENDING" and tr_res in ("HOME_WIN", "AWAY_WIN"):
-                _sync_prediction_log_settlement(conn, true_rec, was_pending=True, prior_ctx=None)
-                l["actual_result"] = tr_res
-                logs_synced_settled += 1
-
             surviving_logs.append(l)
 
         if ghost_ids:
@@ -3841,7 +3836,7 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
             cur_g = conn.execute(f"DELETE FROM pattern_prediction_logs WHERE id IN ({ph_g})", ghost_ids)
             orphan_logs_removed = int(cur_g.rowcount or 0)
 
-        # Phase 3: Deduplicate remaining pattern_prediction_logs (keeping settled & clean & earliest frozen pick!)
+        # Phase 3: Deduplicate remaining pattern_prediction_logs FIRST (preferring settled over PENDING, clean name, earliest frozen pick!)
         log_clusters = _cluster_duplicate_logs(surviving_logs)
         for idx_l, (grp, _reasons) in enumerate(log_clusters):
             ordered = sorted(
@@ -3904,13 +3899,19 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                 except Exception:
                     pass
 
-        # Phase 4: Sync clean metadata ONLY when record_id is VERIFIED to be the same match!
-        for l_row in conn.execute("SELECT id, record_id, match_date, kickoff_time, home_team, away_team, league FROM pattern_prediction_logs WHERE record_id IS NOT NULL").fetchall():
+        # Phase 4: Auto-grade any remaining desynced PENDING log whose true record is ALREADY settled + sync clean metadata!
+        for l_row in conn.execute("SELECT id, record_id, match_date, kickoff_time, home_team, away_team, league, actual_result FROM pattern_prediction_logs WHERE record_id IS NOT NULL").fetchall():
             l_d = dict(l_row)
             rid = int(l_d["record_id"])
             rec_ref = rec_by_id.get(rid)
             if not rec_ref or not are_same_hkjc_match(l_d, rec_ref):
                 continue
+            if (
+                str(l_d.get("actual_result") or "PENDING").upper() == "PENDING"
+                and str(rec_ref.get("result") or "").upper() in ("HOME_WIN", "AWAY_WIN")
+            ):
+                _sync_prediction_log_settlement(conn, rec_ref, was_pending=True, prior_ctx=None)
+                logs_synced_settled += 1
             if (
                 str(l_d["match_date"] or "") != str(rec_ref["match_date"] or "")
                 or str(l_d["home_team"] or "") != str(rec_ref["home_team"] or "")
