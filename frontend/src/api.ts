@@ -43,7 +43,11 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  options?: RequestInit,
+  extra?: { retryOnGatewayTimeout?: boolean }
+): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -52,26 +56,39 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   };
 
   const method = (options?.method || 'GET').toUpperCase();
-  const maxAttempts = method === 'GET' ? 2 : 1;
+  const canRetry = method === 'GET' || Boolean(extra?.retryOnGatewayTimeout);
+  const maxAttempts = canRetry ? 2 : 1;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const res = await fetch(`${API_BASE}${path}`, {
-      credentials: 'include',
-      ...options,
-      headers,
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}${path}`, {
+        credentials: 'include',
+        ...options,
+        headers,
+      });
+    } catch (netErr) {
+      if (attempt < maxAttempts) {
+        await new Promise((r) => window.setTimeout(r, 1500));
+        continue;
+      }
+      throw netErr;
+    }
 
     if (res.ok) {
       return res.json();
     }
 
-    // Auto-retry idempotent GET once on transient Vercel/Neon cold-start 502/503/504
+    // Auto-retry idempotent requests once on transient Vercel/Neon cold-start 502/503/504
     if (attempt < maxAttempts && (res.status === 502 || res.status === 503 || res.status === 504)) {
-      await new Promise((r) => window.setTimeout(r, 1200));
+      await new Promise((r) => window.setTimeout(r, 1500));
       continue;
     }
 
-    let msg = `HTTP ${res.status}`;
+    let msg =
+      res.status === 504
+        ? '雲端資料庫喚醒逾時（HTTP 504），請再按一次即可正常連線'
+        : `HTTP ${res.status}`;
     try {
       const err = await res.json();
       msg = err.detail || msg;
@@ -383,9 +400,11 @@ export const api = {
     }),
   auditPatternDuplicates: () => request<PatternDuplicatesAuditResponse>('/patterns/duplicates'),
   cleanupPatternDuplicates: () =>
-    request<PatternDuplicatesCleanupResponse>('/patterns/duplicates/cleanup', {
-      method: 'POST',
-    }),
+    request<PatternDuplicatesCleanupResponse>(
+      '/patterns/duplicates/cleanup',
+      { method: 'POST' },
+      { retryOnGatewayTimeout: true }
+    ),
   getParlay5: () => request<Parlay5Response>('/patterns/parlay5'),
   comparePatternRecord: (recordId: number, beforeOnly = false) =>
     request<PatternRecordCompareResponse>(
@@ -478,35 +497,58 @@ export const api = {
       body: JSON.stringify({ result, zheng_fan: zhengFan || null }),
     }),
   analyzeUpcomingScreenshot: async (file: File, geminiApiKey?: string, saveAsPending = true) => {
-    const fd = new FormData();
-    fd.append('file', file);
-    if (geminiApiKey && geminiApiKey.trim()) {
-      fd.append('gemini_api_key', geminiApiKey.trim());
-    }
-    fd.append('save_as_pending', String(saveAsPending));
+    const buildFormData = () => {
+      const fd = new FormData();
+      fd.append('file', file);
+      if (geminiApiKey && geminiApiKey.trim()) {
+        fd.append('gemini_api_key', geminiApiKey.trim());
+      }
+      fd.append('save_as_pending', String(saveAsPending));
+      return fd;
+    };
     const token = getStoredToken();
-    const res = await fetch(`${API_BASE}/patterns/analyze-screenshot`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      body: fd,
-    });
-    if (!res.ok) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const res = await fetch(`${API_BASE}/patterns/analyze-screenshot`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        body: buildFormData(),
+      });
+      if (res.ok) {
+        return res.json() as Promise<UpcomingAnalysisResponse>;
+      }
+      if (attempt < 2 && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        await new Promise((r) => window.setTimeout(r, 1500));
+        continue;
+      }
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `HTTP ${res.status}`);
+      throw new Error(
+        err.detail ||
+          (res.status === 504
+            ? '雲端資料庫喚醒逾時（HTTP 504），請再按一次即可正常連線'
+            : `HTTP ${res.status}`)
+      );
     }
-    return res.json() as Promise<UpcomingAnalysisResponse>;
+    throw new Error('連線逾時，請稍後再試');
   },
   analyzeOcrPayload: (payload: Record<string, unknown>) =>
-    request<UpcomingAnalysisResponse>('/patterns/analyze-ocr-payload', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    request<UpcomingAnalysisResponse>(
+      '/patterns/analyze-ocr-payload',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      { retryOnGatewayTimeout: true }
+    ),
   analyzeOcrBatch: (payloads: Record<string, unknown>[], saveAsPending = true) =>
-    request<UpcomingAnalysisResponse>('/patterns/analyze-ocr-batch', {
-      method: 'POST',
-      body: JSON.stringify({ payloads, save_as_pending: saveAsPending }),
-    }),
+    request<UpcomingAnalysisResponse>(
+      '/patterns/analyze-ocr-batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({ payloads, save_as_pending: saveAsPending }),
+      },
+      { retryOnGatewayTimeout: true }
+    ),
   analyzeFixtures: (
     fixtures: Array<{
       match_date: string;
@@ -521,10 +563,14 @@ export const api = {
     }>,
     saveAsPending = false
   ) =>
-    request<UpcomingAnalysisResponse>('/patterns/analyze-fixtures', {
-      method: 'POST',
-      body: JSON.stringify({ fixtures, save_as_pending: saveAsPending }),
-    }),
+    request<UpcomingAnalysisResponse>(
+      '/patterns/analyze-fixtures',
+      {
+        method: 'POST',
+        body: JSON.stringify({ fixtures, save_as_pending: saveAsPending }),
+      },
+      { retryOnGatewayTimeout: true }
+    ),
   uploadOcrPayload: (payload: Record<string, unknown>) =>
     request<{
       filename: string;
@@ -532,10 +578,14 @@ export const api = {
       inserted: number;
       updated: number;
       skipped: number;
-    }>('/patterns/upload-ocr-payload', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    }>(
+      '/patterns/upload-ocr-payload',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      { retryOnGatewayTimeout: true }
+    ),
   // Future-Day Correlation Simulator
   getSimulatorOverview: () => request<SimulatorOverviewResponse>('/simulator/overview'),
   createSimFromOcr: (payload: Record<string, unknown>) =>

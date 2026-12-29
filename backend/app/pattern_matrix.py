@@ -127,26 +127,11 @@ def _date_window_3(match_date: str) -> List[str]:
         return [raw] if raw else []
 
 
-def _find_existing_pattern_record(
-    conn: Any,
+def _match_existing_pattern_in_rows(
     cand: Dict[str, Any],
+    rows: List[Dict[str, Any]],
 ) -> Optional[Tuple[Dict[str, Any], str]]:
-    """
-    Find an existing `hkjc_pattern_records` row matching the SAME football fixture
-    (covering exact match, handicap line shift 變盤, ±1 day midnight drift, and 1-char OCR typos).
-    Returns (existing_row_dict, reason) or None.
-    """
-    dates = _date_window_3(str(cand.get("match_date") or ""))
-    if not dates:
-        return None
-    placeholders = ",".join("?" for _ in dates)
-    rows = [
-        dict(r)
-        for r in conn.execute(
-            f"SELECT * FROM hkjc_pattern_records WHERE match_date IN ({placeholders}) ORDER BY id DESC",
-            dates,
-        ).fetchall()
-    ]
+    """Pure in-memory unified match identity lookup (exact key -> line shift / ±1d midnight / OCR typo)."""
     if not rows:
         return None
 
@@ -179,6 +164,29 @@ def _find_existing_pattern_record(
             best_score = sc
             best_match = (r, reason)
     return best_match
+
+
+def _find_existing_pattern_record(
+    conn: Any,
+    cand: Dict[str, Any],
+) -> Optional[Tuple[Dict[str, Any], str]]:
+    """
+    Find an existing `hkjc_pattern_records` row matching the SAME football fixture
+    (covering exact match, handicap line shift 變盤, ±1 day midnight drift, and 1-char OCR typos).
+    Returns (existing_row_dict, reason) or None.
+    """
+    dates = _date_window_3(str(cand.get("match_date") or ""))
+    if not dates:
+        return None
+    placeholders = ",".join("?" for _ in dates)
+    rows = [
+        dict(r)
+        for r in conn.execute(
+            f"SELECT * FROM hkjc_pattern_records WHERE match_date IN ({placeholders}) ORDER BY id DESC",
+            dates,
+        ).fetchall()
+    ]
+    return _match_existing_pattern_in_rows(cand, rows)
 
 
 def _merge_best_match_meta(
@@ -3128,118 +3136,471 @@ def analyze_upcoming_fixtures(
     fixtures: List[Dict[str, Any]],
     save_as_pending: bool = True,
 ) -> Dict[str, Any]:
+    """
+    Analyze 1..N upcoming fixtures with the live 1.0 prediction engine and (when save_as_pending=True)
+    persist/update PENDING records & freeze pre-match prediction logs in a SINGLE DB connection
+    using batched SQL (<= 7 roundtrips total even for 30+ multi-screenshot matches on Cloud Neon!).
+    """
+    from .database import is_postgres
+
+    pg_mode = is_postgres()
+    analyzed: List[Dict[str, Any]] = []
+    saved_pending = 0
+
     with db_session() as conn:
+        # Read 1: All settled matches for fitting the live 1.0 A/B + AI HMM engine
         settled_rows = [
             dict(r)
             for r in conn.execute(
                 "SELECT * FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') ORDER BY match_date ASC, id ASC"
             ).fetchall()
         ]
+        ctx = fit_ab_intelligence_context(settled_rows)
 
-    ctx = fit_ab_intelligence_context(settled_rows)
-
-    analyzed = []
-    saved_pending = 0
-    for fx in fixtures:
-        try:
-            fx_norm = {
-                **fx,
-                "home_line": normalize_hkjc_line(str(fx.get("home_line", ""))),
-                "away_line": normalize_hkjc_line(str(fx.get("away_line", ""))),
-            }
-            item = predict_fixture_with_ab_engine(fx_norm, ctx, include_league_model=False)
-        except Exception:
-            continue
-
-        pending_id = None
-        if save_as_pending:
-            if is_corrupted_ocr_team(str(item.get("home_team") or "")) or is_corrupted_ocr_team(str(item.get("away_team") or "")):
-                item["record_id"] = None
-                analyzed.append(item)
+        # Predict every fixture in memory first
+        item_sources: List[Tuple[Dict[str, Any], str]] = []
+        for fx in fixtures:
+            try:
+                fx_norm = {
+                    **fx,
+                    "home_line": normalize_hkjc_line(str(fx.get("home_line", ""))),
+                    "away_line": normalize_hkjc_line(str(fx.get("away_line", ""))),
+                }
+                item = predict_fixture_with_ab_engine(fx_norm, ctx, include_league_model=False)
+            except Exception:
                 continue
-            with db_session() as conn:
-                found_ex = _find_existing_pattern_record(conn, item)
+            item["record_id"] = None
+            analyzed.append(item)
+            item_sources.append((item, str(fx.get("source_image") or "upcoming_ask")))
+
+        if save_as_pending and item_sources:
+            persistable: List[Tuple[Dict[str, Any], str]] = [
+                (it, src)
+                for it, src in item_sources
+                if not (
+                    is_corrupted_ocr_team(str(it.get("home_team") or ""))
+                    or is_corrupted_ocr_team(str(it.get("away_team") or ""))
+                )
+            ]
+            all_dates = sorted(
+                {
+                    d
+                    for it, _ in persistable
+                    for d in _date_window_3(str(it.get("match_date") or ""))
+                }
+            )
+
+            # Read 2 & 3: Prefetch ALL existing records & prediction logs in the date window in 2 queries!
+            window_recs: List[Dict[str, Any]] = []
+            window_logs: List[Dict[str, Any]] = []
+            if all_dates:
+                ph_d = ",".join("?" for _ in all_dates)
+                window_recs = [
+                    dict(r)
+                    for r in conn.execute(
+                        f"SELECT * FROM hkjc_pattern_records WHERE match_date IN ({ph_d}) ORDER BY id DESC",
+                        all_dates,
+                    ).fetchall()
+                ]
+                window_logs = [
+                    dict(r)
+                    for r in conn.execute(
+                        f"SELECT * FROM pattern_prediction_logs WHERE match_date IN ({ph_d}) ORDER BY id ASC",
+                        all_dates,
+                    ).fetchall()
+                ]
+
+            recs_by_date: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+            for r in window_recs:
+                recs_by_date[str(r.get("match_date") or "")[:10]].append(r)
+
+            occupied_rec_keys = {
+                (str(r["match_date"]), str(r["home_team"]), str(r["away_team"]), str(r["home_line"]))
+                for r in window_recs
+            }
+
+            rec_pending_updates: Dict[int, Tuple[Any, ...]] = {}
+            rec_ko_updates: Dict[int, Tuple[Any, ...]] = {}
+            new_rec_entries: List[Tuple[Dict[str, Any], str, Dict[str, Any]]] = []
+            # Each entry: (item, pending_id_or_neg_sentinel, canonical_meta_dict)
+            log_sync_targets: List[Tuple[Dict[str, Any], int, Dict[str, Any]]] = []
+
+            for item, src_img in persistable:
+                d_win = _date_window_3(str(item.get("match_date") or ""))
+                cand_rows: List[Dict[str, Any]] = []
+                for dw in d_win:
+                    cand_rows.extend(recs_by_date.get(dw, []))
+
+                found_ex = _match_existing_pattern_in_rows(item, cand_rows)
                 if found_ex:
                     ex, _reason = found_ex
-                    pending_id = int(ex["id"])
+                    ex_id = int(ex["id"])
                     ex_res = str(ex.get("result") or "").upper()
                     meta = _merge_best_match_meta(ex, item)
+
+                    if ex_id < 0:
+                        # Duplicate of a brand-new row earlier in THIS SAME batch -> inherit its sentinel ID
+                        log_sync_targets.append((item, ex_id, meta))
+                        continue
+
                     if ex_res == "PENDING":
-                        # Update existing PENDING row in-place with latest line/odds, cleaner names, and healed date/time
-                        conn.execute(
-                            """
-                            UPDATE hkjc_pattern_records
-                            SET match_date = ?, kickoff_time = ?, league = ?,
-                                home_team = ?, away_team = ?,
-                                home_line = ?, home_odds = ?, away_line = ?, away_odds = ?
-                            WHERE id = ?
-                            """,
-                            (
-                                meta["match_date"],
-                                meta["kickoff_time"],
-                                meta["league"],
-                                meta["home_team"],
-                                meta["away_team"],
-                                item["home_line"],
-                                item["home_odds"],
-                                item["away_line"],
-                                item["away_odds"],
-                                pending_id,
-                            ),
-                        )
-                        _sync_log_metadata_safe(
-                            conn,
-                            pending_id,
-                            meta["match_date"],
+                        old_k = (str(ex["match_date"]), str(ex["home_team"]), str(ex["away_team"]), str(ex["home_line"]))
+                        new_md = str(meta["match_date"])
+                        new_ht = str(meta["home_team"])
+                        new_at = str(meta["away_team"])
+                        new_hl = str(item["home_line"])
+                        new_k = (new_md, new_ht, new_at, new_hl)
+                        if new_k != old_k:
+                            if new_k in occupied_rec_keys:
+                                new_md, new_ht, new_at, new_hl = old_k
+                            else:
+                                occupied_rec_keys.discard(old_k)
+                                occupied_rec_keys.add(new_k)
+                        rec_pending_updates[ex_id] = (
+                            new_md,
                             meta["kickoff_time"],
                             meta["league"],
-                            meta["home_team"],
-                            meta["away_team"],
+                            new_ht,
+                            new_at,
+                            new_hl,
+                            item["home_odds"],
+                            item["away_line"],
+                            item["away_odds"],
+                            ex_id,
                         )
-                    elif item.get("kickoff_time") and not str(ex.get("kickoff_time") or "").strip():
+                        ex["match_date"] = new_md
+                        ex["kickoff_time"] = meta["kickoff_time"]
+                        ex["league"] = meta["league"]
+                        ex["home_team"] = new_ht
+                        ex["away_team"] = new_at
+                        ex["home_line"] = new_hl
+                        meta_final = {
+                            "match_date": new_md,
+                            "kickoff_time": meta["kickoff_time"],
+                            "league": meta["league"],
+                            "home_team": new_ht,
+                            "away_team": new_at,
+                        }
+                        log_sync_targets.append((item, ex_id, meta_final))
+                    else:
                         # Already settled: never revert or duplicate; only backfill missing kickoff_time
-                        conn.execute(
-                            "UPDATE hkjc_pattern_records SET kickoff_time = ? WHERE id = ?",
-                            (item["kickoff_time"], pending_id),
-                        )
-                        _sync_log_metadata_safe(
-                            conn,
-                            pending_id,
-                            str(ex["match_date"]),
-                            item["kickoff_time"],
-                            str(ex["league"]),
-                            str(ex["home_team"]),
-                            str(ex["away_team"]),
-                        )
+                        new_ko = str(ex.get("kickoff_time") or "").strip() or None
+                        if item.get("kickoff_time") and not new_ko:
+                            new_ko = str(item["kickoff_time"]).strip()
+                            rec_ko_updates[ex_id] = (new_ko, ex_id)
+                            ex["kickoff_time"] = new_ko
+                        meta_final = {
+                            "match_date": str(ex["match_date"]),
+                            "kickoff_time": new_ko,
+                            "league": str(ex["league"]),
+                            "home_team": str(ex["home_team"]),
+                            "away_team": str(ex["away_team"]),
+                        }
+                        log_sync_targets.append((item, ex_id, meta_final))
+                    item["record_id"] = ex_id
                 else:
-                    cur = conn.execute(
-                        """
+                    # Brand-new match -> queue for batched INSERT and place negative sentinel in recs_by_date
+                    sentinel_id = -(len(new_rec_entries) + 1)
+                    stub = {
+                        "id": sentinel_id,
+                        "source_image": src_img,
+                        "match_date": item["match_date"],
+                        "kickoff_time": item.get("kickoff_time"),
+                        "league": item["league"],
+                        "home_team": item["home_team"],
+                        "away_team": item["away_team"],
+                        "home_line": item["home_line"],
+                        "home_odds": item["home_odds"],
+                        "away_line": item["away_line"],
+                        "away_odds": item["away_odds"],
+                        "result": "PENDING",
+                    }
+                    new_rec_entries.append((item, src_img, stub))
+                    recs_by_date[str(item["match_date"])[:10]].append(stub)
+                    occupied_rec_keys.add(
+                        (str(item["match_date"]), str(item["home_team"]), str(item["away_team"]), str(item["home_line"]))
+                    )
+                    log_sync_targets.append(
+                        (
+                            item,
+                            sentinel_id,
+                            {
+                                "match_date": str(item["match_date"]),
+                                "kickoff_time": item.get("kickoff_time"),
+                                "league": str(item["league"]),
+                                "home_team": str(item["home_team"]),
+                                "away_team": str(item["away_team"]),
+                            },
+                        )
+                    )
+
+            # Write 1 & 2: Batch-update existing PENDING rows & settled kickoff backfills
+            if rec_pending_updates:
+                conn.executemany(
+                    """
+                    UPDATE hkjc_pattern_records
+                    SET match_date = ?, kickoff_time = ?, league = ?,
+                        home_team = ?, away_team = ?,
+                        home_line = ?, home_odds = ?, away_line = ?, away_odds = ?
+                    WHERE id = ?
+                    """,
+                    list(rec_pending_updates.values()),
+                )
+            if rec_ko_updates:
+                conn.executemany(
+                    "UPDATE hkjc_pattern_records SET kickoff_time = ? WHERE id = ?",
+                    list(rec_ko_updates.values()),
+                )
+
+            # Write 3: Batch-insert ALL brand-new PENDING records and recover their IDs in 1 roundtrip on Postgres!
+            sentinel_to_real_id: Dict[int, int] = {}
+            if new_rec_entries:
+                if pg_mode:
+                    values_sql = ",".join(
+                        "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL)" for _ in new_rec_entries
+                    )
+                    flat_params: List[Any] = []
+                    for it_new, src_new, _stub in new_rec_entries:
+                        flat_params.extend(
+                            [
+                                src_new,
+                                it_new["match_date"],
+                                it_new.get("kickoff_time"),
+                                it_new["league"],
+                                it_new["home_team"],
+                                it_new["away_team"],
+                                it_new["home_line"],
+                                it_new["home_odds"],
+                                it_new["away_line"],
+                                it_new["away_odds"],
+                            ]
+                        )
+                    ins_rows = conn.execute(
+                        f"""
                         INSERT INTO hkjc_pattern_records (
                             source_image, match_date, kickoff_time, league,
                             home_team, away_team, home_line, home_odds,
                             away_line, away_odds, result, zheng_fan
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL)
+                        ) VALUES {values_sql}
+                        ON CONFLICT (match_date, home_team, away_team, home_line) DO UPDATE
+                        SET kickoff_time = COALESCE(EXCLUDED.kickoff_time, hkjc_pattern_records.kickoff_time)
+                        RETURNING id
                         """,
+                        flat_params,
+                    ).fetchall()
+                    for idx_n, (it_new, _src, stub) in enumerate(new_rec_entries):
+                        if idx_n < len(ins_rows):
+                            real_id = int(ins_rows[idx_n][0])
+                            sentinel_to_real_id[int(stub["id"])] = real_id
+                            it_new["record_id"] = real_id
+                            saved_pending += 1
+                else:
+                    for it_new, src_new, stub in new_rec_entries:
+                        try:
+                            cur = conn.execute(
+                                """
+                                INSERT INTO hkjc_pattern_records (
+                                    source_image, match_date, kickoff_time, league,
+                                    home_team, away_team, home_line, home_odds,
+                                    away_line, away_odds, result, zheng_fan
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL)
+                                """,
+                                (
+                                    src_new,
+                                    it_new["match_date"],
+                                    it_new.get("kickoff_time"),
+                                    it_new["league"],
+                                    it_new["home_team"],
+                                    it_new["away_team"],
+                                    it_new["home_line"],
+                                    it_new["home_odds"],
+                                    it_new["away_line"],
+                                    it_new["away_odds"],
+                                ),
+                            )
+                            real_id = int(cur.lastrowid)
+                            sentinel_to_real_id[int(stub["id"])] = real_id
+                            it_new["record_id"] = real_id
+                            saved_pending += 1
+                        except Exception:
+                            ex_fb = conn.execute(
+                                "SELECT id FROM hkjc_pattern_records WHERE match_date = ? AND home_team = ? AND away_team = ? AND home_line = ?",
+                                (it_new["match_date"], it_new["home_team"], it_new["away_team"], it_new["home_line"]),
+                            ).fetchone()
+                            if ex_fb:
+                                real_id = int(ex_fb[0])
+                                sentinel_to_real_id[int(stub["id"])] = real_id
+                                it_new["record_id"] = real_id
+
+            # Write 4 & 5: Batch-sync metadata & freeze pre-match prediction logs ONCE per match in memory!
+            logs_by_rid: Dict[int, Dict[str, Any]] = {}
+            logs_by_date: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+            occupied_log_keys = {
+                (str(l["match_date"]), str(l["home_team"]), str(l["away_team"]), str(l["home_line"]))
+                for l in window_logs
+            }
+            for l in window_logs:
+                if l.get("record_id") is not None:
+                    logs_by_rid.setdefault(int(l["record_id"]), l)
+                logs_by_date[str(l.get("match_date") or "")[:10]].append(l)
+
+            log_updates: Dict[int, Tuple[Any, ...]] = {}
+            log_inserts: List[Tuple[Any, ...]] = []
+            seen_target_rids: set[int] = set()
+
+            for item, raw_rid, meta_d in log_sync_targets:
+                real_rid = sentinel_to_real_id.get(raw_rid, raw_rid) if raw_rid < 0 else raw_rid
+                if not real_rid or real_rid <= 0:
+                    continue
+                item["record_id"] = real_rid
+                if real_rid in seen_target_rids:
+                    continue
+                seen_target_rids.add(real_rid)
+
+                # Match existing log by verified record_id first, then 3-day window unified match identity
+                ex_log: Optional[Dict[str, Any]] = None
+                cand_rid_log = logs_by_rid.get(real_rid)
+                if cand_rid_log and are_same_hkjc_match(item, cand_rid_log):
+                    ex_log = cand_rid_log
+                if ex_log is None:
+                    for dw in _date_window_3(str(meta_d.get("match_date") or item.get("match_date") or "")):
+                        for lcand in logs_by_date.get(dw, []):
+                            if are_same_hkjc_match(item, lcand):
+                                ex_log = lcand
+                                break
+                        if ex_log is not None:
+                            break
+
+                if ex_log is not None:
+                    lid = int(ex_log["id"])
+                    if lid < 0:
+                        # Already queued for insertion in this same batch
+                        continue
+                    old_lk = (
+                        str(ex_log["match_date"]),
+                        str(ex_log["home_team"]),
+                        str(ex_log["away_team"]),
+                        str(ex_log["home_line"]),
+                    )
+                    tgt_md = str(meta_d["match_date"])
+                    tgt_ko = (
+                        str(meta_d.get("kickoff_time") or "").strip()
+                        or str(ex_log.get("kickoff_time") or "").strip()
+                        or None
+                    )
+                    tgt_lg = str(meta_d["league"])
+                    tgt_ht = str(meta_d["home_team"])
+                    tgt_at = str(meta_d["away_team"])
+                    new_lk = (tgt_md, tgt_ht, tgt_at, str(ex_log["home_line"]))
+                    if new_lk != old_lk:
+                        if new_lk in occupied_log_keys:
+                            tgt_md, tgt_ht, tgt_at = old_lk[0], old_lk[1], old_lk[2]
+                        else:
+                            occupied_log_keys.discard(old_lk)
+                            occupied_log_keys.add(new_lk)
+                    changed = (
+                        ex_log.get("record_id") != real_rid
+                        or str(ex_log.get("match_date") or "") != tgt_md
+                        or (str(ex_log.get("kickoff_time") or "").strip() or None) != tgt_ko
+                        or str(ex_log.get("league") or "") != tgt_lg
+                        or str(ex_log.get("home_team") or "") != tgt_ht
+                        or str(ex_log.get("away_team") or "") != tgt_at
+                    )
+                    if changed:
+                        log_updates[lid] = (real_rid, tgt_md, tgt_ko, tgt_lg, tgt_ht, tgt_at, lid)
+                        ex_log["record_id"] = real_rid
+                        ex_log["match_date"] = tgt_md
+                        ex_log["kickoff_time"] = tgt_ko
+                        ex_log["league"] = tgt_lg
+                        ex_log["home_team"] = tgt_ht
+                        ex_log["away_team"] = tgt_at
+                else:
+                    new_lk = (
+                        str(item["match_date"]),
+                        str(item["home_team"]),
+                        str(item["away_team"]),
+                        str(item["home_line"]),
+                    )
+                    if new_lk in occupied_log_keys:
+                        continue
+                    snap = _extract_primary_prediction(item)
+                    log_inserts.append(
                         (
-                            fx.get("source_image") or "upcoming_ask",
+                            real_rid,
                             item["match_date"],
-                            item["kickoff_time"],
+                            item.get("kickoff_time"),
                             item["league"],
                             item["home_team"],
                             item["away_team"],
                             item["home_line"],
-                            item["home_odds"],
+                            round(float(item["home_odds"]), 2),
                             item["away_line"],
-                            item["away_odds"],
-                        ),
+                            round(float(item["away_odds"]), 2),
+                            snap["pred_side"],
+                            snap["pred_team"],
+                            snap["pred_source"],
+                            snap["pred_label"],
+                            snap["pred_win_prob"],
+                            snap["cycle_code"],
+                            snap["direct_side"],
+                            snap["direct_win_prob"],
+                            snap["is_golden_pair"],
+                        )
                     )
-                    pending_id = int(cur.lastrowid)
-                    saved_pending += 1
-                # Freeze pre-match system prediction ONCE so post-match grading is 100% honest!
-                _record_frozen_prediction(conn, item, pending_id)
+                    occupied_log_keys.add(new_lk)
+                    stub_log = {
+                        "id": -(len(log_inserts)),
+                        "record_id": real_rid,
+                        "match_date": item["match_date"],
+                        "kickoff_time": item.get("kickoff_time"),
+                        "league": item["league"],
+                        "home_team": item["home_team"],
+                        "away_team": item["away_team"],
+                        "home_line": item["home_line"],
+                    }
+                    logs_by_rid[real_rid] = stub_log
+                    logs_by_date[str(item["match_date"])[:10]].append(stub_log)
 
-        item["record_id"] = pending_id
-        analyzed.append(item)
+            if log_updates:
+                conn.executemany(
+                    """
+                    UPDATE pattern_prediction_logs
+                    SET record_id = ?, match_date = ?, kickoff_time = ?,
+                        league = ?, home_team = ?, away_team = ?
+                    WHERE id = ?
+                    """,
+                    list(log_updates.values()),
+                )
+            if log_inserts:
+                if pg_mode:
+                    conn.executemany(
+                        """
+                        INSERT INTO pattern_prediction_logs (
+                            record_id, match_date, kickoff_time, league,
+                            home_team, away_team, home_line, home_odds,
+                            away_line, away_odds,
+                            pred_side, pred_team, pred_source, pred_label, pred_win_prob,
+                            cycle_code, direct_side, direct_win_prob, is_golden_pair,
+                            actual_result
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+                        ON CONFLICT (match_date, home_team, away_team, home_line) DO NOTHING
+                        """,
+                        log_inserts,
+                    )
+                else:
+                    conn.executemany(
+                        """
+                        INSERT OR IGNORE INTO pattern_prediction_logs (
+                            record_id, match_date, kickoff_time, league,
+                            home_team, away_team, home_line, home_odds,
+                            away_line, away_odds,
+                            pred_side, pred_team, pred_source, pred_label, pred_win_prob,
+                            cycle_code, direct_side, direct_win_prob, is_golden_pair,
+                            actual_result
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+                        """,
+                        log_inserts,
+                    )
 
     analyzed.sort(
         key=lambda x: (
