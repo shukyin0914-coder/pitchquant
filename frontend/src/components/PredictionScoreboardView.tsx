@@ -287,12 +287,18 @@ export const PredictionScoreboardView: React.FC<Props> = ({
 
         {/* Live Cloud DB Health & 1-Click Ghost/Duplicate Cleanup Banner */}
         {cleanupNotice && (
-          <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs font-bold flex items-center justify-between gap-2">
+          <div
+            className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 ${
+              cleanupNotice.startsWith('⚠️')
+                ? 'bg-rose-500/15 border border-rose-500/45 text-rose-200'
+                : 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-200'
+            }`}
+          >
             <span>{cleanupNotice}</span>
             <button
               type="button"
               onClick={() => setCleanupNotice(null)}
-              className="text-emerald-300 hover:text-white text-xs font-black cursor-pointer px-1.5"
+              className="opacity-80 hover:opacity-100 text-xs font-black cursor-pointer px-1.5"
             >
               ✕
             </button>

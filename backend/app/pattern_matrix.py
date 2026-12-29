@@ -3770,15 +3770,19 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
 
 def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
     """
-    Atomically repair database integrity & clean all duplicates across `hkjc_pattern_records` AND `pattern_prediction_logs`:
-      1. Merges duplicate `hkjc_pattern_records` (preserving settled results, A/B labels, kickoff times, real leagues, clean names).
+    Atomically repair database integrity & clean all duplicates/corrupted OCR rows across
+    `hkjc_pattern_records` AND `pattern_prediction_logs` in <= 6 batched SQL roundtrips
+    (sub-second even on Cloud Neon PostgreSQL from Vercel serverless!):
+      1. Merges duplicate `hkjc_pattern_records` (preserving settled results, A/B labels, kickoff times, real leagues, clean names)
+         and removes unrecoverable half-cropped OCR garbled records (both PENDING & SETTLED).
       2. Safely relinks every `pattern_prediction_logs.record_id` to its VERIFIED matching record (fixes stale post-restore IDs!).
-      3. Auto-grades any `PENDING` log whose true `hkjc_pattern_records` row is already `HOME_WIN`/`AWAY_WIN`.
-      4. Deletes ghost `PENDING` logs whose match no longer exists in `hkjc_pattern_records` or was `PUSH`.
-      5. Deduplicates `pattern_prediction_logs` keeping the original earliest frozen pre-match pick (NEVER overwrites frozen picks!).
+      3. Deletes corrupted/ghost `PENDING` logs whose match no longer exists in `hkjc_pattern_records` or was `PUSH`.
+      4. Deduplicates `pattern_prediction_logs` keeping the original earliest frozen pre-match pick (NEVER overwrites frozen picks!).
+      5. Auto-grades any remaining `PENDING` log whose true `hkjc_pattern_records` row is already `HOME_WIN`/`AWAY_WIN` & syncs clean metadata.
     Works identically on SQLite & Cloud Neon PostgreSQL.
     """
     from collections import Counter
+    from datetime import datetime, timezone
 
     record_groups_merged = 0
     records_removed = 0
@@ -3788,86 +3792,116 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
     logs_synced_settled = 0
 
     with db_session() as conn:
-        # Phase 1: Merge duplicate hkjc_pattern_records
+        # Read 1 & 2: Load both tables ONCE in 2 roundtrips; compute ALL phases in memory!
         rec_rows = [
             dict(r)
             for r in conn.execute("SELECT * FROM hkjc_pattern_records ORDER BY id ASC").fetchall()
         ]
+        all_logs = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM pattern_prediction_logs ORDER BY id ASC").fetchall()
+        ]
+
+        # ---- Phase 1 & 1b (In-Memory): Merge duplicate records + remove corrupted OCR records ----
         team_freq: Counter[str] = Counter()
         for r in rec_rows:
             team_freq[clean_hkjc_team(str(r.get("home_team") or ""))] += 1
             team_freq[clean_hkjc_team(str(r.get("away_team") or ""))] += 1
 
         rec_clusters = _cluster_duplicate_rows(rec_rows)
-        for idx_g, (grp, _reasons) in enumerate(rec_clusters):
+        rec_drop_ids: set[int] = set()
+        rec_merged_map: Dict[int, Dict[str, Any]] = {}
+        for grp, _reasons in rec_clusters:
             keep, drops, mf = choose_canonical_match_row(grp, team_freq)
             keep_id = int(keep["id"])
             drop_ids = [int(d["id"]) for d in drops]
             if not drop_ids:
                 continue
+            rec_drop_ids.update(drop_ids)
+            rec_merged_map[keep_id] = mf
+            record_groups_merged += 1
 
-            sp = f"sp_dedup_rec_{idx_g}"
-            conn.execute(f"SAVEPOINT {sp}")
-            try:
-                ph = ",".join("?" for _ in drop_ids)
-                # Delete drops BEFORE updating keep_id (avoids UNIQUE violation on date/team change)
-                cur_del = conn.execute(
-                    f"DELETE FROM hkjc_pattern_records WHERE id IN ({ph})",
-                    drop_ids,
+        corrupted_rec_ids: set[int] = set()
+        for r in rec_rows:
+            rid = int(r["id"])
+            if rid in rec_drop_ids:
+                continue
+            mf = rec_merged_map.get(rid)
+            ht_chk = str(mf["home_team"] if mf else r.get("home_team") or "")
+            at_chk = str(mf["away_team"] if mf else r.get("away_team") or "")
+            if is_corrupted_ocr_team(ht_chk) or is_corrupted_ocr_team(at_chk):
+                corrupted_rec_ids.add(rid)
+                rec_merged_map.pop(rid, None)
+
+        all_rec_delete_set = rec_drop_ids | corrupted_rec_ids
+        all_rec_delete_ids = sorted(all_rec_delete_set)
+
+        surviving_recs = [dict(r) for r in rec_rows if int(r["id"]) not in all_rec_delete_set]
+        occupied_rec_keys = {
+            (str(r["match_date"]), str(r["home_team"]), str(r["away_team"]), str(r["home_line"]))
+            for r in surviving_recs
+        }
+
+        rec_update_tuples: List[Tuple[Any, ...]] = []
+        for r in surviving_recs:
+            rid = int(r["id"])
+            mf = rec_merged_map.get(rid)
+            if not mf:
+                continue
+            old_k = (str(r["match_date"]), str(r["home_team"]), str(r["away_team"]), str(r["home_line"]))
+            new_date = str(mf["match_date"])
+            new_ht = str(mf["home_team"])
+            new_at = str(mf["away_team"])
+            new_k = (new_date, new_ht, new_at, str(r["home_line"]))
+            if new_k != old_k:
+                if new_k in occupied_rec_keys:
+                    # Preserve original unique key tuple if another surviving row already occupies target key
+                    new_date, new_ht, new_at = str(r["match_date"]), str(r["home_team"]), str(r["away_team"])
+                else:
+                    occupied_rec_keys.discard(old_k)
+                    occupied_rec_keys.add(new_k)
+            rec_update_tuples.append(
+                (
+                    new_date,
+                    mf["kickoff_time"],
+                    mf["league"],
+                    new_ht,
+                    new_at,
+                    mf["zheng_fan"],
+                    mf["source_image"],
+                    rid,
                 )
-                records_removed += int(cur_del.rowcount or 0)
+            )
+            r["match_date"] = new_date
+            r["kickoff_time"] = mf["kickoff_time"]
+            r["league"] = mf["league"]
+            r["home_team"] = new_ht
+            r["away_team"] = new_at
+            r["zheng_fan"] = mf["zheng_fan"]
+            r["source_image"] = mf["source_image"]
 
-                conn.execute(
-                    """
-                    UPDATE hkjc_pattern_records
-                    SET match_date = ?, kickoff_time = ?, league = ?,
-                        home_team = ?, away_team = ?,
-                        zheng_fan = ?, source_image = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        mf["match_date"],
-                        mf["kickoff_time"],
-                        mf["league"],
-                        mf["home_team"],
-                        mf["away_team"],
-                        mf["zheng_fan"],
-                        mf["source_image"],
-                        keep_id,
-                    ),
-                )
-                record_groups_merged += 1
-                conn.execute(f"RELEASE SAVEPOINT {sp}")
-            except Exception:
-                try:
-                    conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
-                    conn.execute(f"RELEASE SAVEPOINT {sp}")
-                except Exception:
-                    pass
+        # Write 1 & 2: Single batched DELETE + single batched UPDATE on hkjc_pattern_records!
+        if all_rec_delete_ids:
+            ph_rd = ",".join("?" for _ in all_rec_delete_ids)
+            cur_rd = conn.execute(f"DELETE FROM hkjc_pattern_records WHERE id IN ({ph_rd})", all_rec_delete_ids)
+            records_removed = int(cur_rd.rowcount or len(all_rec_delete_ids))
+        if rec_update_tuples:
+            conn.executemany(
+                """
+                UPDATE hkjc_pattern_records
+                SET match_date = ?, kickoff_time = ?, league = ?,
+                    home_team = ?, away_team = ?,
+                    zheng_fan = ?, source_image = ?
+                WHERE id = ?
+                """,
+                rec_update_tuples,
+            )
 
-        # Phase 1b: Remove ALL unrecoverable half-cropped OCR garbled records (both PENDING & SETTLED, e.g. `nn'.2n上`, `出過7?k王`, `fy妻`, `7正`)
-        corrupted_rec_ids = [
-            int(r["id"])
-            for r in conn.execute("SELECT id, home_team, away_team FROM hkjc_pattern_records").fetchall()
-            if is_corrupted_ocr_team(str(r["home_team"] or "")) or is_corrupted_ocr_team(str(r["away_team"] or ""))
-        ]
-        if corrupted_rec_ids:
-            ph_cp = ",".join("?" for _ in corrupted_rec_ids)
-            cur_cp = conn.execute(f"DELETE FROM hkjc_pattern_records WHERE id IN ({ph_cp})", corrupted_rec_ids)
-            records_removed += int(cur_cp.rowcount or 0)
+        # ---- Phase 2, 3 & 4 (In-Memory): Relink, remove ghost/corrupted/dup logs, sync metadata & settlements ----
+        rec_by_id, rec_by_date = _build_records_date_index(surviving_recs)
+        orig_logs_by_id = {int(l["id"]): dict(l) for l in all_logs}
 
-        # Phase 2: Relink stale record_ids & delete ghost/garbled logs (deleted/PUSHed/OCR-corrupted) BEFORE deduplicating
-        remaining_rec_list = [
-            dict(r)
-            for r in conn.execute("SELECT * FROM hkjc_pattern_records ORDER BY id ASC").fetchall()
-        ]
-        rec_by_id, rec_by_date = _build_records_date_index(remaining_rec_list)
-        all_logs = [
-            dict(r)
-            for r in conn.execute("SELECT * FROM pattern_prediction_logs ORDER BY id ASC").fetchall()
-        ]
-
-        ghost_ids: List[int] = []
+        ghost_ids: set[int] = set()
         surviving_logs: List[Dict[str, Any]] = []
         for l in all_logs:
             lid = int(l["id"])
@@ -3876,40 +3910,31 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                 is_corrupted_ocr_team(str(l.get("home_team") or ""))
                 or is_corrupted_ocr_team(str(l.get("away_team") or ""))
             ):
-                ghost_ids.append(lid)
+                ghost_ids.add(lid)
                 continue
             true_rec = _resolve_true_record_for_log(l, rec_by_id, rec_by_date)
             if true_rec is None:
                 if l_res == "PENDING":
-                    ghost_ids.append(lid)
+                    ghost_ids.add(lid)
                     continue
-                if l.get("record_id") is not None:
-                    conn.execute("UPDATE pattern_prediction_logs SET record_id = NULL WHERE id = ?", (lid,))
-                    l["record_id"] = None
+                l["record_id"] = None
                 surviving_logs.append(l)
                 continue
 
             tr_res = str(true_rec.get("result") or "PENDING").strip().upper()
             if l_res == "PENDING" and tr_res == "PUSH":
-                ghost_ids.append(lid)
+                ghost_ids.add(lid)
                 continue
 
             tr_id = int(true_rec["id"])
             if l.get("record_id") != tr_id:
-                conn.execute("UPDATE pattern_prediction_logs SET record_id = ? WHERE id = ?", (tr_id, lid))
                 l["record_id"] = tr_id
                 logs_relinked += 1
-
             surviving_logs.append(l)
 
-        if ghost_ids:
-            ph_g = ",".join("?" for _ in ghost_ids)
-            cur_g = conn.execute(f"DELETE FROM pattern_prediction_logs WHERE id IN ({ph_g})", ghost_ids)
-            orphan_logs_removed = int(cur_g.rowcount or 0)
-
-        # Phase 3: Deduplicate remaining pattern_prediction_logs FIRST (preferring settled over PENDING, clean name, earliest frozen pick!)
         log_clusters = _cluster_duplicate_logs(surviving_logs)
-        for idx_l, (grp, _reasons) in enumerate(log_clusters):
+        dup_log_drop_ids: set[int] = set()
+        for grp, _reasons in log_clusters:
             ordered = sorted(
                 grp,
                 key=lambda x: (
@@ -3919,85 +3944,131 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                     int(x["id"]),
                 ),
             )
-            keep_l = ordered[0]
-            drop_l_ids = [int(x["id"]) for x in ordered[1:]]
-            if not drop_l_ids:
-                continue
+            for d_log in ordered[1:]:
+                dup_log_drop_ids.add(int(d_log["id"]))
 
-            sp_l = f"sp_dedup_log_{idx_l}"
-            conn.execute(f"SAVEPOINT {sp_l}")
-            try:
-                ph_l = ",".join("?" for _ in drop_l_ids)
-                cur_dl = conn.execute(
-                    f"DELETE FROM pattern_prediction_logs WHERE id IN ({ph_l})",
-                    drop_l_ids,
-                )
-                logs_removed += int(cur_dl.rowcount or 0)
+        all_log_delete_set = ghost_ids | dup_log_drop_ids
+        all_log_delete_ids = sorted(all_log_delete_set)
+        orphan_logs_removed = len(ghost_ids)
+        logs_removed = len(dup_log_drop_ids)
 
-                linked_rid = keep_l.get("record_id")
-                rec_ref = rec_by_id.get(int(linked_rid)) if linked_rid is not None else None
-                if rec_ref and are_same_hkjc_match(keep_l, rec_ref):
-                    conn.execute(
-                        """
-                        UPDATE pattern_prediction_logs
-                        SET record_id = ?, match_date = ?, kickoff_time = COALESCE(?, kickoff_time),
-                            league = ?, home_team = ?, away_team = ?
-                        WHERE id = ?
-                        """,
-                        (
-                            int(rec_ref["id"]),
-                            rec_ref["match_date"],
-                            rec_ref.get("kickoff_time"),
-                            rec_ref["league"],
-                            rec_ref["home_team"],
-                            rec_ref["away_team"],
-                            int(keep_l["id"]),
-                        ),
-                    )
+        final_logs = [l for l in surviving_logs if int(l["id"]) not in dup_log_drop_ids]
+        occupied_log_keys = {
+            (
+                str(orig_logs_by_id[int(l["id"])]["match_date"]),
+                str(orig_logs_by_id[int(l["id"])]["home_team"]),
+                str(orig_logs_by_id[int(l["id"])]["away_team"]),
+                str(orig_logs_by_id[int(l["id"])]["home_line"]),
+            )
+            for l in final_logs
+        }
+
+        settled_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        log_update_tuples: List[Tuple[Any, ...]] = []
+        for l in final_logs:
+            lid = int(l["id"])
+            orig = orig_logs_by_id[lid]
+            linked_rid = l.get("record_id")
+            rec_ref = rec_by_id.get(int(linked_rid)) if linked_rid is not None else None
+
+            if rec_ref and are_same_hkjc_match(l, rec_ref):
+                tgt_rid: Optional[int] = int(rec_ref["id"])
+                tgt_date = str(rec_ref["match_date"])
+                rec_ko = str(rec_ref.get("kickoff_time") or "").strip()
+                orig_ko = str(orig.get("kickoff_time") or "").strip()
+                tgt_ko: Optional[str] = rec_ko or orig_ko or None
+                tgt_lg = str(rec_ref["league"])
+                tgt_ht = str(rec_ref["home_team"])
+                tgt_at = str(rec_ref["away_team"])
+            else:
+                tgt_rid = None
+                tgt_date = str(orig.get("match_date") or "")
+                tgt_ko = str(orig.get("kickoff_time") or "").strip() or None
+                tgt_lg = clean_hkjc_league(str(orig.get("league") or ""))
+                tgt_ht = clean_hkjc_team(str(orig.get("home_team") or ""))
+                tgt_at = clean_hkjc_team(str(orig.get("away_team") or ""))
+
+            old_k = (str(orig["match_date"]), str(orig["home_team"]), str(orig["away_team"]), str(orig["home_line"]))
+            new_k = (tgt_date, tgt_ht, tgt_at, str(orig["home_line"]))
+            if new_k != old_k:
+                if new_k in occupied_log_keys:
+                    tgt_date, tgt_ht, tgt_at = str(orig["match_date"]), str(orig["home_team"]), str(orig["away_team"])
                 else:
-                    clean_h = clean_hkjc_team(str(keep_l.get("home_team") or ""))
-                    clean_a = clean_hkjc_team(str(keep_l.get("away_team") or ""))
-                    clean_lg = clean_hkjc_league(str(keep_l.get("league") or ""))
-                    conn.execute(
-                        "UPDATE pattern_prediction_logs SET league = ?, home_team = ?, away_team = ? WHERE id = ?",
-                        (clean_lg, clean_h, clean_a, int(keep_l["id"])),
-                    )
-                conn.execute(f"RELEASE SAVEPOINT {sp_l}")
-            except Exception:
-                try:
-                    conn.execute(f"ROLLBACK TO SAVEPOINT {sp_l}")
-                    conn.execute(f"RELEASE SAVEPOINT {sp_l}")
-                except Exception:
-                    pass
+                    occupied_log_keys.discard(old_k)
+                    occupied_log_keys.add(new_k)
 
-        # Phase 4: Auto-grade any remaining desynced PENDING log whose true record is ALREADY settled + sync clean metadata!
-        for l_row in conn.execute("SELECT id, record_id, match_date, kickoff_time, home_team, away_team, league, actual_result FROM pattern_prediction_logs WHERE record_id IS NOT NULL").fetchall():
-            l_d = dict(l_row)
-            rid = int(l_d["record_id"])
-            rec_ref = rec_by_id.get(rid)
-            if not rec_ref or not are_same_hkjc_match(l_d, rec_ref):
-                continue
+            tgt_res = orig.get("actual_result")
+            tgt_code = orig.get("actual_code")
+            tgt_hit = orig.get("is_hit")
+            tgt_pnl = orig.get("pnl")
+            tgt_sat = orig.get("settled_at")
+
             if (
-                str(l_d.get("actual_result") or "PENDING").upper() == "PENDING"
-                and str(rec_ref.get("result") or "").upper() in ("HOME_WIN", "AWAY_WIN")
+                rec_ref
+                and str(orig.get("actual_result") or "PENDING").strip().upper() == "PENDING"
+                and str(rec_ref.get("result") or "").strip().upper() in ("HOME_WIN", "AWAY_WIN")
             ):
-                _sync_prediction_log_settlement(conn, rec_ref, was_pending=True, prior_ctx=None)
+                res_u = str(rec_ref["result"]).strip().upper()
+                win_side = "HOME" if res_u == "HOME_WIN" else "AWAY"
+                ps = str(orig.get("pred_side") or "NEUTRAL")
+                if ps in ("HOME", "AWAY"):
+                    tgt_hit = 1 if ps == win_side else 0
+                    used_odds = float(orig["home_odds"]) if ps == "HOME" else float(orig["away_odds"])
+                    tgt_pnl = round(used_odds - 1.0, 2) if tgt_hit == 1 else -1.0
+                else:
+                    tgt_hit = None
+                    tgt_pnl = None
+                tgt_res = res_u
+                tgt_code = normalize_ab_code(rec_ref.get("zheng_fan"))
+                tgt_sat = settled_ts
                 logs_synced_settled += 1
-            if (
-                str(l_d["match_date"] or "") != str(rec_ref["match_date"] or "")
-                or str(l_d["home_team"] or "") != str(rec_ref["home_team"] or "")
-                or str(l_d["away_team"] or "") != str(rec_ref["away_team"] or "")
-                or (rec_ref.get("kickoff_time") and not str(l_d["kickoff_time"] or "").strip())
-            ):
-                _sync_log_metadata_safe(
-                    conn,
-                    rid,
-                    str(rec_ref["match_date"]),
-                    rec_ref.get("kickoff_time"),
-                    str(rec_ref["league"]),
-                    str(rec_ref["home_team"]),
-                    str(rec_ref["away_team"]),
+
+            changed = (
+                orig.get("record_id") != tgt_rid
+                or str(orig.get("match_date") or "") != tgt_date
+                or (str(orig.get("kickoff_time") or "").strip() or None) != tgt_ko
+                or str(orig.get("league") or "") != tgt_lg
+                or str(orig.get("home_team") or "") != tgt_ht
+                or str(orig.get("away_team") or "") != tgt_at
+                or orig.get("actual_result") != tgt_res
+                or orig.get("actual_code") != tgt_code
+                or orig.get("is_hit") != tgt_hit
+                or orig.get("pnl") != tgt_pnl
+                or orig.get("settled_at") != tgt_sat
+            )
+            if changed:
+                log_update_tuples.append(
+                    (
+                        tgt_rid,
+                        tgt_date,
+                        tgt_ko,
+                        tgt_lg,
+                        tgt_ht,
+                        tgt_at,
+                        tgt_res,
+                        tgt_code,
+                        tgt_hit,
+                        tgt_pnl,
+                        tgt_sat,
+                        lid,
+                    )
                 )
+
+        # Write 3 & 4: Single batched DELETE + single batched UPDATE on pattern_prediction_logs!
+        if all_log_delete_ids:
+            ph_ld = ",".join("?" for _ in all_log_delete_ids)
+            conn.execute(f"DELETE FROM pattern_prediction_logs WHERE id IN ({ph_ld})", all_log_delete_ids)
+        if log_update_tuples:
+            conn.executemany(
+                """
+                UPDATE pattern_prediction_logs
+                SET record_id = ?, match_date = ?, kickoff_time = ?,
+                    league = ?, home_team = ?, away_team = ?,
+                    actual_result = ?, actual_code = ?, is_hit = ?, pnl = ?, settled_at = ?
+                WHERE id = ?
+                """,
+                log_update_tuples,
+            )
 
     return {
         "record_groups_merged": record_groups_merged,
