@@ -333,7 +333,7 @@ def is_corrupted_text(raw: str) -> bool:
     return False
 
 
-_CORRUPTED_TEAM_ASCII_RE = re.compile(r"[a-z'\".:=;\\~^_*]")
+_CORRUPTED_TEAM_ASCII_RE = re.compile(r"[a-z'\".:=;\\~^_*?？]")
 
 
 def is_corrupted_ocr_team(raw: str) -> bool:
@@ -767,11 +767,15 @@ def are_same_hkjc_match(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
     if ha == hb:
         if _is_team_near_typo(aa, ab) and (same_lg or same_odds or same_ko):
             return "OCR_TYPO"
+        if same_lg and (is_corrupted_ocr_team(aa) or is_corrupted_ocr_team(ab)):
+            return "OCR_TYPO"
         if dd == 0 and same_lg and same_odds and _is_garbled_or_close_other(aa, ab):
             return "OCR_TYPO"
 
     if aa == ab:
         if _is_team_near_typo(ha, hb) and (same_lg or same_odds or same_ko):
+            return "OCR_TYPO"
+        if same_lg and (is_corrupted_ocr_team(ha) or is_corrupted_ocr_team(hb)):
             return "OCR_TYPO"
         if dd == 0 and same_lg and same_odds and _is_garbled_or_close_other(ha, hb):
             return "OCR_TYPO"
