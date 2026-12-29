@@ -45,6 +45,7 @@ HKJC_LEAGUE_TO_ESPN: Dict[str, List[str]] = {
     "荷蘭盃": ["ned.cup"],
     "葡萄牙超級聯賽": ["por.1"],
     "葡萄牙盃": ["por.taca.portugal"],
+    "葡萄牙聯賽盃": ["por.league_cup", "por.taca.portugal"],
     "比利時甲組聯賽": ["bel.1"],
     "蘇格蘭超級聯賽": ["sco.1"],
     "土耳其超級聯賽": ["tur.1"],
@@ -160,9 +161,21 @@ _EXTRA_ZH_TO_EN: Dict[str, List[str]] = {
     "史特加": ["vfb stuttgart", "stuttgart"],
     "雲達不來梅": ["werder bremen"],
     "巴黎聖日耳門": ["paris saint-germain", "psg"],
-    "士砵亭": ["sporting cp", "sporting lisbon"],
+    "士砵亭": ["sporting cp", "sporting lisbon", "sporting clube de portugal"],
     "波圖": ["fc porto", "porto"],
     "賓菲加": ["sl benfica", "benfica"],
+    "布拉加": ["sporting braga", "sc braga", "braga"],
+    "法馬利奧": ["famalicao", "fc famalicao"],
+    "AC卡薩比亞": ["casa pia", "casa pia ac"],
+    "甘馬雷斯": ["vitoria guimaraes", "vitoria sc", "guimaraes"],
+    "辛達卡拉": ["santa clara", "cd santa clara"],
+    "基維辛迪": ["gil vicente"],
+    "阿洛卡": ["arouca", "fc arouca"],
+    "艾馬多拉": ["estrela amadora", "estrela da amadora", "estrela"],
+    "里奧阿維": ["rio ave"],
+    "摩里倫斯": ["moreirense"],
+    "伊斯托里爾": ["estoril", "estoril praia"],
+    "艾華卡拉": ["alverca", "fc alverca"],
     "燕豪芬": ["psv eindhoven", "psv"],
     "飛燕諾": ["feyenoord"],
     "阿積士": ["ajax"],
@@ -1128,10 +1141,29 @@ def _enrich_tickets_with_live_scores(
     log_match_by_leg_id: Dict[int, Dict[str, Any]] = {}
     all_leagues: List[str] = []
 
-    # Step 1: Cross-match against our own HKJC DB first (fills kickoff time, settled result & real league!)
+    # Step 1: Clean OCR team typos on the fly (fixes already-saved slips like 士太亭 -> 士砵亭!),
+    # then cross-match against our own HKJC DB first (fills kickoff time, settled result & real league!)
+    team_league_hints: Dict[str, str] = {}
+    for rec in pattern_pool:
+        rlg = clean_hkjc_league(str(rec.get("league") or ""))
+        if rlg and rlg not in ("足球賽事", "未知聯賽", "盃賽", "球會賽", "國際賽"):
+            for tm_k in (rec.get("home_team"), rec.get("away_team")):
+                ctm = clean_hkjc_team(str(tm_k or ""))
+                if ctm and ctm not in team_league_hints:
+                    team_league_hints[ctm] = rlg
+    # Built-in fallback hints for top European clubs when DB has no recent row yet
+    for _tm_p in ("賓菲加", "士砵亭", "波圖", "布拉加", "法馬利奧", "AC卡薩比亞", "甘馬雷斯", "辛達卡拉", "基維辛迪", "阿洛卡", "艾馬多拉", "里奧阿維", "摩里倫斯", "伊斯托里爾"):
+        team_league_hints.setdefault(_tm_p, "葡萄牙超級聯賽")
+
     for tk in tickets:
         for lg in tk.get("legs") or []:
             lid = int(lg["id"])
+            # Clean any OCR team typos (e.g. 士太亭 -> 士砵亭) so live ESPN & DB lookups match immediately!
+            if lg.get("home_team"):
+                lg["home_team"] = clean_hkjc_team(str(lg["home_team"]))
+            if lg.get("away_team"):
+                lg["away_team"] = clean_hkjc_team(str(lg["away_team"]))
+
             db_rec = _match_leg_to_db_record(lg, combined_pool, prefer_settled=True)
             log_rec = _match_leg_to_db_record(lg, log_pool, prefer_settled=False) if log_pool else None
             if db_rec:
@@ -1140,6 +1172,14 @@ def _enrich_tickets_with_live_scores(
                 db_lg = str(db_rec.get("league") or "").strip()
                 if (not cur_lg or cur_lg == "足球賽事") and db_lg and db_lg != "足球賽事":
                     lg["league"] = db_lg
+            cur_lg_now = str(lg.get("league") or "").strip()
+            if not cur_lg_now or cur_lg_now == "足球賽事":
+                h_hint = team_league_hints.get(str(lg.get("home_team") or ""))
+                a_hint = team_league_hints.get(str(lg.get("away_team") or ""))
+                if h_hint and a_hint and h_hint == a_hint:
+                    lg["league"] = h_hint
+                elif h_hint or a_hint:
+                    lg["league"] = h_hint or a_hint
             if log_rec:
                 log_match_by_leg_id[lid] = log_rec
             if lg.get("league"):

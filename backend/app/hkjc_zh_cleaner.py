@@ -229,6 +229,10 @@ _LEAGUE_EXACT_MAP: Dict[str, str] = {
 # Explicit verified HKJC team OCR typo corrections (NEVER merge genuinely distinct clubs!)
 _TEAM_EXACT_MAP: Dict[str, str] = {
     "土砵亭": "士砵亭",
+    "士太亭": "士砵亭",
+    "土太亭": "士砵亭",
+    "士本亭": "士砵亭",
+    "士鉢亭": "士砵亭",
     "伊莘哈德": "伊蒂哈德",
     "米迪闌特": "米迪蘭特",
     "柊尼斯坦": "格尼斯坦",
