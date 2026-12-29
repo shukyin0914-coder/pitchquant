@@ -412,6 +412,22 @@ export function extractOcrAndColorGridInBrowser(
         }
       }
 
+      // Detect bottom HKJC footer ("更新時間" / "加入注項" / bottom tab bar) so Pass 2b NEVER crops across it!
+      let footerY = 0.96;
+      for (const lt of leftTexts) {
+        if (
+          lt.y > 0.50 &&
+          (lt.text.includes('更新時間') ||
+            lt.text.includes('更新') ||
+            lt.text.includes('加入注項') ||
+            lt.text === '主頁' ||
+            lt.text === '馬上發現' ||
+            lt.text === '投注區')
+        ) {
+          footerY = Math.min(footerY, lt.y - 0.005);
+        }
+      }
+
       // Pass 2b: Automatic Single-Row Rescue (tight white-padded crop + non-destructive merge)
       // Catches any match row whose teams/league (e.g. 狼隊 / 史雲斯 / 熱刺) were dropped by full-column PSM 4!
       if (oddsAnchors.length > 0) {
@@ -425,10 +441,15 @@ export function extractOcrAndColorGridInBrowser(
 
         for (let i = 0; i < oddsAnchors.length; i++) {
           const oy = oddsAnchors[i];
+          // NEVER force-rescue a bottom row physically sliced in half by the 更新時間 footer bar (causes nn'.2n上 / 出過7?k王)!
+          if (footerY < 0.95 && footerY - oy < rowStep * 0.46) {
+            continue;
+          }
           let top = Math.max(0.05, oy - rowStep * 0.48);
-          let bot = Math.min(0.95, oy + rowStep * 0.64);
+          let bot = Math.min(footerY, oy + rowStep * 0.64);
           if (i > 0) top = Math.max(top, (oddsAnchors[i - 1] + oy) / 2 + 0.002);
           if (i + 1 < oddsAnchors.length) bot = Math.min(bot, (oy + oddsAnchors[i + 1]) / 2 + 0.006);
+          if (bot <= top + 0.025) continue;
 
           const cjkLinesInRow = leftTexts.filter(
             (t) =>
@@ -461,14 +482,17 @@ export function extractOcrAndColorGridInBrowser(
               for (const para of block.paragraphs || []) {
                 for (const line of para.lines || []) {
                   const txt = cleanZhLineText(line.text || '');
-                  if (!txt || line.confidence < 20) continue;
+                  // Require >= 38 confidence and non-sliver height so sliced bottom pixels NEVER hallucinate nn'.2n上 / 出過7?k王
+                  if (!txt || line.confidence < 38) continue;
                   const { x0, y0, x1, y1 } = line.bbox;
+                  const hNorm = (y1 - y0) / lh;
+                  if (hNorm < 0.008) continue;
                   found.push({
                     text: txt,
                     x: leftX0 + (Math.max(0, x0 - padX) / lw) * leftSpan,
                     y: (rectTop + Math.max(0, y0 - padY)) / lh,
                     w: ((x1 - x0) / lw) * leftSpan,
-                    h: (y1 - y0) / lh,
+                    h: hNorm,
                   });
                 }
               }

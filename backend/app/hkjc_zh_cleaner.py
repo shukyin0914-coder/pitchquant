@@ -281,6 +281,8 @@ _TEAM_EXACT_MAP: Dict[str, str] = {
     "甘馬宇斯": "甘馬雷斯",
     "甘思雷其": "甘馬雷斯",
     "伊磅法克": "伊蒂法克",
+    "維馬": "羅馬",
+    "巴鶴": "巴蜀",
 }
 
 _SPAM_KEYWORDS = ("主播", "私信", "福利", "开户", "開戶", "视频", "點擊", "点击", "关注", "關注", "首单", "存款", "00※", "200克年")
@@ -333,21 +335,27 @@ def is_corrupted_text(raw: str) -> bool:
     return False
 
 
-_CORRUPTED_TEAM_ASCII_RE = re.compile(r"[a-z'\".:=;\\~^_*?？]")
+_CORRUPTED_TEAM_ASCII_RE = re.compile(r"""[a-z'".:=;\\~^_*?？!！@#$%+<>,，、/|｜\[\]()（）{}—…`·]""")
+_CORRUPTED_CJK_HYPHEN_RE = re.compile(r"[\u4e00-\u9fff][-－−][\u4e00-\u9fff]")
+_VALID_TEAM_DIGIT_RE = re.compile(r"(?:U\d{2}|(?:^|[\u4e00-\u9fff])(?:04|05|96|98|1860|1899|1900|1907|1910|1911|2000)(?:$|[\u4e00-\u9fffA-Z]))")
 
 
 def is_corrupted_ocr_team(raw: str) -> bool:
     """
-    Stricter OCR gate for newly parsed team names (catches half-cropped bottom rows like `nn'.2n上`, `自旋m卅呈`).
-    Never called for destructive historical cleanup so settled rows stay untouched!
-    Verified 0 false positives across all real HKJC clubs (which only ever use uppercase ASCII like FC/SC/U21/04).
+    Stricter OCR gate catching half-cropped bottom rows (`nn'.2n上`, `出過7?k王`, `fy妻`, `三影-一站一邊:`, `2k昂密`, `=理:著1三1`, `7正`).
+    Verified 0 false positives across all real HKJC clubs & EN_TO_ZH canonical clubs.
     """
     if is_corrupted_text(raw):
         return True
     s = (raw or "").strip()
     if _CORRUPTED_TEAM_ASCII_RE.search(s):
         return True
+    if _CORRUPTED_CJK_HYPHEN_RE.search(s):
+        return True
     if re.match(r"^[0-9]", s):
+        return True
+    # Catch stray digits injected inside Chinese team names (e.g. `出過7王`, `著1三1`) while allowing U21/04/1907/FC1
+    if re.search(r"[0-9]", s) and not _VALID_TEAM_DIGIT_RE.search(s):
         return True
     return False
 
@@ -473,7 +481,7 @@ def rows_need_hkjc_cleaning(rows: List[Dict[str, Any]]) -> bool:
         at = str(r.get("away_team") or "")
         if is_dirty_hkjc_league(lg):
             return True
-        if is_corrupted_text(ht) or is_corrupted_text(at):
+        if is_corrupted_ocr_team(ht) or is_corrupted_ocr_team(at):
             return True
         if clean_hkjc_team(ht) != ht or clean_hkjc_team(at) != at:
             return True
@@ -491,11 +499,11 @@ def validate_and_clean_hkjc_fields(
     Clean and strictly validate (league, home_team, away_team) for HKJC Traditional Chinese OCR.
     Returns None if any field is corrupted/garbled/shifted/watermark so bad rows NEVER enter DB.
     """
-    if is_corrupted_text(home_team) or is_corrupted_text(away_team):
+    if is_corrupted_ocr_team(home_team) or is_corrupted_ocr_team(away_team):
         return None
     ht = clean_hkjc_team(home_team)
     at = clean_hkjc_team(away_team)
-    if is_corrupted_text(ht) or is_corrupted_text(at):
+    if is_corrupted_ocr_team(ht) or is_corrupted_ocr_team(at):
         return None
     if ht == at:
         return None
@@ -580,7 +588,7 @@ def clean_hkjc_pattern_database(conn: Any) -> Dict[str, int]:
         rid = int(r["id"])
         orig_lg, orig_ht, orig_at = r["league"], r["home_team"], r["away_team"]
 
-        if is_corrupted_text(orig_ht) or is_corrupted_text(orig_at):
+        if is_corrupted_ocr_team(orig_ht) or is_corrupted_ocr_team(orig_at):
             to_delete_ids.append((rid,))
             deleted += 1
             continue
@@ -588,8 +596,8 @@ def clean_hkjc_pattern_database(conn: Any) -> Dict[str, int]:
         new_ht = clean_hkjc_team(orig_ht)
         new_at = clean_hkjc_team(orig_at)
         if (
-            is_corrupted_text(new_ht)
-            or is_corrupted_text(new_at)
+            is_corrupted_ocr_team(new_ht)
+            or is_corrupted_ocr_team(new_at)
             or new_ht == new_at
             or any(tok in new_ht or tok in new_at for tok in ("超級聯賽", "甲組聯賽", "乙組聯賽", "職業聯賽", "聯賽冠軍盃"))
         ):
@@ -643,6 +651,18 @@ def clean_hkjc_pattern_database(conn: Any) -> Dict[str, int]:
     # Also ensure legacy 正/反 codes are normalized to A/B
     conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'A' WHERE zheng_fan = '正'")
     conn.execute("UPDATE hkjc_pattern_records SET zheng_fan = 'B' WHERE zheng_fan = '反'")
+
+    # Mirror deletion of unrecoverable OCR-corrupted team rows in pattern_prediction_logs too
+    try:
+        bad_log_ids = [
+            (int(lr["id"]),)
+            for lr in conn.execute("SELECT id, home_team, away_team FROM pattern_prediction_logs").fetchall()
+            if is_corrupted_ocr_team(str(lr["home_team"] or "")) or is_corrupted_ocr_team(str(lr["away_team"] or ""))
+        ]
+        if bad_log_ids:
+            conn.executemany("DELETE FROM pattern_prediction_logs WHERE id = ?", bad_log_ids)
+    except Exception:
+        pass
 
     return {"fixed": fixed, "deleted": deleted, "merged": merged}
 

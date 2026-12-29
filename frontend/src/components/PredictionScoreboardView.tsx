@@ -302,10 +302,10 @@ export const PredictionScoreboardView: React.FC<Props> = ({
           <div className="px-3 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-100 text-xs flex flex-wrap items-center justify-between gap-2">
             <div className="space-y-0.5">
               <div className="font-black text-amber-200">
-                🧹 偵測到雲端資料庫有 {dupAudit.total_cleanable} 筆重複／鬼影待補紀錄（例：同場錯字重複、已刪賽事殘留待補）
+                🧹 偵測到雲端資料庫有 {dupAudit.total_cleanable} 筆重複／OCR亂碼／鬼影待補紀錄（例：半截亂碼、同場錯字重複、已刪賽事殘留）
               </div>
               <div className="text-[11px] text-amber-100/85 num">
-                重複賽事 {dupAudit.extra_records} 筆 · 重複戰績 {Math.max(0, dupAudit.extra_logs - dupAudit.orphan_logs)} 筆 · 鬼影待補 {dupAudit.orphan_logs} 筆 · 漏同步賽果 {dupAudit.desync_settled_logs?.length ?? 0} 筆
+                異常／重複賽事 {dupAudit.extra_records} 筆 · 重複戰績 {Math.max(0, dupAudit.extra_logs - dupAudit.orphan_logs)} 筆 · 亂碼／鬼影戰績 {dupAudit.orphan_logs} 筆 · 漏同步賽果 {dupAudit.desync_settled_logs?.length ?? 0} 筆
               </div>
             </div>
             <div className="flex items-center gap-1.5">

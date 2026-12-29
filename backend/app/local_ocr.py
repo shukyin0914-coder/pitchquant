@@ -549,6 +549,7 @@ def parse_hkjc_from_ocr_payload(
     # so cropped screenshots or different aspect ratios also parse cleanly!
     y_min = 0.0
     y_max = 0.99
+    footer_detected = False
     hdr_home_x: Optional[float] = None
     hdr_away_x: Optional[float] = None
 
@@ -564,8 +565,10 @@ def parse_hkjc_from_ocr_payload(
             y_min = max(y_min, t["y"] + 0.014)
         elif ("更新時間" in txt or "更新" in txt or "加入注項" in txt) and t["y"] > 0.50:
             y_max = min(y_max, t["y"] - 0.006)
+            footer_detected = True
         elif txt in {"主頁", "馬上發現", "投注區"} and t["y"] > 0.82:
             y_max = min(y_max, t["y"] - 0.006)
+            footer_detected = True
 
     body = [t for t in texts if y_min <= t["y"] <= y_max]
 
@@ -710,7 +713,16 @@ def parse_hkjc_from_ocr_payload(
             if is_corrupted_text(raw_txt):
                 # Skip icon noise ("$→", "1$", "sb"), Japanese katakana, and ad watermarks
                 continue
+            if float(it.get("h") or 0.02) > 0 and float(it.get("h") or 0.02) < 0.0075:
+                # Physically sliced sliver right at top/bottom screen crop edge
+                continue
             non_time_left.append(it)
+
+        # Guard against half-cropped bottom match sliced by the 更新時間 footer bar:
+        # When odds sit right above the footer (< 0.44 * row_step room) AND kickoff_time was clipped off,
+        # the away team is almost always sliced in half -> skip cleanly (next scroll screenshot has it in full!)
+        if footer_detected and kickoff is None and (y_max - odds_y) < row_step * 0.44:
+            continue
 
         if len(non_time_left) >= 3:
             if is_corrupted_ocr_team(non_time_left[1]["text"]) or is_corrupted_ocr_team(non_time_left[2]["text"]):
@@ -728,14 +740,22 @@ def parse_hkjc_from_ocr_payload(
             and len(non_time_left) == 2
             and abs(non_time_left[0]["y"] - odds_y) <= row_step * 0.32
             and abs(non_time_left[1]["y"] - odds_y) <= row_step * 0.32
+            and non_time_left[1]["y"] >= odds_y - 0.005
         ):
-            # Pre-match Ask-Image fallback when faint grey league header dropped out on compressed screenshot
+            # Pre-match Ask-Image fallback when faint grey league header dropped out on compressed screenshot.
+            # Guard: away team MUST sit at/below odds_y (otherwise [league, home] with away cropped off!),
+            # and neither slot may look like a league header.
             if is_corrupted_ocr_team(non_time_left[0]["text"]) or is_corrupted_ocr_team(non_time_left[1]["text"]):
                 continue
             league = records[-1]["league"] if records else "未知聯賽"
             home_team = clean_hkjc_team(non_time_left[0]["text"])
             away_team = clean_hkjc_team(non_time_left[1]["text"])
-            if is_corrupted_ocr_team(home_team) or is_corrupted_ocr_team(away_team) or home_team == away_team:
+            if (
+                is_corrupted_ocr_team(home_team)
+                or is_corrupted_ocr_team(away_team)
+                or home_team == away_team
+                or any(tok in home_team or tok in away_team for tok in ("聯賽", "冠軍盃", "超級盃", "錦標", "外圍賽", "歐國外"))
+            ):
                 continue
         else:
             # Cropped top/bottom row missing league or team

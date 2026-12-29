@@ -454,14 +454,6 @@ def compute_pattern_matrix(
         all_league_rows = conn.execute(
             "SELECT league, COUNT(*) AS cnt FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') GROUP BY league ORDER BY league ASC"
         ).fetchall()
-        # Self-healing one-time auto-cleanup: 0 extra queries once DB is clean (<1ms in-memory check)
-        if rows_need_hkjc_cleaning(rows) or any(is_dirty_hkjc_league(r["league"]) for r in all_league_rows):
-            clean_hkjc_pattern_database(conn)
-            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
-            all_league_rows = conn.execute(
-                "SELECT league, COUNT(*) AS cnt FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') GROUP BY league ORDER BY league ASC"
-            ).fetchall()
-
         pending_rows = [
             dict(r)
             for r in conn.execute(
@@ -475,6 +467,30 @@ def compute_pattern_matrix(
                 """
             ).fetchall()
         ]
+        # Self-healing one-time auto-cleanup: 0 extra queries once DB is clean (<1ms in-memory check)
+        if (
+            rows_need_hkjc_cleaning(rows)
+            or rows_need_hkjc_cleaning(pending_rows)
+            or any(is_dirty_hkjc_league(r["league"]) for r in all_league_rows)
+        ):
+            clean_hkjc_pattern_database(conn)
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+            all_league_rows = conn.execute(
+                "SELECT league, COUNT(*) AS cnt FROM hkjc_pattern_records WHERE result IN ('HOME_WIN', 'AWAY_WIN') GROUP BY league ORDER BY league ASC"
+            ).fetchall()
+            pending_rows = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT * FROM hkjc_pattern_records
+                    WHERE result = 'PENDING'
+                    ORDER BY match_date ASC,
+                             CASE WHEN kickoff_time IS NULL OR kickoff_time = '' THEN '99:99' ELSE kickoff_time END ASC,
+                             id ASC
+                    LIMIT 200
+                    """
+                ).fetchall()
+            ]
         # Reuse full decided rows for live pending suggestions (only query full set if a filter narrowed `rows`)
         all_decided_for_pending = (
             rows
@@ -3614,12 +3630,14 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
     )
     record_groups = pending_grps + settled_grps
 
-    # Resolve every log's TRUE record (detects stale post-restore record_ids, ghost/corrupted PENDING logs, and desynced settlements!)
+    # Resolve every log's TRUE record (detects stale post-restore record_ids, ALL OCR-corrupted rows/logs, ghost PENDING logs, and desynced settlements!)
     rec_by_id, rec_by_date = _build_records_date_index(rec_rows)
-    corrupted_pending_rec_ids = {
+    # Exclude records already dropped via duplicate merging so we don't double-count in audit
+    dup_drop_rec_ids = {d["id"] for g in record_groups for d in g["drops"]}
+    corrupted_rec_ids = {
         int(r["id"])
         for r in rec_rows
-        if str(r.get("result") or "").upper() == "PENDING"
+        if int(r["id"]) not in dup_drop_rec_ids
         and (
             is_corrupted_ocr_team(str(r.get("home_team") or ""))
             or is_corrupted_ocr_team(str(r.get("away_team") or ""))
@@ -3632,7 +3650,7 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
 
     for l in log_rows:
         l_res = str(l.get("actual_result") or "PENDING").strip().upper()
-        if l_res == "PENDING" and (
+        if (
             is_corrupted_ocr_team(str(l.get("home_team") or ""))
             or is_corrupted_ocr_team(str(l.get("away_team") or ""))
         ):
@@ -3645,7 +3663,7 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
                     "home_team": str(l.get("home_team") or ""),
                     "away_team": str(l.get("away_team") or ""),
                     "home_line": str(l.get("home_line") or ""),
-                    "reason": "OCR 半截亂碼待補（將自動清除）",
+                    "reason": "OCR 半截亂碼（將自動清除）",
                 }
             )
             continue
@@ -3670,7 +3688,7 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
             continue
 
         tr_res = str(true_rec.get("result") or "PENDING").strip().upper()
-        if l_res == "PENDING" and (tr_res == "PUSH" or int(true_rec["id"]) in corrupted_pending_rec_ids):
+        if (l_res == "PENDING" and tr_res == "PUSH") or int(true_rec["id"]) in corrupted_rec_ids:
             ghost_pending_logs.append(
                 {
                     "id": int(l["id"]),
@@ -3680,7 +3698,7 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
                     "home_team": clean_hkjc_team(str(l.get("home_team") or "")),
                     "away_team": clean_hkjc_team(str(l.get("away_team") or "")),
                     "home_line": str(l.get("home_line") or ""),
-                    "reason": "OCR 亂碼待補" if int(true_rec["id"]) in corrupted_pending_rec_ids else "賽事已走盤（PUSH）",
+                    "reason": "OCR 亂碼紀錄" if int(true_rec["id"]) in corrupted_rec_ids else "賽事已走盤（PUSH）",
                 }
             )
             continue
@@ -3729,13 +3747,15 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
             }
         )
 
-    total_cleanable = extra_records + len(corrupted_pending_rec_ids) + extra_logs + len(desync_settled_logs)
+    total_cleanable = extra_records + len(corrupted_rec_ids) + extra_logs + len(desync_settled_logs)
     return {
         "total_records": len(rec_rows),
         "total_logs": len(log_rows),
         "record_duplicate_groups": len(record_groups),
-        "extra_records": extra_records + len(corrupted_pending_rec_ids),
-        "pending_extra_records": pending_extra_records + len(corrupted_pending_rec_ids),
+        "extra_records": extra_records + len(corrupted_rec_ids),
+        "pending_extra_records": pending_extra_records + sum(
+            1 for r in rec_rows if int(r["id"]) in corrupted_rec_ids and str(r.get("result") or "").upper() == "PENDING"
+        ),
         "log_duplicate_groups": len(log_groups_out),
         "orphan_logs": len(ghost_pending_logs),
         "extra_logs": extra_logs,
@@ -3825,18 +3845,18 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                 except Exception:
                     pass
 
-        # Phase 1b: Remove unrecoverable half-cropped OCR garbled PENDING records (e.g. `nn'.2n上`, `出過7?k王`)
-        corrupted_pend_ids = [
+        # Phase 1b: Remove ALL unrecoverable half-cropped OCR garbled records (both PENDING & SETTLED, e.g. `nn'.2n上`, `出過7?k王`, `fy妻`, `7正`)
+        corrupted_rec_ids = [
             int(r["id"])
-            for r in conn.execute("SELECT id, home_team, away_team FROM hkjc_pattern_records WHERE result = 'PENDING'").fetchall()
+            for r in conn.execute("SELECT id, home_team, away_team FROM hkjc_pattern_records").fetchall()
             if is_corrupted_ocr_team(str(r["home_team"] or "")) or is_corrupted_ocr_team(str(r["away_team"] or ""))
         ]
-        if corrupted_pend_ids:
-            ph_cp = ",".join("?" for _ in corrupted_pend_ids)
-            cur_cp = conn.execute(f"DELETE FROM hkjc_pattern_records WHERE id IN ({ph_cp})", corrupted_pend_ids)
+        if corrupted_rec_ids:
+            ph_cp = ",".join("?" for _ in corrupted_rec_ids)
+            cur_cp = conn.execute(f"DELETE FROM hkjc_pattern_records WHERE id IN ({ph_cp})", corrupted_rec_ids)
             records_removed += int(cur_cp.rowcount or 0)
 
-        # Phase 2: Relink stale record_ids & delete ghost/garbled PENDING logs (deleted/PUSHed/OCR-corrupted) BEFORE deduplicating
+        # Phase 2: Relink stale record_ids & delete ghost/garbled logs (deleted/PUSHed/OCR-corrupted) BEFORE deduplicating
         remaining_rec_list = [
             dict(r)
             for r in conn.execute("SELECT * FROM hkjc_pattern_records ORDER BY id ASC").fetchall()
@@ -3852,7 +3872,7 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
         for l in all_logs:
             lid = int(l["id"])
             l_res = str(l.get("actual_result") or "PENDING").strip().upper()
-            if l_res == "PENDING" and (
+            if (
                 is_corrupted_ocr_team(str(l.get("home_team") or ""))
                 or is_corrupted_ocr_team(str(l.get("away_team") or ""))
             ):
@@ -4068,6 +4088,8 @@ def get_parlay5_recommendations() -> Dict[str, Any]:
         lg = str(pr.get("league") or "").strip()
         ht = str(pr.get("home_team") or "").strip()
         at = str(pr.get("away_team") or "").strip()
+        if is_corrupted_ocr_team(ht) or is_corrupted_ocr_team(at):
+            continue
 
         fx_norm = {
             "match_date": md,
