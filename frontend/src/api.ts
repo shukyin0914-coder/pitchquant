@@ -9,6 +9,7 @@ import type {
   MetaResponse,
   OverviewResponse,
   PatternLookupResponse,
+  Parlay5Response,
   PatternDuplicatesAuditResponse,
   PatternDuplicatesCleanupResponse,
   PatternMatrixResponse,
@@ -385,6 +386,7 @@ export const api = {
     request<PatternDuplicatesCleanupResponse>('/patterns/duplicates/cleanup', {
       method: 'POST',
     }),
+  getParlay5: () => request<Parlay5Response>('/patterns/parlay5'),
   comparePatternRecord: (recordId: number, beforeOnly = false) =>
     request<PatternRecordCompareResponse>(
       `/patterns/records/${recordId}/compare?before_only=${beforeOnly ? 'true' : 'false'}`

@@ -1,0 +1,1172 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Clock,
+  Copy,
+  Flame,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Target,
+  X,
+  Zap,
+} from 'lucide-react';
+import { api } from '../api';
+import type { Parlay5Candidate, Parlay5Response } from '../types';
+
+type StrategyPreset = 'balanced' | 'strict_trifecta' | 'wide_agree';
+
+interface ParlayPickerViewProps {
+  refreshSignal?: number;
+  onGoToPending?: () => void;
+  onGoToAsk?: () => void;
+}
+
+function effWinMult(odds: number, isQuarter: boolean, applyHaircut: boolean): number {
+  if (!applyHaircut || !isQuarter) return odds;
+  // Conservative 25% quarter-ball half-win haircut: 75% full win + 25% half-win ((1 + odds)/2)
+  return 0.75 * odds + 0.25 * ((1 + odds) / 2);
+}
+
+function combinations<T>(arr: T[], k: number): T[][] {
+  const out: T[][] = [];
+  const helper = (start: number, cur: T[]) => {
+    if (cur.length === k) {
+      out.push([...cur]);
+      return;
+    }
+    for (let i = start; i <= arr.length - (k - cur.length); i++) {
+      cur.push(arr[i]);
+      helper(i + 1, cur);
+      cur.pop();
+    }
+  };
+  if (k >= 1 && k <= arr.length) helper(0, []);
+  return out;
+}
+
+function formatMinsGap(mins: number): string {
+  if (mins <= 0) return '同時間開波';
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h === 0) return `${m} 分鐘`;
+  if (m === 0) return `${h} 小時`;
+  return `${h} 小時 ${m} 分鐘`;
+}
+
+export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
+  refreshSignal = 0,
+  onGoToPending,
+  onGoToAsk,
+}) => {
+  const [data, setData] = useState<Parlay5Response | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
+
+  // Strategy & Risk Controls (default = proven M2b winner: AI>=60%, no disagree, max 2/league, odds<=2.00)
+  const [strategy, setStrategy] = useState<StrategyPreset>('balanced');
+  const [maxPerLeague, setMaxPerLeague] = useState<number>(2);
+  const [maxOdds, setMaxOdds] = useState<number>(2.0);
+  const [stakePerLine, setStakePerLine] = useState<number>(50);
+  const [applyQuarterHaircut, setApplyQuarterHaircut] = useState<boolean>(true);
+  const [preferStaggered, setPreferStaggered] = useState<boolean>(false);
+
+  // Interactive leg controls: skip ("飛走") or manually pin from bench
+  const [excludedIds, setExcludedIds] = useState<number[]>([]);
+  const [pinnedIds, setPinnedIds] = useState<number[]>([]);
+  const [showFilteredOut, setShowFilteredOut] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const loadData = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
+    setLoading(true);
+    setErr(null);
+    try {
+      const res = await api.getParlay5();
+      if (reqId === reqIdRef.current) {
+        setData(res);
+      }
+    } catch (e) {
+      if (reqId === reqIdRef.current) {
+        setErr(e instanceof Error ? e.message : '載入 5 關精選失敗');
+      }
+    } finally {
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData, refreshSignal]);
+
+  // Evaluate eligibility of every upcoming candidate under current strategy + odds cap
+  const { eligiblePool, rejectedPool } = useMemo(() => {
+    const cands = data?.candidates || [];
+    const elig: Parlay5Candidate[] = [];
+    const rej: Array<{ item: Parlay5Candidate; reason: string }> = [];
+
+    for (const c of cands) {
+      if (c.disagree) {
+        rej.push({ item: c, reason: c.reject_reason || '新舊唱反調（實測勝率偏低）' });
+        continue;
+      }
+      if (c.pick_side !== 'HOME' && c.pick_side !== 'AWAY') {
+        rej.push({ item: c, reason: c.reject_reason || '系統觀望（無明確方向）' });
+        continue;
+      }
+      if (strategy === 'strict_trifecta' && !c.is_trifecta) {
+        rej.push({ item: c, reason: '未達 🔥 三合一鐵膽（三引擎未完全一致）' });
+        continue;
+      }
+      if (strategy === 'balanced' && c.tier_code !== 'TRIFECTA' && c.tier_code !== 'AI_STRONG') {
+        rej.push({ item: c, reason: c.reject_reason || 'AI 勝率未達 60% 精選門檻' });
+        continue;
+      }
+      if (
+        strategy === 'wide_agree' &&
+        c.tier_code !== 'TRIFECTA' &&
+        c.tier_code !== 'AI_STRONG' &&
+        c.tier_code !== 'BOTH_AGREE'
+      ) {
+        rej.push({ item: c, reason: c.reject_reason || '未達 AI ≥60% 或新舊雙一致' });
+        continue;
+      }
+      if (maxOdds < 9 && c.pick_odds > maxOdds + 1e-6) {
+        rej.push({
+          item: c,
+          reason: `賠率 @${c.pick_odds.toFixed(2)} 高於上限 @${maxOdds.toFixed(2)}（高水容錯較低）`,
+        });
+        continue;
+      }
+      elig.push(c);
+    }
+    return { eligiblePool: elig, rejectedPool: rej };
+  }, [data, strategy, maxOdds]);
+
+  // Select Top-5 respecting excludedIds, pinnedIds, maxPerLeague, and optional staggered Cash-Out preference
+  const { selectedLegs, benchPool, skippedItems } = useMemo(() => {
+    const exclSet = new Set(excludedIds);
+    const pinSet = new Set(pinnedIds);
+    const byId = new Map<number, Parlay5Candidate>();
+    for (const c of data?.candidates || []) byId.set(c.id, c);
+
+    const activePool = eligiblePool.filter((c) => !exclSet.has(c.id));
+    const skipped = excludedIds
+      .map((id) => byId.get(id))
+      .filter((x): x is Parlay5Candidate => Boolean(x));
+
+    const chosen: Parlay5Candidate[] = [];
+    const chosenIds = new Set<number>();
+    const lgCounts: Record<string, number> = {};
+
+    // 1. Add user-pinned matches first (up to 5)
+    for (const pid of pinnedIds) {
+      if (exclSet.has(pid)) continue;
+      const item = byId.get(pid);
+      if (!item || item.pick_side === 'NEUTRAL') continue;
+      if (chosen.length < 5) {
+        chosen.push(item);
+        chosenIds.add(item.id);
+        lgCounts[item.league] = (lgCounts[item.league] || 0) + 1;
+      }
+    }
+
+    // 2. Fill remaining slots from highest quality_score respecting maxPerLeague
+    const remainingRanked = activePool.filter((c) => !chosenIds.has(c.id));
+    for (const c of remainingRanked) {
+      if (chosen.length >= 5) break;
+      const cnt = lgCounts[c.league] || 0;
+      if (cnt >= maxPerLeague) continue;
+      chosen.push(c);
+      chosenIds.add(c.id);
+      lgCounts[c.league] = cnt + 1;
+    }
+
+    // 3. Optional staggered Cash-Out optimization: if enabled & all 5 clash at identical kickoff, try swapping slot #5
+    //    with a close-score candidate (>= quality - 5) that kicks off >= 120 mins after the 4th leg!
+    if (preferStaggered && chosen.length === 5) {
+      const sortedTmp = [...chosen].sort(
+        (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
+      );
+      const t4 = sortedTmp[3].kickoff_epoch_ms;
+      const t5 = sortedTmp[4].kickoff_epoch_ms;
+      const currentGap = t4 && t5 ? (t5 - t4) / 60000 : 0;
+      if (currentGap < 110 && t4) {
+        // Find lowest non-pinned leg in chosen
+        const swappable = chosen.filter((x) => !pinSet.has(x.id)).sort((a, b) => a.quality_score - b.quality_score);
+        const dropCand = swappable[0];
+        if (dropCand) {
+          const dropLgCounts = { ...lgCounts, [dropCand.league]: (lgCounts[dropCand.league] || 1) - 1 };
+          const laterAlt = remainingRanked.find((alt) => {
+            if (chosenIds.has(alt.id)) return false;
+            if ((dropLgCounts[alt.league] || 0) >= maxPerLeague) return false;
+            if (!alt.kickoff_epoch_ms) return false;
+            if ((alt.kickoff_epoch_ms - t4) / 60000 < 110) return false;
+            return alt.quality_score >= dropCand.quality_score - 6.0;
+          });
+          if (laterAlt) {
+            const idxDrop = chosen.findIndex((x) => x.id === dropCand.id);
+            if (idxDrop >= 0) {
+              chosen.splice(idxDrop, 1, laterAlt);
+              chosenIds.delete(dropCand.id);
+              chosenIds.add(laterAlt.id);
+            }
+          }
+        }
+      }
+    }
+
+    // Strictly sort final picked slip chronologically (早場 → 尾場) for real Cash-Out ladder!
+    chosen.sort(
+      (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
+    );
+
+    const bench = activePool.filter((c) => !chosenIds.has(c.id));
+    return { selectedLegs: chosen, benchPool: bench, skippedItems: skipped };
+  }, [data, eligiblePool, excludedIds, pinnedIds, maxPerLeague, preferStaggered]);
+
+  // Compute exact portfolio math, payouts, +EV, league diversification, and Cash-Out timing ladder!
+  const analytics = useMemo(() => {
+    const n = selectedLegs.length;
+    if (n === 0) return null;
+
+    // Slight league-correlation discount when multiple legs share the same league
+    const lgMap: Record<string, number> = {};
+    for (const l of selectedLegs) lgMap[l.league] = (lgMap[l.league] || 0) + 1;
+    const maxSameLg = Math.max(...Object.values(lgMap));
+    const uniqueLeagues = Object.keys(lgMap).length;
+
+    const probs = selectedLegs.map((l) => {
+      // Slightly haircut correlated 2nd/3rd leg in same league by 1.5% so EV is conservative
+      const sameLgPenalty = (lgMap[l.league] - 1) * 0.015;
+      return Math.max(0.42, Math.min(0.76, l.calibrated_win_prob_pct / 100 - sameLgPenalty));
+    });
+    const mults = selectedLegs.map((l) => effWinMult(l.pick_odds, l.is_quarter_ball, applyQuarterHaircut));
+    const rawOdds = selectedLegs.map((l) => l.pick_odds);
+
+    // Exact expected return of a k-fold combo across all C(n, k) combinations:
+    // E[prod_{i in S} M_i * I_i] = prod_{i in S} (p_i * M_i)
+    const expComboReturn = (k: number) => {
+      const combs = combinations(
+        selectedLegs.map((_, i) => i),
+        k
+      );
+      let ev = 0;
+      let maxRet = 0;
+      let minSingleRet = Infinity;
+      for (const comb of combs) {
+        let eProd = 1;
+        let mProd = 1;
+        for (const i of comb) {
+          eProd *= probs[i] * mults[i];
+          mProd *= mults[i];
+        }
+        ev += eProd;
+        maxRet += mProd;
+        if (mProd < minSingleRet) minSingleRet = mProd;
+      }
+      return { count: combs.length, ev, maxRet, minSingleRet: Number.isFinite(minSingleRet) ? minSingleRet : 0 };
+    };
+
+    // Exact distribution P(hits == h) via DP
+    let dp = [1.0];
+    for (const p of probs) {
+      const next = new Array(dp.length + 1).fill(0);
+      for (let h = 0; h < dp.length; h++) {
+        next[h] += dp[h] * (1 - p);
+        next[h + 1] += dp[h] * p;
+      }
+      dp = next;
+    }
+
+    const avgSingleWr = (probs.reduce((a, b) => a + b, 0) / n) * 100;
+    const c1 = expComboReturn(1);
+    const c2 = n >= 2 ? expComboReturn(2) : null;
+    const c3 = n >= 3 ? expComboReturn(3) : null;
+    const c4 = n >= 4 ? expComboReturn(4) : null;
+    const c5 = n >= 5 ? expComboReturn(5) : null;
+
+    // 5-leg structures (or dynamic N-leg when N < 5)
+    const st = Math.max(10, stakePerLine || 50);
+
+    // Single flat bet (N x st)
+    const singleEvProfit = (c1.ev - n) * st;
+    const singleRoi = ((c1.ev - n) / n) * 100;
+
+    // All-in N-fold (N串1)
+    const topC = n === 5 ? c5! : n === 4 ? c4! : n === 3 ? c3! : n === 2 ? c2! : c1;
+    const pAll = (dp[n] || 0) * 100;
+    const allInMaxPay = topC.maxRet * st;
+    const allInEvProfit = (topC.ev - 1) * st;
+    const allInRoi = (topC.ev - 1) * 100;
+
+    // 5串6 (or N串(N+1) when N=3..4: 3串4 / 4串5)
+    let p5x6: {
+      label: string;
+      lines: number;
+      totalStake: number;
+      hitProbPct: number;
+      allHitPay: number;
+      minMiss1Pay: number;
+      maxMiss1Pay: number;
+      evProfit: number;
+      roiPct: number;
+    } | null = null;
+    if (n === 5 && c4 && c5) {
+      const fourMults = combinations([0, 1, 2, 3, 4], 4).map((comb) =>
+        comb.reduce((acc, i) => acc * mults[i], 1)
+      );
+      const evTot = c4.ev + c5.ev;
+      p5x6 = {
+        label: '5 串 6（容許錯 1 關）',
+        lines: 6,
+        totalStake: 6 * st,
+        hitProbPct: ((dp[4] || 0) + (dp[5] || 0)) * 100,
+        allHitPay: (c4.maxRet + c5.maxRet) * st,
+        minMiss1Pay: Math.min(...fourMults) * st,
+        maxMiss1Pay: Math.max(...fourMults) * st,
+        evProfit: (evTot - 6) * st,
+        roiPct: ((evTot - 6) / 6) * 100,
+      };
+    } else if (n === 4 && c3 && c4) {
+      const threeMults = combinations([0, 1, 2, 3], 3).map((comb) =>
+        comb.reduce((acc, i) => acc * mults[i], 1)
+      );
+      const evTot = c3.ev + c4.ev;
+      p5x6 = {
+        label: '4 串 5（容許錯 1 關）',
+        lines: 5,
+        totalStake: 5 * st,
+        hitProbPct: ((dp[3] || 0) + (dp[4] || 0)) * 100,
+        allHitPay: (c3.maxRet + c4.maxRet) * st,
+        minMiss1Pay: Math.min(...threeMults) * st,
+        maxMiss1Pay: Math.max(...threeMults) * st,
+        evProfit: (evTot - 5) * st,
+        roiPct: ((evTot - 5) / 5) * 100,
+      };
+    } else if (n === 3 && c2 && c3) {
+      const twoMults = combinations([0, 1, 2], 2).map((comb) =>
+        comb.reduce((acc, i) => acc * mults[i], 1)
+      );
+      const evTot = c2.ev + c3.ev;
+      p5x6 = {
+        label: '3 串 4（容許錯 1 關）',
+        lines: 4,
+        totalStake: 4 * st,
+        hitProbPct: ((dp[2] || 0) + (dp[3] || 0)) * 100,
+        allHitPay: (c2.maxRet + c3.maxRet) * st,
+        minMiss1Pay: Math.min(...twoMults) * st,
+        maxMiss1Pay: Math.max(...twoMults) * st,
+        evProfit: (evTot - 4) * st,
+        roiPct: ((evTot - 4) / 4) * 100,
+      };
+    }
+
+    // 5串16 (only when n === 5)
+    let p5x16: {
+      totalStake: number;
+      hitProbPct: number;
+      allHitPay: number;
+      evProfit: number;
+      roiPct: number;
+    } | null = null;
+    if (n === 5 && c3 && c4 && c5) {
+      const evTot = c3.ev + c4.ev + c5.ev;
+      p5x16 = {
+        totalStake: 16 * st,
+        hitProbPct: ((dp[3] || 0) + (dp[4] || 0) + (dp[5] || 0)) * 100,
+        allHitPay: (c3.maxRet + c4.maxRet + c5.maxRet) * st,
+        evProfit: (evTot - 16) * st,
+        roiPct: ((evTot - 16) / 16) * 100,
+      };
+    }
+
+    // Cash-Out timing ladder analysis (specifically Leg 4 -> Leg 5 gap for 5-leg slips)
+    let cashoutLadder: {
+      gapMins: number | null;
+      status: 'PERFECT' | 'TIGHT' | 'CLASH' | 'UNKNOWN';
+      label: string;
+      probFirst4WinPct: number;
+      est5x6Co4wPay: number;
+      est5x1Co4wPay: number;
+      rawProd4: number;
+    } | null = null;
+
+    if (n === 5) {
+      const t4 = selectedLegs[3].kickoff_epoch_ms;
+      const t5 = selectedLegs[4].kickoff_epoch_ms;
+      const gapMins = t4 && t5 ? Math.round((t5 - t4) / 60000) : null;
+      const status =
+        gapMins === null
+          ? 'UNKNOWN'
+          : gapMins >= 120
+          ? 'PERFECT'
+          : gapMins >= 45
+          ? 'TIGHT'
+          : 'CLASH';
+      const label =
+        status === 'PERFECT'
+          ? `🟢 完美派彩快階梯（第 5 關遲過頭 4 關 ${formatMinsGap(gapMins!)}，頭 4 關完場先開波！）`
+          : status === 'TIGHT'
+          ? `🟡 時間略緊（第 5 關比第 4 關遲 ${formatMinsGap(gapMins!)}，頭 4 關下半場已可見真章）`
+          : status === 'CLASH'
+          ? `🟠 尾兩關撞開波時間（間隔 ${formatMinsGap(gapMins ?? 0)}），難做賽前派彩快；可撳「✕ 飛走」換較遲開波場次`
+          : '⚪ 部分場次缺開波時間，請先確認時間順序';
+
+      const probFirst4WinPct = probs[0] * probs[1] * probs[2] * probs[3] * 100;
+      const g4 = mults[0] * mults[1] * mults[2] * mults[3];
+      const rawProd4 = rawOdds[0] * rawOdds[1] * rawOdds[2] * rawOdds[3];
+      const pending3s = combinations([0, 1, 2, 3], 3).reduce(
+        (sum, comb) => sum + comb.reduce((acc, i) => acc * mults[i], 1),
+        0
+      );
+      const CO_FACTOR = 0.88; // Realistic HKJC ~12% margin
+      const est5x6Co4wPay = (g4 + CO_FACTOR * (pending3s + g4)) * st;
+      const est5x1Co4wPay = g4 * CO_FACTOR * st;
+      cashoutLadder = {
+        gapMins,
+        status,
+        label,
+        probFirst4WinPct,
+        est5x6Co4wPay,
+        est5x1Co4wPay,
+        rawProd4,
+      };
+    }
+
+    return {
+      n,
+      uniqueLeagues,
+      maxSameLg,
+      avgSingleWr,
+      singleStake: n * st,
+      singleEvProfit,
+      singleRoi,
+      allInLabel: `${n} 串 1`,
+      pAll,
+      allInMaxPay,
+      allInEvProfit,
+      allInRoi,
+      p5x6,
+      p5x16,
+      cashoutLadder,
+    };
+  }, [selectedLegs, stakePerLine, applyQuarterHaircut]);
+
+  const handleSkip = (id: number) => {
+    setExcludedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setPinnedIds((prev) => prev.filter((x) => x !== id));
+  };
+
+  const handleRestore = (id: number) => {
+    setExcludedIds((prev) => prev.filter((x) => x !== id));
+  };
+
+  const handlePinBench = (id: number) => {
+    setExcludedIds((prev) => prev.filter((x) => x !== id));
+    setPinnedIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      return [...prev, id].slice(-5);
+    });
+  };
+
+  const handleResetOverrides = () => {
+    setExcludedIds([]);
+    setPinnedIds([]);
+  };
+
+  const handleCopySlip = async () => {
+    if (selectedLegs.length === 0) return;
+    const lines = [
+      `🎯 PitchQuant ${selectedLegs.length} 關精選（${data?.generated_at_hk || ''}）`,
+      ...selectedLegs.map(
+        (l, idx) =>
+          `${idx + 1}. ${l.match_date} ${l.kickoff_time || '待定'} | ${l.league} | ${l.home_team} vs ${l.away_team} → 買${
+            l.pick_side === 'HOME' ? '主' : '客'
+          } ${l.pick_team} [${l.pick_line}] @${l.pick_odds.toFixed(2)} (${l.tier_label})`
+      ),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors on non-https contexts
+    }
+  };
+
+  const getRoleBadge = (idx: number, total: number) => {
+    if (total < 5) return `#${idx + 1}`;
+    if (idx === 0) return '#1 早場風向球';
+    if (idx === 4) return '#5 尾關派彩快位';
+    return `#${idx + 1}`;
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Top Hero & Controls */}
+      <div className="bg-gradient-to-br from-[#132236] via-[#121826] to-[#0d1320] border border-emerald-500/35 rounded-2xl p-4 space-y-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base sm:text-lg font-black text-slate-100 inline-flex items-center gap-2">
+              <Target className="w-5 h-5 text-emerald-400" />
+              5 關精選推薦（未開波待補錄）
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              基於 982 場零偷步實測引擎：自動剔除已開波、唱反調與觀望場，強制聯賽分散，支援「✕ 飛走」即時補位同派彩快階梯計算。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onGoToPending && (
+              <button
+                type="button"
+                onClick={onGoToPending}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer touch-manipulation"
+              >
+                睇全部待補錄
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={loadData}
+              disabled={loading}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold cursor-pointer touch-manipulation"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 更新
+            </button>
+          </div>
+        </div>
+
+        {/* Status Summary Pills */}
+        {data && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] num">
+            <span className="px-2 py-0.5 rounded-lg bg-[#0a0e17] border border-slate-800 text-slate-300">
+              待補錄總計 {data.total_pending_in_db} 場
+            </span>
+            {data.started_excluded_count > 0 && (
+              <span className="px-2 py-0.5 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-400">
+                已開波自動剔除 {data.started_excluded_count} 場
+              </span>
+            )}
+            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-bold">
+              未開波候選 {data.upcoming_total} 場
+            </span>
+            <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 font-bold">
+              🔥 三合一 {data.trifecta_count} 場
+            </span>
+            <span className="px-2 py-0.5 rounded-lg bg-purple-500/15 border border-purple-400/40 text-purple-200 font-bold">
+              🧠 AI 達標 {data.ai_eligible_count} 場
+            </span>
+            {data.disagree_count > 0 && (
+              <span className="px-2 py-0.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold">
+                🔴 已擋唱反調 {data.disagree_count} 場
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Strategy Preset Switcher */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+          {[
+            {
+              id: 'balanced' as StrategyPreset,
+              title: '⭐ AI 強勢精選（推薦）',
+              sub: '三合一優先＋AI ≥60% · 實測單場 68–70% · 5串6 ROI +42~48%',
+              activeCls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200',
+            },
+            {
+              id: 'strict_trifecta' as StrategyPreset,
+              title: '🔥 極致純三合一鐵膽',
+              sub: '新＋舊＋AI 全一致 · 實測 5串6 ROI +88% · 20飛正利潤 90%',
+              activeCls: 'bg-amber-500/20 border-amber-400/60 text-amber-200',
+            },
+            {
+              id: 'wide_agree' as StrategyPreset,
+              title: '✅ 三合一＋新舊雙一致',
+              sub: '波期較靜時擴充達標池（依然嚴禁唱反調／觀望）',
+              activeCls: 'bg-sky-500/20 border-sky-400/60 text-sky-200',
+            },
+          ].map((st) => {
+            const active = strategy === st.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setStrategy(st.id)}
+                className={`block w-full text-left p-2.5 rounded-xl border transition cursor-pointer touch-manipulation ${
+                  active
+                    ? st.activeCls
+                    : 'bg-[#0a0e17] border-slate-800 text-slate-300 hover:border-slate-700'
+                }`}
+              >
+                <div className="text-xs font-black">{st.title}</div>
+                <div className="text-[10px] opacity-80 mt-0.5 leading-snug">{st.sub}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Fine-Tuning Guard Bar */}
+        <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+          <div className="inline-flex items-center gap-1 bg-[#0a0e17] border border-slate-800 rounded-xl p-1">
+            <span className="text-[10px] text-slate-400 px-1.5 font-bold">聯賽分散</span>
+            {[
+              { v: 2, l: '≤2場(推)' },
+              { v: 1, l: '≤1場' },
+              { v: 5, l: '不限' },
+            ].map((opt) => (
+              <button
+                key={opt.v}
+                type="button"
+                onClick={() => setMaxPerLeague(opt.v)}
+                className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer touch-manipulation ${
+                  maxPerLeague === opt.v
+                    ? 'bg-emerald-500/25 text-emerald-200'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.l}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex items-center gap-1 bg-[#0a0e17] border border-slate-800 rounded-xl p-1">
+            <span className="text-[10px] text-slate-400 px-1.5 font-bold">賠率上限</span>
+            {[
+              { v: 2.0, l: '≤2.00(穩)' },
+              { v: 2.05, l: '≤2.05' },
+              { v: 9.9, l: '不限' },
+            ].map((opt) => (
+              <button
+                key={opt.v}
+                type="button"
+                onClick={() => setMaxOdds(opt.v)}
+                className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer touch-manipulation num ${
+                  maxOdds === opt.v
+                    ? 'bg-amber-500/25 text-amber-200'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.l}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex items-center gap-1 bg-[#0a0e17] border border-slate-800 rounded-xl p-1">
+            <span className="text-[10px] text-slate-400 px-1.5 font-bold">每注</span>
+            {[20, 50, 100].map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setStakePerLine(v)}
+                className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer touch-manipulation num ${
+                  stakePerLine === v
+                    ? 'bg-sky-500/25 text-sky-200'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                ${v}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPreferStaggered((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer touch-manipulation ${
+              preferStaggered
+                ? 'bg-violet-500/20 border-violet-400/50 text-violet-200'
+                : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            ⏱️ 優先錯開尾關時間 {preferStaggered ? 'ON' : 'OFF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setApplyQuarterHaircut((v) => !v)}
+            title="模擬馬會雙盤（如 0/-0.5、-0.5/-1）有 25% 贏半格折讓，數字更保守貼近實戰"
+            className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer touch-manipulation ${
+              applyQuarterHaircut
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#0a0e17] border-slate-800 text-slate-400'
+            }`}
+          >
+            🛡️ 保守雙盤折讓 {applyQuarterHaircut ? 'ON' : 'OFF'}
+          </button>
+
+          {(excludedIds.length > 0 || pinnedIds.length > 0) && (
+            <button
+              type="button"
+              onClick={handleResetOverrides}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-[11px] font-bold cursor-pointer touch-manipulation"
+            >
+              <RotateCcw className="w-3 h-3" /> 重設已飛走/鎖定
+            </button>
+          )}
+        </div>
+      </div>
+
+      {err && (
+        <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-bold">
+          ⚠️ {err}
+        </div>
+      )}
+
+      {loading && !data && (
+        <div className="py-14 text-center text-xs text-slate-400 bg-[#121826] border border-slate-800 rounded-2xl">
+          正在分析所有未開波待補錄賽事並計算最佳 5 關組合...
+        </div>
+      )}
+
+      {!loading && data && selectedLegs.length === 0 && (
+        <div className="p-6 text-center bg-[#121826] border border-slate-800 rounded-2xl space-y-2.5">
+          <div className="text-sm font-black text-slate-200">
+            目前「待補錄」入面暫無符合條件嘅未開波場次
+          </div>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            {data.upcoming_total === 0
+              ? '所有待補錄賽事都已經開波／完場。請先去「問圖分析」上傳新一輪馬會讓球截圖（記得勾選「自動加入待補錄」）。'
+              : `目前有 ${data.upcoming_total} 場未開波賽事，但喺現行嚴格條件下未有達標場次（你可以試下轉用「✅ 三合一＋新舊雙一致」或放寬賠率上限，亦可以等更多新賽事入庫）。`}
+          </p>
+          {onGoToAsk && (
+            <button
+              type="button"
+              onClick={onGoToAsk}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" /> 去「問圖分析」入新波
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Anti-Force-Fit Guard Banner (< 5 legs) OR Ready Banner (== 5 legs) */}
+      {selectedLegs.length > 0 && analytics && (
+        <>
+          {selectedLegs.length < 5 ? (
+            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/50 text-amber-100 text-xs space-y-1">
+              <div className="font-black inline-flex items-center gap-1.5 text-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                防硬湊保護：目前達標未開波賽事只得 {selectedLegs.length} 場（唔夠 5 關）
+              </div>
+              <p className="text-[11px] text-amber-100/90 leading-relaxed">
+                實測證明硬塞「唱反調」或「單邊觀望」湊夠 5 串 6 會直接由正盈利跌落負收益（-40% ROI）。建議直接買下面呢{' '}
+                <b>{selectedLegs.length} 場</b>嘅{' '}
+                <b>
+                  {selectedLegs.length === 4
+                    ? '4 串 5 / 平注'
+                    : selectedLegs.length === 3
+                    ? '3 串 4 / 平注'
+                    : selectedLegs.length === 2
+                    ? '2 串 1 / 平注'
+                    : '單場平注'}
+                </b>
+                ，或者去「問圖分析」再入多批新截圖補齊達標場！
+              </p>
+            </div>
+          ) : (
+            <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-100 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 font-bold">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  已鎖定最佳 5 關（分散於 <b>{analytics.uniqueLeagues} 個聯賽</b> · 單聯賽最多{' '}
+                  <b>{analytics.maxSameLg} 場</b> · 零唱反調 · 零觀望）
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopySlip}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold cursor-pointer touch-manipulation"
+              >
+                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? '已複製 5 關明細' : '複製飛單'}
+              </button>
+            </div>
+          )}
+
+          {/* Live Expected Profit & Payout Matrix */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 num">
+            {analytics.p5x6 && (
+              <div className="bg-[#121826] border border-emerald-500/40 rounded-2xl p-3 space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-black text-emerald-300">{analytics.p5x6.label}</span>
+                  <span className="text-slate-400">本 ${analytics.p5x6.totalStake}</span>
+                </div>
+                <div className="text-base font-black text-slate-100">
+                  收錢機率 <span className="text-emerald-300">{analytics.p5x6.hitProbPct.toFixed(1)}%</span>
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  錯 1 關收 <span className="text-emerald-200 font-bold">${Math.round(analytics.p5x6.minMiss1Pay)}–${Math.round(analytics.p5x6.maxMiss1Pay)}</span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  全中收 <span className="text-amber-300 font-bold">${Math.round(analytics.p5x6.allHitPay).toLocaleString()}</span>
+                </div>
+                <div
+                  className={`text-[11px] font-black pt-1 border-t border-slate-800 ${
+                    analytics.p5x6.evProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  預期淨利 {analytics.p5x6.evProfit >= 0 ? '+' : ''}${Math.round(analytics.p5x6.evProfit)} (EV{' '}
+                  {analytics.p5x6.roiPct >= 0 ? '+' : ''}
+                  {analytics.p5x6.roiPct.toFixed(1)}%)
+                </div>
+              </div>
+            )}
+
+            {analytics.p5x16 && (
+              <div className="bg-[#121826] border border-amber-500/35 rounded-2xl p-3 space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-black text-amber-300">5 串 16（容許錯 2 關）</span>
+                  <span className="text-slate-400">本 ${analytics.p5x16.totalStake}</span>
+                </div>
+                <div className="text-base font-black text-slate-100">
+                  中 ≥3 關 <span className="text-amber-300">{analytics.p5x16.hitProbPct.toFixed(1)}%</span>
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  20 飛正利潤機率實測 <span className="text-amber-200 font-bold">89–95%</span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  全中收 <span className="text-amber-300 font-bold">${Math.round(analytics.p5x16.allHitPay).toLocaleString()}</span>
+                </div>
+                <div
+                  className={`text-[11px] font-black pt-1 border-t border-slate-800 ${
+                    analytics.p5x16.evProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  預期淨利 {analytics.p5x16.evProfit >= 0 ? '+' : ''}${Math.round(analytics.p5x16.evProfit)} (EV{' '}
+                  {analytics.p5x16.roiPct >= 0 ? '+' : ''}
+                  {analytics.p5x16.roiPct.toFixed(1)}%)
+                </div>
+              </div>
+            )}
+
+            <div className="bg-[#121826] border border-sky-500/35 rounded-2xl p-3 space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-black text-sky-300">{analytics.allInLabel}（刀仔鋸大樹）</span>
+                <span className="text-slate-400">本 ${stakePerLine}</span>
+              </div>
+              <div className="text-base font-black text-slate-100">
+                全中機率 <span className="text-sky-300">{analytics.pAll.toFixed(1)}%</span>
+              </div>
+              <div className="text-[11px] text-slate-300">
+                全中派彩 <span className="text-sky-200 font-bold">${Math.round(analytics.allInMaxPay).toLocaleString()}</span>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                實戰建議配合頭 4 全中派彩快
+              </div>
+              <div
+                className={`text-[11px] font-black pt-1 border-t border-slate-800 ${
+                  analytics.allInEvProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                預期淨利 {analytics.allInEvProfit >= 0 ? '+' : ''}${Math.round(analytics.allInEvProfit)} (EV{' '}
+                {analytics.allInRoi >= 0 ? '+' : ''}
+                {analytics.allInRoi.toFixed(1)}%)
+              </div>
+            </div>
+
+            <div className="bg-[#121826] border border-slate-700 rounded-2xl p-3 space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-black text-slate-200">單場平注（{analytics.n} 場）</span>
+                <span className="text-slate-400">本 ${analytics.singleStake}</span>
+              </div>
+              <div className="text-base font-black text-slate-100">
+                均場校準 <span className="text-emerald-300">{analytics.avgSingleWr.toFixed(1)}%</span>
+              </div>
+              <div className="text-[11px] text-slate-300">
+                最穩回撤控制（20 飛 99% 正利）
+              </div>
+              <div className="text-[11px] text-slate-400">
+                可做主注＋5 串 6 做副攻
+              </div>
+              <div
+                className={`text-[11px] font-black pt-1 border-t border-slate-800 ${
+                  analytics.singleEvProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                預期淨利 {analytics.singleEvProfit >= 0 ? '+' : ''}${Math.round(analytics.singleEvProfit)} (EV{' '}
+                {analytics.singleRoi >= 0 ? '+' : ''}
+                {analytics.singleRoi.toFixed(1)}%)
+              </div>
+            </div>
+          </div>
+
+          {/* Cash-Out Ladder Card (only for full 5-leg slip) */}
+          {analytics.cashoutLadder && (
+            <div className="bg-[#121826] border border-violet-500/35 rounded-2xl p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-black text-violet-200 inline-flex items-center gap-1.5">
+                  <Zap className="w-4 h-4 text-violet-400" />
+                  派彩快時間階梯（Cash-Out 策略模擬）
+                </div>
+                <span className="text-[11px] text-slate-300 num">
+                  頭 4 關全中機率：<b className="text-violet-300">{analytics.cashoutLadder.probFirst4WinPct.toFixed(1)}%</b>
+                </span>
+              </div>
+              <div className="text-xs text-slate-200 font-bold">{analytics.cashoutLadder.label}</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="bg-[#0a0e17] border border-emerald-500/30 rounded-xl p-2.5">
+                  <div className="text-emerald-300 font-black">✅ 頭 4 關全中（4W-0L）鎖利建議</div>
+                  <div className="text-slate-300 mt-1 num">
+                    5 串 6 第 5 關前預計派彩快：<b className="text-emerald-200">${Math.round(analytics.cashoutLadder.est5x6Co4wPay).toLocaleString()}</b>（本 ${stakePerLine * 6}）
+                  </div>
+                  <div className="text-slate-400 mt-0.5 num">
+                    5 串 1 預計派彩快：<b className="text-sky-200">${Math.round(analytics.cashoutLadder.est5x1Co4wPay).toLocaleString()}</b>（本 ${stakePerLine} · 按馬會 88% 折算）
+                  </div>
+                </div>
+                <div className="bg-[#0a0e17] border border-amber-500/30 rounded-xl p-2.5">
+                  <div className="text-amber-300 font-black">⚠️ 3 勝 1 負（3W-1L）紀律提醒</div>
+                  <div className="text-slate-300 mt-1 leading-relaxed">
+                    實測 2,000 次模擬顯示：因為你第 5 關係 <b className="text-amber-200">{selectedLegs[4].calibrated_win_prob_pct.toFixed(0)}% 優勢場</b>，3 勝 1 負時交 12% 抽水派彩快止損會令總 ROI 跌超過一半；<b>頭 4 全中先派彩快鎖利，3 勝 1 負寧願博到底</b>！
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Recommended Legs List (Chronological Early -> Late!) */}
+          <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-slate-100 inline-flex items-center gap-1.5">
+                <Flame className="w-4 h-4 text-amber-400" />
+                系統精選 {selectedLegs.length} 關（已按開波時間 由早 → 晚 排列）
+              </h3>
+              <span className="text-[11px] text-slate-400">
+                唔鍾意邊場直接撳「✕ 飛走」，即刻自動從後備席補入下一高分場！
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {selectedLegs.map((m, idx) => {
+                const isPinned = pinnedIds.includes(m.id);
+                return (
+                  <div
+                    key={m.id}
+                    className={`rounded-xl p-3 border transition ${
+                      m.is_trifecta
+                        ? 'bg-gradient-to-r from-amber-500/10 via-[#0a0e17] to-[#0a0e17] border-amber-400/45'
+                        : 'bg-[#0a0e17] border-slate-800'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-black ${
+                            idx === 0
+                              ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
+                              : idx === 4
+                              ? 'bg-violet-500/20 text-violet-200 border border-violet-400/40'
+                              : 'bg-slate-800 text-slate-300 border border-slate-700'
+                          }`}
+                        >
+                          {getRoleBadge(idx, selectedLegs.length)}
+                        </span>
+                        <span className="text-slate-300 font-bold">{m.league}</span>
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 num font-bold">
+                          <Clock className="w-3 h-3 text-emerald-400" />
+                          {m.match_date} {m.kickoff_time || '待補時間'}
+                        </span>
+                        {m.cycle_code && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-black border ${
+                              m.cycle_code === 'A'
+                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                : 'bg-violet-500/15 text-violet-300 border-violet-500/40'
+                            }`}
+                          >
+                            {m.cycle_code}盤{m.league_streak >= 2 ? ` · 連${m.league_streak}` : ''}
+                          </span>
+                        )}
+                        {isPinned && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold">
+                            📌 手動鎖定
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSkip(m.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-[11px] font-black cursor-pointer touch-manipulation"
+                      >
+                        <X className="w-3.5 h-3.5" /> 飛走此場
+                      </button>
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-sm sm:text-base font-black text-slate-100">
+                        <span className={m.pick_side === 'HOME' ? 'text-emerald-300' : 'text-slate-200'}>
+                          {m.home_team}
+                        </span>
+                        <span className="text-slate-500 text-xs mx-1.5">vs</span>
+                        <span className={m.pick_side === 'AWAY' ? 'text-emerald-300' : 'text-slate-200'}>
+                          {m.away_team}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-black border ${
+                            m.is_trifecta
+                              ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                              : m.tier_code === 'AI_STRONG'
+                              ? 'bg-purple-500/20 text-purple-200 border-purple-400/50'
+                              : 'bg-emerald-500/15 text-emerald-200 border-emerald-400/40'
+                          }`}
+                        >
+                          {m.tier_label}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-xs font-black num">
+                          買{m.pick_side === 'HOME' ? '主' : '客'} [{m.pick_line}] @{m.pick_odds.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400 num">
+                      <span>
+                        🎯 新：{m.new_rec === 'HOME' ? '主' : m.new_rec === 'AWAY' ? '客' : '觀望'} {m.new_prob_pct.toFixed(1)}%
+                      </span>
+                      <span>·</span>
+                      <span>
+                        🔄 舊：{m.old_rec === 'HOME' ? '主' : m.old_rec === 'AWAY' ? '客' : '觀望'} {m.old_prob_pct.toFixed(1)}%
+                      </span>
+                      <span>·</span>
+                      <span className="text-purple-300 font-bold">
+                        🧠 AI：{m.ai_rec === 'HOME' ? '主' : m.ai_rec === 'AWAY' ? '客' : '觀望'} {m.ai_prob_pct.toFixed(1)}%
+                      </span>
+                      <span>·</span>
+                      <span className="text-emerald-300 font-bold">
+                        實戰校準 {m.calibrated_win_prob_pct.toFixed(0)}%
+                      </span>
+                      <span>·</span>
+                      <span>HMM 穩定 {m.hmm_conf_pct.toFixed(0)}%</span>
+                      {m.is_quarter_ball && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
+                          雙盤
+                        </span>
+                      )}
+                      {m.just_switched && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                          ⚠️ 剛轉盤
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Runner-Up Bench (Click to swap/pin into slip!) */}
+      {benchPool.length > 0 && (
+        <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-black text-slate-200">
+              📋 達標後備席（{benchPool.length} 場 · 撳「補入」即刻手動鎖定入飛單）
+            </h3>
+          </div>
+          <div className="space-y-1.5">
+            {benchPool.map((b) => (
+              <div
+                key={b.id}
+                className="bg-[#0a0e17] border border-slate-800/90 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
+                    <span>{b.league}</span>
+                    <span className="num">
+                      · {b.match_date} {b.kickoff_time || ''}
+                    </span>
+                    <span className="text-amber-300 font-bold">{b.tier_label}</span>
+                  </div>
+                  <div className="font-bold text-slate-200 mt-0.5">
+                    {b.home_team} vs {b.away_team}
+                    <span className="ml-2 text-emerald-300 num">
+                      買{b.pick_side === 'HOME' ? '主' : '客'} [{b.pick_line}] @{b.pick_odds.toFixed(2)}
+                    </span>
+                    <span className="ml-2 text-[11px] text-purple-300 num">AI {b.ai_prob_pct.toFixed(1)}%</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handlePinBench(b.id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold cursor-pointer touch-manipulation"
+                >
+                  <Plus className="w-3.5 h-3.5" /> 補入飛單
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Skipped ("已飛走") Restore Bar */}
+      {skippedItems.length > 0 && (
+        <div className="bg-[#121826] border border-rose-500/30 rounded-2xl p-3.5 space-y-2">
+          <div className="text-xs font-bold text-rose-200">
+            已飛走場次（{skippedItems.length} 場 · 可隨時還原）
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {skippedItems.map((sk) => (
+              <button
+                key={sk.id}
+                type="button"
+                onClick={() => handleRestore(sk.id)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0a0e17] border border-slate-700 hover:border-emerald-400/50 text-slate-300 hover:text-emerald-200 text-[11px] font-bold cursor-pointer touch-manipulation"
+              >
+                <RotateCcw className="w-3 h-3" /> {sk.home_team} vs {sk.away_team}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Transparent Filtered-Out Section (Why other pending upcoming matches were NOT picked!) */}
+      {rejectedPool.length > 0 && (
+        <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5 space-y-2">
+          <button
+            type="button"
+            onClick={() => setShowFilteredOut((v) => !v)}
+            className="block w-full text-left text-xs font-bold text-slate-400 hover:text-slate-200 cursor-pointer touch-manipulation"
+          >
+            {showFilteredOut ? '▾' : '▸'} 🚫 系統已自動剔除 {rejectedPool.length} 場未達標未開波賽事（按此查看剔除原因：唱反調／觀望／超高水）
+          </button>
+          {showFilteredOut && (
+            <div className="space-y-1.5 pt-1">
+              {rejectedPool.map(({ item, reason }) => (
+                <div
+                  key={item.id}
+                  className="bg-[#0a0e17] border border-slate-800/80 rounded-xl px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div>
+                    <span className="text-slate-400">
+                      {item.league} · <span className="num">{item.match_date} {item.kickoff_time || ''}</span>
+                    </span>
+                    <div className="font-bold text-slate-300 mt-0.5">
+                      {item.home_team} vs {item.away_team}{' '}
+                      <span className="num text-slate-400">
+                        [{item.home_line}]@{item.home_odds.toFixed(2)} / @{item.away_odds.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-md bg-rose-500/10 border border-rose-500/30 text-rose-300 text-[10px] font-bold">
+                    {reason}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

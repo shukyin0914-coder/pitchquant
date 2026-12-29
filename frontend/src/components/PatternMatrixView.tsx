@@ -11,6 +11,7 @@ import {
   ImagePlus,
   Search,
   Sparkles,
+  Target,
   Trash2,
   Trophy,
 } from 'lucide-react';
@@ -39,6 +40,9 @@ const GoldenPairsView = lazy(() =>
 const PredictionScoreboardView = lazy(() =>
   import('./PredictionScoreboardView').then((m) => ({ default: m.PredictionScoreboardView }))
 );
+const ParlayPickerView = lazy(() =>
+  import('./ParlayPickerView').then((m) => ({ default: m.ParlayPickerView }))
+);
 
 const ALL_LINES_OPTIONS = [
   '0', '0/-0.5', '0/+0.5', '-0.5', '+0.5', '-0.5/-1', '+0.5/+1',
@@ -48,7 +52,7 @@ const ALL_LINES_OPTIONS = [
 
 const GEMINI_KEY_STORAGE = 'pq_gemini_api_key';
 
-type ModeTab = 'ask' | 'golden' | 'pending' | 'scoreboard' | 'matrix' | 'upload';
+type ModeTab = 'ask' | 'parlay5' | 'golden' | 'pending' | 'scoreboard' | 'matrix' | 'upload';
 
 const AbCodeBadge: React.FC<{ code: string | null | undefined; size?: 'sm' | 'md' }> = ({
   code,
@@ -196,7 +200,7 @@ export const PatternMatrixView: React.FC = () => {
   const [mode, setModeState] = useState<ModeTab>(() => {
     try {
       const saved = sessionStorage.getItem('pq_pattern_mode') as ModeTab | null;
-      const valid: ModeTab[] = ['ask', 'golden', 'pending', 'scoreboard', 'matrix', 'upload'];
+      const valid: ModeTab[] = ['ask', 'parlay5', 'golden', 'pending', 'scoreboard', 'matrix', 'upload'];
       return saved && valid.includes(saved) ? saved : 'ask';
     } catch {
       return 'ask';
@@ -1112,20 +1116,23 @@ export const PatternMatrixView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* Top 6-Mode Switcher (3x2 clean grid on mobile, 6-col on desktop) */}
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
+      {/* Top 7-Mode Switcher (4+3 clean grid on mobile, 7-col on desktop; daily drivers on Row 1!) */}
+      <div className="grid grid-cols-4 sm:grid-cols-7 gap-1 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
         {[
           { id: 'ask', label: '問圖分析', icon: Camera },
-          { id: 'golden', label: '黃金/密碼表', icon: Trophy },
+          { id: 'parlay5', label: '5關精選', icon: Target },
           { id: 'pending', label: pendingCount > 0 ? `待補(${pendingCount})` : '待補錄', icon: Clock },
           { id: 'scoreboard', label: '實戰戰績', icon: BarChart3 },
+          { id: 'golden', label: '黃金密碼', icon: Trophy },
           { id: 'matrix', label: '盤路大表', icon: Grid3X3 },
           { id: 'upload', label: '上傳入庫', icon: ImagePlus },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = mode === tab.id;
           const activeCls =
-            tab.id === 'golden'
+            tab.id === 'parlay5'
+              ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60'
+              : tab.id === 'golden'
               ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
               : tab.id === 'scoreboard'
               ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
@@ -1146,6 +1153,17 @@ export const PatternMatrixView: React.FC = () => {
           );
         })}
       </div>
+
+      {/* ================= MODE: 5-LEG TOP PICKS & CASH-OUT LADDER (UNSTARTED PENDING ONLY) ================= */}
+      {mode === 'parlay5' && (
+        <Suspense fallback={<div className="py-12 text-center text-xs text-slate-400">正在計算最佳 5 關精選組合...</div>}>
+          <ParlayPickerView
+            refreshSignal={boardRefreshTick}
+            onGoToPending={() => setMode('pending')}
+            onGoToAsk={() => setMode('ask')}
+          />
+        </Suspense>
+      )}
 
       {/* ================= MODE: DAILY LIVE PREDICTION SCOREBOARD ================= */}
       {mode === 'scoreboard' && (
@@ -2394,6 +2412,15 @@ export const PatternMatrixView: React.FC = () => {
             <div>
               <h2 className="text-base font-black text-slate-100 inline-flex items-center gap-2">
                 <Clock className="w-5 h-5 text-amber-400" /> 待補錄 ({pendingCount})
+                {pendingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMode('parlay5')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-black cursor-pointer touch-manipulation"
+                  >
+                    <Target className="w-3.5 h-3.5" /> 自動揀 5 關 →
+                  </button>
+                )}
                 {effectivePendingLeague !== 'ALL' && (
                   <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-bold num">
                     {effectivePendingLeague} · {leagueScopedPending.length}場

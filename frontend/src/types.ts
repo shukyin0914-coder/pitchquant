@@ -1668,3 +1668,58 @@ export interface PatternDuplicatesCleanupResponse {
   logs_synced_settled?: number;
   total_removed: number;
 }
+
+export interface Parlay5Candidate {
+  id: number;
+  match_date: string;
+  kickoff_time: string | null;
+  has_kickoff_time: boolean;
+  kickoff_sort_key: string;
+  kickoff_epoch_ms: number | null;
+  minutes_to_kickoff: number | null;
+  league: string;
+  home_team: string;
+  away_team: string;
+  home_line: string;
+  home_odds: number;
+  away_line: string;
+  away_odds: number;
+  pick_side: 'HOME' | 'AWAY' | 'NEUTRAL';
+  pick_team: string | null;
+  pick_line: string;
+  pick_odds: number;
+  is_quarter_ball: boolean;
+  tier_code: 'TRIFECTA' | 'AI_STRONG' | 'BOTH_AGREE' | 'DISAGREE' | 'WEAK';
+  tier_label: string;
+  reject_reason: string | null;
+  is_trifecta: boolean;
+  both_agree: boolean;
+  disagree: boolean;
+  cycle_code: 'A' | 'B' | null;
+  league_streak: number;
+  league_stay_rate_pct: number;
+  just_switched: boolean;
+  hmm_conf_pct: number;
+  new_rec: string;
+  new_prob_pct: number;
+  new_pair_samples: number;
+  old_rec: string;
+  old_prob_pct: number;
+  ai_rec: string;
+  ai_prob_pct: number;
+  calibrated_win_prob_pct: number;
+  implied_fair_prob_pct: number;
+  quality_score: number;
+}
+
+export interface Parlay5Response {
+  generated_at_hk: string;
+  total_pending_in_db: number;
+  started_excluded_count: number;
+  upcoming_total: number;
+  trifecta_count: number;
+  ai_eligible_count: number;
+  agree_eligible_count: number;
+  disagree_count: number;
+  candidates: Parlay5Candidate[];
+}

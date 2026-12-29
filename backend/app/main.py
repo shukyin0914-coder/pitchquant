@@ -55,6 +55,7 @@ from .pattern_matrix import (
     delete_prediction_log,
     export_full_backup_json,
     export_pattern_matrix_csv,
+    get_parlay5_recommendations,
     get_pattern_record_compare,
     get_prediction_scoreboard,
     list_pattern_records,
@@ -1066,6 +1067,11 @@ def get_pattern_duplicates() -> Dict[str, Any]:
 @app.post("/api/patterns/duplicates/cleanup")
 def run_pattern_duplicates_cleanup() -> Dict[str, Any]:
     return cleanup_duplicate_pattern_records()
+
+
+@app.get("/api/patterns/parlay5")
+def get_pattern_parlay5() -> Dict[str, Any]:
+    return get_parlay5_recommendations()
 
 
 @app.delete("/api/patterns/records/{record_id}")
