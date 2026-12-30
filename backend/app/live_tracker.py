@@ -1191,6 +1191,7 @@ def _enrich_tickets_with_live_scores(
 
     for tk in tickets:
         win_cnt = half_cnt = loss_cnt = pre_cnt = unmatched_cnt = live_cnt = ft_cnt = 0
+        ticket_created_hk = _parse_created_at_hk(tk.get("created_at"))
         for leg in tk.get("legs") or []:
             lid = int(leg["id"])
             db_rec = db_match_by_leg_id.get(lid)
@@ -1327,6 +1328,17 @@ def _enrich_tickets_with_live_scores(
                     ft_cnt += 1
                 else:
                     ko_dt = _parse_sort_key_hk(kickoff_sort_key)
+                    # Guard against off-by-1-day OCR date banner miss on non-ESPN leagues (e.g. UAE Pro League):
+                    # A newly uploaded pre-match slip (e.g. 12/30 09:23) CANNOT contain a PENDING match whose
+                    # kickoff supposedly ended 12+ hours BEFORE the user even bought/uploaded the slip (12/29 20:55)!
+                    if ko_dt and ticket_created_hk and ko_dt < ticket_created_hk - timedelta(hours=3):
+                        for _ in range(2):
+                            ko_dt = ko_dt + timedelta(days=1)
+                            if ko_dt >= ticket_created_hk - timedelta(hours=2):
+                                break
+                        kickoff_hk = ko_dt.strftime("%m/%d %H:%M")
+                        kickoff_sort_key = ko_dt.strftime("%Y-%m-%d %H:%M")
+
                     if ko_dt and now_hk < ko_dt:
                         st_code = "PRE"
                         clk = None

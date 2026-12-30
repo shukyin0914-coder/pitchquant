@@ -291,19 +291,66 @@ def _extract_date_banners(texts: List[Dict[str, Any]]) -> Tuple[List[Tuple[float
     return dedup_banners, fallback
 
 
+def _extract_footer_update_dt(texts: List[Dict[str, Any]]) -> Optional[Any]:
+    """Parse HKJC bottom footer timestamp (e.g. '更新時間 29/12/2026 22:15') as HK timezone datetime."""
+    from datetime import datetime, timedelta, timezone
+
+    hk_tz = timezone(timedelta(hours=8))
+    footer_date: Optional[str] = None
+    footer_time: Optional[str] = None
+    for t in texts:
+        txt = str(t.get("text") or "")
+        y = float(t.get("y") or 0.0)
+        if "更新" not in txt and y < 0.86:
+            continue
+        ds = _parse_date_str(txt)
+        if ds and footer_date is None:
+            footer_date = ds
+        if footer_time is None:
+            m_ft = re.search(r"(?<!\d)(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)", txt)
+            if m_ft:
+                fh, fm = int(m_ft.group(1)), int(m_ft.group(2))
+                if 0 <= fh <= 23 and 0 <= fm <= 59:
+                    footer_time = f"{fh:02d}:{fm:02d}"
+    if not footer_date:
+        return None
+    try:
+        if footer_time:
+            return datetime.strptime(f"{footer_date} {footer_time}", "%Y-%m-%d %H:%M").replace(tzinfo=hk_tz)
+        return datetime.strptime(f"{footer_date} 00:00", "%Y-%m-%d %H:%M").replace(tzinfo=hk_tz)
+    except Exception:
+        return None
+
+
 def _resolve_match_date_for_y(
     odds_y: float,
     banners: List[Tuple[float, str]],
     fallback_date: str,
-) -> str:
-    """Assign each match row the nearest HKJC date banner strictly ABOVE it."""
-    chosen = fallback_date
+) -> Tuple[str, bool]:
+    """
+    Assign each match row the nearest HKJC date banner strictly ABOVE it.
+    Returns (iso_date, has_explicit_banner_above).
+    If a row sits ABOVE the very first visible date banner (e.g. scrolled halfway past yesterday's banner),
+    infers (first_banner - 1 day) rather than wrongly borrowing the later banner below!
+    """
+    from datetime import datetime, timedelta
+
+    chosen: Optional[str] = None
     for by, bds in banners:
         if by < odds_y - 0.005:
             chosen = bds
         else:
             break
-    return chosen
+    if chosen is not None:
+        return chosen, True
+    if banners:
+        # Row sits ABOVE the first visible date banner -> belongs to the day immediately before that banner!
+        try:
+            d0 = datetime.strptime(banners[0][1], "%Y-%m-%d")
+            return (d0 - timedelta(days=1)).strftime("%Y-%m-%d"), False
+        except Exception:
+            pass
+    return fallback_date, False
 
 
 def _parse_date_from_texts(texts: List[Dict[str, Any]]) -> str:
@@ -544,6 +591,7 @@ def parse_hkjc_from_ocr_payload(
     green_grid: List[List[int]] = raw.get("green_grid", [])
 
     date_banners, fallback_date = _extract_date_banners(texts)
+    footer_update_dt = _extract_footer_update_dt(texts)
 
     # Dynamically detect list header ("主" / "客") and footer ("更新時間" / "加入注項")
     # so cropped screenshots or different aspect ratios also parse cleanly!
@@ -626,7 +674,7 @@ def parse_hkjc_from_ocr_payload(
     records: List[Dict[str, Any]] = []
     for idx, (odds_y, h_odds, a_odds) in enumerate(anchors):
         # Assign this match the nearest HKJC date banner strictly ABOVE it (handles midnight-spanning screenshots!)
-        row_match_date = _resolve_match_date_for_y(odds_y, date_banners, fallback_date)
+        row_match_date, has_banner_above = _resolve_match_date_for_y(odds_y, date_banners, fallback_date)
 
         y_top = max(y_min, odds_y - row_step * 0.48)
         # Allow slightly deeper bottom reach (0.66 * row_step) so bottom-left kickoff time ("23:35" / "02:00") is never clipped!
@@ -773,6 +821,21 @@ def parse_hkjc_from_ocr_payload(
             # Do NOT count unrecognized / unmarked OR draw/push (-) rows into database!
             if result not in {"HOME_WIN", "AWAY_WIN"}:
                 continue
+
+        # Upcoming pre-match screenshot guard: when NO explicit date banner sat above this match
+        # (so it fell back to the bottom '更新時間' date, e.g. 29/12 22:15), an upcoming match whose
+        # kickoff_time (e.g. 20:55) is already >45 min BEFORE that screenshot timestamp must be next day (30/12)!
+        if not expect_annotations and not has_banner_above and kickoff and not date_banners:
+            from datetime import datetime as _dt_g, timedelta as _td_g, timezone as _tz_g
+
+            hk_tz_g = _tz_g(_td_g(hours=8))
+            ref_dt_g = footer_update_dt or _dt_g.now(hk_tz_g)
+            try:
+                ko_dt_g = _dt_g.strptime(f"{row_match_date} {kickoff}", "%Y-%m-%d %H:%M").replace(tzinfo=hk_tz_g)
+                if ko_dt_g < ref_dt_g - _td_g(minutes=45):
+                    row_match_date = (ko_dt_g + _td_g(days=1)).strftime("%Y-%m-%d")
+            except Exception:
+                pass
 
         records.append(
             {
