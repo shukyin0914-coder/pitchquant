@@ -59,9 +59,16 @@ interface SlipAnalytics {
   } | null;
   cashoutLadder: {
     gapMins: number | null;
+    gap34Mins: number | null;
     status: 'PERFECT' | 'TIGHT' | 'CLASH' | 'UNKNOWN';
     label: string;
+    probFirst3WinPct: number;
     probFirst4WinPct: number;
+    first4AvgWrPct: number;
+    leg5WrPct: number;
+    frontTrifectaCount: number;
+    frontLoadedOptimal: boolean;
+    frontLoadedLabel: string;
     est5x6Co4wPay: number;
     est5x1Co4wPay: number;
     rawProd4: number;
@@ -202,8 +209,10 @@ function computeSlipAnalytics(
 
   let cashoutLadder: SlipAnalytics['cashoutLadder'] = null;
   if (n === 5) {
+    const t3 = legs[2].kickoff_epoch_ms;
     const t4 = legs[3].kickoff_epoch_ms;
     const t5 = legs[4].kickoff_epoch_ms;
+    const gap34Mins = t3 && t4 ? Math.round((t4 - t3) / 60000) : null;
     const gapMins = t4 && t5 ? Math.round((t5 - t4) / 60000) : null;
     const status =
       gapMins === null
@@ -222,7 +231,16 @@ function computeSlipAnalytics(
         ? `🟠 尾兩關撞開波時間（間隔 ${formatMinsGap(gapMins ?? 0)}），難做賽前派彩快；可撳「✕ 飛走」換較遲開波場次`
         : '⚪ 部分場次缺開波時間，請先確認時間順序';
 
+    const probFirst3WinPct = probs[0] * probs[1] * probs[2] * 100;
     const probFirst4WinPct = probs[0] * probs[1] * probs[2] * probs[3] * 100;
+    const first4AvgWrPct = ((probs[0] + probs[1] + probs[2] + probs[3]) / 4) * 100;
+    const leg5WrPct = probs[4] * 100;
+    const frontTrifectaCount = legs.slice(0, 4).filter((x) => x.is_trifecta).length;
+    const frontLoadedOptimal = first4AvgWrPct >= leg5WrPct - 0.5;
+    const frontLoadedLabel = frontLoadedOptimal
+      ? `✅ 強膽已擺頭：頭 4 關均勝 ${first4AvgWrPct.toFixed(1)}% ≥ 尾關 ${leg5WrPct.toFixed(1)}%（頭 4 關含 ${frontTrifectaCount} 場三合一），最大機會直接派彩快！`
+      : `💡 強膽開波偏遲：尾關 ${leg5WrPct.toFixed(1)}% 高於頭 4 均勝 ${first4AvgWrPct.toFixed(1)}%（實戰開波時間無法對調，可「✕ 飛走」較弱早場調整）`;
+
     const g4 = mults[0] * mults[1] * mults[2] * mults[3];
     const rawProd4 = rawOdds[0] * rawOdds[1] * rawOdds[2] * rawOdds[3];
     const pending3s = combinations([0, 1, 2, 3], 3).reduce(
@@ -234,9 +252,16 @@ function computeSlipAnalytics(
     const est5x1Co4wPay = g4 * CO_FACTOR * st;
     cashoutLadder = {
       gapMins,
+      gap34Mins,
       status,
       label,
+      probFirst3WinPct,
       probFirst4WinPct,
+      first4AvgWrPct,
+      leg5WrPct,
+      frontTrifectaCount,
+      frontLoadedOptimal,
+      frontLoadedLabel,
       est5x6Co4wPay,
       est5x1Co4wPay,
       rawProd4,
@@ -294,6 +319,95 @@ function formatMinsGap(mins: number): string {
   return `${h} 小時 ${m} 分鐘`;
 }
 
+/**
+ * Cash-Out Front-Load Optimizer:
+ * Given pinned legs + eligible ranked pool, searches valid 5-leg combinations (strictly obeying
+ * maxPerLeague & preserving overall ticket quality) to place the HIGHEST-CONFIDENCE matches
+ * (🔥 三合一 / highest calibrated WR) into earlier kickoffs (#1–#4) with a clean Cash-Out window
+ * before Leg #5, maximizing P(頭4關全中) so the user can directly Cash-Out!
+ */
+function pickBestFrontLoaded5(
+  pinnedLegs: Parlay5Candidate[],
+  candidatePool: Parlay5Candidate[],
+  maxPerLeague: number,
+  baselineAvgQuality: number
+): Parlay5Candidate[] | null {
+  const need = 5 - pinnedLegs.length;
+  if (need <= 0) return pinnedLegs.slice(0, 5);
+  const pinnedIds = new Set(pinnedLegs.map((x) => x.id));
+  const avail = candidatePool.filter((c) => !pinnedIds.has(c.id)).slice(0, 14);
+  if (avail.length < need) return null;
+
+  const combos = combinations(avail, need);
+  let bestLegs: Parlay5Candidate[] | null = null;
+  let bestScore = -Infinity;
+
+  for (const picked of combos) {
+    const five = [...pinnedLegs, ...picked];
+    // Enforce league diversification strictly
+    const lgCounts: Record<string, number> = {};
+    let lgOk = true;
+    for (const item of five) {
+      const cnt = (lgCounts[item.league] || 0) + 1;
+      if (cnt > maxPerLeague) {
+        lgOk = false;
+        break;
+      }
+      lgCounts[item.league] = cnt;
+    }
+    if (!lgOk) continue;
+
+    // Never sacrifice real overall ticket quality just to chase timing
+    const avgQ = five.reduce((s, x) => s + x.quality_score, 0) / 5;
+    if (avgQ < baselineAvgQuality - 6.0) continue;
+
+    // Sort chronologically (early -> late) to measure real Cash-Out front-loading!
+    five.sort(
+      (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
+    );
+
+    const probs = five.map((l) => {
+      const pen = ((lgCounts[l.league] || 1) - 1) * 0.015;
+      return Math.max(0.42, Math.min(0.76, l.calibrated_win_prob_pct / 100 - pen));
+    });
+    const probFirst3 = probs[0] * probs[1] * probs[2] * 100;
+    const probFirst4 = probs[0] * probs[1] * probs[2] * probs[3] * 100;
+    const front4Avg = ((probs[0] + probs[1] + probs[2] + probs[3]) / 4) * 100;
+    const leg5P = probs[4] * 100;
+    const frontLoadEdge = front4Avg - leg5P; // positive = strongest legs naturally kick off FIRST!
+    const frontTrifectas = five.slice(0, 4).filter((x) => x.is_trifecta).length;
+    const first2Trifectas = five.slice(0, 2).filter((x) => x.is_trifecta).length;
+
+    const t3 = five[2].kickoff_epoch_ms;
+    const t4 = five[3].kickoff_epoch_ms;
+    const t5 = five[4].kickoff_epoch_ms;
+    const gap45 = t4 && t5 ? (t5 - t4) / 60000 : -1;
+    const gap34 = t3 && t4 ? (t4 - t3) / 60000 : -1;
+
+    let gapBonus = 0;
+    if (gap45 >= 120) gapBonus += 14.0;
+    else if (gap45 >= 60) gapBonus += 7.0;
+    else if (gap45 >= 30) gapBonus += 2.5;
+    if (gap34 >= 90) gapBonus += 2.0;
+
+    const score =
+      avgQ * 0.80 +
+      probFirst4 * 0.72 +
+      probFirst3 * 0.16 +
+      Math.max(-5.0, Math.min(10.0, frontLoadEdge * 0.65)) +
+      frontTrifectas * 2.0 +
+      first2Trifectas * 1.2 +
+      gapBonus;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestLegs = five;
+    }
+  }
+
+  return bestLegs;
+}
+
 export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   refreshSignal = 0,
   onGoToPending,
@@ -310,7 +424,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   const [maxOdds, setMaxOdds] = useState<number>(2.0);
   const [stakePerLine, setStakePerLine] = useState<number>(50);
   const [applyQuarterHaircut, setApplyQuarterHaircut] = useState<boolean>(true);
-  const [preferStaggered, setPreferStaggered] = useState<boolean>(false);
+  const [preferFrontLoaded, setPreferFrontLoaded] = useState<boolean>(true);
 
   // Interactive leg controls (strictly in-memory: browser reload or clicking 「重新整理」 ALWAYS restores skipped legs!)
   const [excludedIds, setExcludedIds] = useState<number[]>([]);
@@ -396,7 +510,6 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   // Select Combo A (Primary Top-5) AND Combo B (2nd distinct 5-leg combination when available!)
   const { combo1Legs, combo1Ids, combo2, activePoolCount, skippedItems } = useMemo(() => {
     const exclSet = new Set(excludedIds);
-    const pinSet = new Set(pinnedIds);
     const byId = new Map<number, Parlay5Candidate>();
     for (const c of data?.candidates || []) byId.set(c.id, c);
 
@@ -405,6 +518,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       .map((id) => byId.get(id))
       .filter((x): x is Parlay5Candidate => Boolean(x));
 
+    const pinnedValid: Parlay5Candidate[] = [];
     const chosen: Parlay5Candidate[] = [];
     const chosenIds = new Set<number>();
     const lgCounts: Record<string, number> = {};
@@ -415,13 +529,14 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       const item = byId.get(pid);
       if (!item || item.pick_side === 'NEUTRAL') continue;
       if (chosen.length < 5) {
+        pinnedValid.push(item);
         chosen.push(item);
         chosenIds.add(item.id);
         lgCounts[item.league] = (lgCounts[item.league] || 0) + 1;
       }
     }
 
-    // 2. Fill remaining slots from highest quality_score respecting maxPerLeague
+    // 2. Baseline pure highest-quality Top-5 respecting maxPerLeague
     const remainingRanked = activePool.filter((c) => !chosenIds.has(c.id));
     for (const c of remainingRanked) {
       if (chosen.length >= 5) break;
@@ -432,42 +547,23 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       lgCounts[c.league] = cnt + 1;
     }
 
-    // 3. Optional staggered Cash-Out optimization on Combo A
-    if (preferStaggered && chosen.length === 5) {
-      const sortedTmp = [...chosen].sort(
-        (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
-      );
-      const t4 = sortedTmp[3].kickoff_epoch_ms;
-      const t5 = sortedTmp[4].kickoff_epoch_ms;
-      const currentGap = t4 && t5 ? (t5 - t4) / 60000 : 0;
-      if (currentGap < 110 && t4) {
-        const swappable = chosen.filter((x) => !pinSet.has(x.id)).sort((a, b) => a.quality_score - b.quality_score);
-        const dropCand = swappable[0];
-        if (dropCand) {
-          const dropLgCounts = { ...lgCounts, [dropCand.league]: (lgCounts[dropCand.league] || 1) - 1 };
-          const laterAlt = remainingRanked.find((alt) => {
-            if (chosenIds.has(alt.id)) return false;
-            if ((dropLgCounts[alt.league] || 0) >= maxPerLeague) return false;
-            if (!alt.kickoff_epoch_ms) return false;
-            if ((alt.kickoff_epoch_ms - t4) / 60000 < 110) return false;
-            return alt.quality_score >= dropCand.quality_score - 6.0;
-          });
-          if (laterAlt) {
-            const idxDrop = chosen.findIndex((x) => x.id === dropCand.id);
-            if (idxDrop >= 0) {
-              chosen.splice(idxDrop, 1, laterAlt);
-              chosenIds.delete(dropCand.id);
-              chosenIds.add(laterAlt.id);
-            }
-          }
-        }
+    // 3. Cash-Out Front-Load Optimization (強膽擺頭·派彩快優先):
+    //    Maximizes P(頭4關全中) by placing highest-confidence matches into earlier kickoffs
+    //    with a clean Cash-Out window before Leg #5 while preserving top overall quality!
+    let finalCombo1 = chosen;
+    if (preferFrontLoaded && chosen.length === 5 && remainingRanked.length >= 5 - pinnedValid.length + 1) {
+      const baseAvgQ = chosen.reduce((s, x) => s + x.quality_score, 0) / 5;
+      const opt1 = pickBestFrontLoaded5(pinnedValid, activePool, maxPerLeague, baseAvgQ);
+      if (opt1 && opt1.length === 5) {
+        finalCombo1 = opt1;
       }
     }
 
     // Strictly sort Combo A chronologically (早場 → 尾場)
-    chosen.sort(
+    finalCombo1 = [...finalCombo1].sort(
       (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
     );
+    const finalCombo1Ids = new Set(finalCombo1.map((x) => x.id));
 
     // Build Combo B (2nd distinct 5-leg ticket) ONLY if Combo A is full (5 legs) AND unused eligible matches exist!
     let c2Out: {
@@ -478,9 +574,9 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       isFullyIndependent: boolean;
     } | null = null;
 
-    if (chosen.length === 5) {
-      const unusedEligible = activePool.filter((c) => !chosenIds.has(c.id));
-      const c2Legs: Parlay5Candidate[] = [];
+    if (finalCombo1.length === 5) {
+      const unusedEligible = activePool.filter((c) => !finalCombo1Ids.has(c.id));
+      let c2Legs: Parlay5Candidate[] = [];
       const c2Ids = new Set<number>();
       const c2LgCounts: Record<string, number> = {};
 
@@ -495,50 +591,64 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       }
 
       const uniqueCount = c2Legs.length;
-      if (uniqueCount >= 1) {
-        // Step 2: If 1..4 new matches, fill remaining slots with highest-confidence core anchors from Combo A
-        if (c2Legs.length < 5) {
-          const coreAnchors = [...chosen].sort(
-            (a, b) =>
+      if (uniqueCount === 5 && preferFrontLoaded && unusedEligible.length >= 6) {
+        // Optimize independent Combo B for front-loaded Cash-Out too!
+        const baseQ2 = c2Legs.reduce((s, x) => s + x.quality_score, 0) / 5;
+        const opt2 = pickBestFrontLoaded5([], unusedEligible, maxPerLeague, baseQ2);
+        if (opt2 && opt2.length === 5) {
+          c2Legs = opt2;
+          c2Ids.clear();
+          for (const x of c2Legs) c2Ids.add(x.id);
+        }
+      } else if (uniqueCount >= 1 && uniqueCount < 5) {
+        // Step 2: Fill remaining slots with highest-confidence EARLY core anchors from Combo A (so strong anchors front-load Combo B too!)
+        const coreAnchors = [...finalCombo1].sort((a, b) => {
+          if (preferFrontLoaded) {
+            return (
               (b.is_trifecta ? 1 : 0) - (a.is_trifecta ? 1 : 0) ||
-              b.quality_score - a.quality_score ||
-              a.kickoff_sort_key.localeCompare(b.kickoff_sort_key)
-          );
-          for (const anchor of coreAnchors) {
-            if (c2Legs.length >= 5) break;
-            if (c2Ids.has(anchor.id)) continue;
-            const cnt = c2LgCounts[anchor.league] || 0;
-            if (cnt >= maxPerLeague) continue;
-            c2Legs.push(anchor);
-            c2Ids.add(anchor.id);
-            c2LgCounts[anchor.league] = cnt + 1;
+              a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) ||
+              b.quality_score - a.quality_score
+            );
           }
-        }
-
-        // Only offer Combo B when it forms a complete valid 5-leg slip distinct from Combo A
-        if (c2Legs.length === 5) {
-          c2Legs.sort(
-            (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
+          return (
+            (b.is_trifecta ? 1 : 0) - (a.is_trifecta ? 1 : 0) ||
+            b.quality_score - a.quality_score ||
+            a.kickoff_sort_key.localeCompare(b.kickoff_sort_key)
           );
-          c2Out = {
-            legs: c2Legs,
-            ids: c2Ids,
-            uniqueCount,
-            sharedCount: 5 - uniqueCount,
-            isFullyIndependent: uniqueCount === 5,
-          };
+        });
+        for (const anchor of coreAnchors) {
+          if (c2Legs.length >= 5) break;
+          if (c2Ids.has(anchor.id)) continue;
+          const cnt = c2LgCounts[anchor.league] || 0;
+          if (cnt >= maxPerLeague) continue;
+          c2Legs.push(anchor);
+          c2Ids.add(anchor.id);
+          c2LgCounts[anchor.league] = cnt + 1;
         }
+      }
+
+      if (uniqueCount >= 1 && c2Legs.length === 5) {
+        c2Legs.sort(
+          (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
+        );
+        c2Out = {
+          legs: c2Legs,
+          ids: c2Ids,
+          uniqueCount,
+          sharedCount: 5 - uniqueCount,
+          isFullyIndependent: uniqueCount === 5,
+        };
       }
     }
 
     return {
-      combo1Legs: chosen,
-      combo1Ids: chosenIds,
+      combo1Legs: finalCombo1,
+      combo1Ids: finalCombo1Ids,
       combo2: c2Out,
       activePoolCount: activePool.length,
       skippedItems: skipped,
     };
-  }, [data, eligiblePool, excludedIds, pinnedIds, maxPerLeague, preferStaggered]);
+  }, [data, eligiblePool, excludedIds, pinnedIds, maxPerLeague, preferFrontLoaded]);
 
   const effectiveCombo: ComboSlot = activeCombo === 'B' && combo2 ? 'B' : 'A';
   const selectedLegs = effectiveCombo === 'B' && combo2 ? combo2.legs : combo1Legs;
@@ -607,11 +717,11 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
     }
   };
 
-  const getRoleBadge = (idx: number, total: number) => {
+  const getRoleBadge = (idx: number, total: number, isTri: boolean) => {
     if (total < 5) return `#${idx + 1}`;
-    if (idx === 0) return '#1 早場風向球';
+    if (idx === 0) return isTri ? '#1 早場頭號強膽' : '#1 早場風向球';
     if (idx === 4) return '#5 尾關派彩快位';
-    return `#${idx + 1}`;
+    return isTri ? `#${idx + 1} 前置強膽` : `#${idx + 1}`;
   };
 
   return (
@@ -625,7 +735,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
               5 關精選推薦（未開波待補錄）
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              基於 982 場零偷步實測引擎：自動剔除已開波、唱反調與觀望場，強制聯賽分散，支援「✕ 飛走」即時補位同派彩快階梯計算。
+              基於 982 場零偷步實測引擎：自動剔除已開波、唱反調與觀望場，強制聯賽分散，預設啟用「強膽擺頭」提高頭 4 全中直接派彩快機率。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -785,14 +895,15 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setPreferStaggered((v) => !v)}
+            onClick={() => setPreferFrontLoaded((v) => !v)}
+            title="自動揀選「最大信心強膽早開波（擺頭 1–4 關）＋ 第 5 關留時間窗」嘅 5 關組合，提高頭 4 全中直接派彩快機率"
             className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer touch-manipulation ${
-              preferStaggered
-                ? 'bg-violet-500/20 border-violet-400/50 text-violet-200'
+              preferFrontLoaded
+                ? 'bg-violet-500/20 border-violet-400/55 text-violet-200'
                 : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:text-slate-200'
             }`}
           >
-            ⏱️ 優先錯開尾關時間 {preferStaggered ? 'ON' : 'OFF'}
+            ⚡ 強膽擺頭·派彩快優先 {preferFrontLoaded ? 'ON' : 'OFF'}
           </button>
 
           <button
@@ -892,6 +1003,14 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
               <span>
                 均場 <b className="text-slate-100">{analyticsA.avgSingleWr.toFixed(1)}%</b>
               </span>
+              {analyticsA.cashoutLadder && (
+                <>
+                  <span className="text-slate-600">·</span>
+                  <span>
+                    頭4全中 <b className="text-violet-300">{analyticsA.cashoutLadder.probFirst4WinPct.toFixed(1)}%</b>
+                  </span>
+                </>
+              )}
             </div>
           </button>
 
@@ -939,6 +1058,14 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                 <span>
                   均場 <b className="text-slate-100">{analyticsB.avgSingleWr.toFixed(1)}%</b>
                 </span>
+                {analyticsB.cashoutLadder && (
+                  <>
+                    <span className="text-slate-600">·</span>
+                    <span>
+                      頭4全中 <b className="text-violet-300">{analyticsB.cashoutLadder.probFirst4WinPct.toFixed(1)}%</b>
+                    </span>
+                  </>
+                )}
               </div>
             </button>
           ) : (
@@ -1124,11 +1251,26 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-black text-violet-200 inline-flex items-center gap-1.5">
                   <Zap className="w-4 h-4 text-violet-400" />
-                  派彩快時間階梯（Cash-Out 策略模擬）
+                  派彩快時間階梯（強膽擺頭 Cash-Out 策略）
                 </div>
-                <span className="text-[11px] text-slate-300 num">
-                  頭 4 關全中機率：<b className="text-violet-300">{analytics.cashoutLadder.probFirst4WinPct.toFixed(1)}%</b>
-                </span>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300 num">
+                  <span>
+                    頭 3 全中：<b className="text-sky-300">{analytics.cashoutLadder.probFirst3WinPct.toFixed(1)}%</b>
+                  </span>
+                  <span>·</span>
+                  <span>
+                    頭 4 全中：<b className="text-violet-300">{analytics.cashoutLadder.probFirst4WinPct.toFixed(1)}%</b>
+                  </span>
+                </div>
+              </div>
+              <div
+                className={`text-[11px] font-bold px-2.5 py-1.5 rounded-xl border ${
+                  analytics.cashoutLadder.frontLoadedOptimal
+                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                    : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                }`}
+              >
+                {analytics.cashoutLadder.frontLoadedLabel}
               </div>
               <div className="text-xs text-slate-200 font-bold">{analytics.cashoutLadder.label}</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
@@ -1188,7 +1330,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                               : 'bg-slate-800 text-slate-300 border border-slate-700'
                           }`}
                         >
-                          {getRoleBadge(idx, selectedLegs.length)}
+                          {getRoleBadge(idx, selectedLegs.length, m.is_trifecta)}
                         </span>
                         <span className="text-slate-300 font-bold">{m.league}</span>
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 num font-bold">
