@@ -185,6 +185,22 @@ _EXTRA_ZH_TO_EN: Dict[str, List[str]] = {
     "阿爾納沙": ["al nassr"],
     "伊蒂哈德": ["al ittihad"],
     "吉達艾阿里": ["al ahli"],
+    "費薩里FC": ["al faisaly", "al-faisaly", "al faisaly fc"],
+    "艾利雅德": ["al riyadh", "al-riyadh", "al riyadh sc"],
+    "伊蒂法克": ["al ettifaq", "ettifaq"],
+    "艾費哈": ["al feiha", "al fayha", "al-fayha"],
+    "艾塔亞文": ["al taawoun", "al-taawoun", "taawoun"],
+    "艾沙比": ["al shabab", "al-shabab"],
+    "艾卡迪沙": ["al qadsiah", "al qadisiyah", "al-qadsiah"],
+    "艾法特": ["al fateh", "al-fateh"],
+    "艾哈森": ["al hazem", "al hazm", "al-hazem"],
+    "艾科多": ["al okhdood", "al akhdoud", "al-okhdood"],
+    "艾維達": ["al wehda", "al-wehda"],
+    "達馬克": ["damac", "damac fc"],
+    "艾卡利": ["al khaleej", "al-khaleej"],
+    "艾胡魯德": ["al kholood", "al-kholood"],
+    "奧魯巴": ["al orobah", "al-orobah"],
+    "尼奧姆SC": ["neom sc", "neom"],
     "武里南聯": ["buriram united"],
     "曼谷聯": ["bangkok united"],
     "巴吞聯": ["bg pathum united", "pathum united"],
@@ -396,38 +412,102 @@ def compute_live_ah_status(
     return {"code": "LOSS", "color": "red", "label": "輸全格", "detail": "目前落後盤口"}
 
 
+def _parse_betslip_bet_line(line: str) -> Optional[Tuple[str, str, float]]:
+    """
+    Resilient parser for HKJC Asian Handicap bet lines across both betslip & transaction-record OCR:
+      - "主 [-0.5/-1] @ 1.80", "客[+0.5/+1]@1.89", "主 [0/-0.5] @ 1.73"
+      - OCR corruptions: "@ -> ©/0/O/Q/a/e/6/回/口/missing", "[] -> 【】「」〔〕()",
+        "+ -> ＋/十", "- -> −/－/—/–/一", "/ -> ／", "1.80 -> 1,80 / 1. 80 / 1.8O"
+    """
+    s = (line or "").strip()
+    if not s:
+        return None
+    # Normalize fullwidth & OCR-confused brackets/slashes/signs
+    s = (
+        s.replace("［", "[").replace("］", "]")
+        .replace("（", "(").replace("）", ")")
+        .replace("【", "[").replace("】", "]")
+        .replace("「", "[").replace("」", "]")
+        .replace("〔", "[").replace("〕", "]")
+        .replace("／", "/")
+        .replace("＋", "+")
+        .replace("−", "-").replace("－", "-").replace("—", "-").replace("–", "-")
+        .replace("＠", "@")
+    )
+    # Fix CJK "十"/"一" or letter "O" used as signs/zero right inside numeric handicap tokens
+    s = re.sub(r"([\[\(/\s])十(?=\d)", r"\1+", s)
+    s = re.sub(r"([\[\(/\s])一(?=\d)", r"\1-", s)
+    s = re.sub(r"([\[\(+\-/])O(?=[/\.\]\)\s])", r"\g<1>0", s, flags=re.IGNORECASE)
+    # Fix decimal comma / stray space / trailing O in odds (e.g. "1,80", "1. 80", "1.8O")
+    s = re.sub(r"(\d)\s*[,\.]\s*(\d)([0-9Oo])", lambda m: f"{m.group(1)}.{m.group(2)}{'0' if m.group(3) in 'Oo' else m.group(3)}", s)
+
+    # Match side + handicap line + optional OCR-mangled '@' + decimal odds
+    bet_re = re.compile(
+        r"(主|客|土|王|容|各)\s*[\[\(1lI|]?\s*"
+        r"([+\-]?\d(?:\.5)?(?:/[+\-]?\d(?:\.5)?)?)\s*"
+        r"[\]\)1lI|]*\s*"
+        r"(?:[@©®0OoQeagG68回口]\s*)?"
+        r"(\d\.\d{2})(?!\d)"
+    )
+    mb = bet_re.search(s)
+    if not mb:
+        return None
+    side_ch = mb.group(1)
+    # Only accept OCR-typo side chars (土/王 -> 主, 容/各 -> 客) when line has explicit bracket/slash/@ signal
+    if side_ch in ("土", "王"):
+        if not re.search(r"[\[\(/]|@", s):
+            return None
+        side = "HOME"
+    elif side_ch in ("容", "各"):
+        if not re.search(r"[\[\(/]|@", s):
+            return None
+        side = "AWAY"
+    else:
+        side = "HOME" if side_ch == "主" else "AWAY"
+
+    norm_line = normalize_hkjc_line(mb.group(2))
+    if not norm_line:
+        return None
+    try:
+        odds = round(float(mb.group(3)), 2)
+    except ValueError:
+        return None
+    if not (1.05 <= odds <= 15.0):
+        return None
+    return side, norm_line, odds
+
+
 def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
     """
-    Parse HKJC mobile bet-slip OCR text lines (single bet or parlay e.g. 5串6 / 3串1).
-    Handles real HKJC layouts like:
-      FB0909 | 英格蘭超級聯賽
-      阿士東維拉 對 列斯聯
-      讓球
-      主[0/-0.5]@1.82
-    Also cleans common OCR artifacts like `客 [-0.5/-1]1@1.82` and `富威 -> 富咸`.
+    Parse HKJC mobile bet-slip & transaction-record ("是次交易紀錄") OCR text lines
+    (single bet or parlay e.g. 5串6 / 過關5x6 / 3串1).
+    Handles both layouts:
+      Layout A: FB0909 | 英格蘭超級聯賽 / 阿士東維拉 對 列斯聯 / 讓球 / 主[0/-0.5]@1.82
+      Layout B: 過關5x6 / FB1075 / 諾域治 對 林肯城 / 讓球 / 主 [-0.5/-1] @ 1.80
     """
+    table_label_re = re.compile(r"^(?:成交詳情|交易詳情|注項詳情|投注類別|參考編號)\s*[\|｜:：]?\s*")
     cleaned_lines: List[str] = []
     for raw in lines:
         s = (raw or "").strip()
         if not s:
             continue
-        # Remove spaces between CJK chars
-        s = re.sub(r"([\u4e00-\u9fff])\s+", r"\1", s)
-        s = re.sub(r"\s+([\u4e00-\u9fff])", r"\1", s)
+        s = table_label_re.sub("", s).strip()
         s = re.sub(r"\s+", " ", s).strip()
         if s:
             cleaned_lines.append(s)
 
     bet_type: Optional[str] = None
     for s in cleaned_lines:
-        m_bt = re.search(r"過關\s*(\d+\s*串\s*\d+)", s)
+        m_bt = re.search(r"過關\s*(\d+)\s*[串xX×]\s*(\d+)", s)
         if m_bt:
-            bet_type = f"過關 {m_bt.group(1).replace(' ', '')}"
+            bet_type = f"過關 {m_bt.group(1)}串{m_bt.group(2)}"
             break
-        m_bt2 = re.search(r"(\d+\s*串\s*\d+)", s)
+        m_bt2 = re.search(r"(?<!\d)(\d{1,2})\s*[串xX×]\s*(\d{1,3})(?!\d)", s)
         if m_bt2:
-            bet_type = f"過關 {m_bt2.group(1).replace(' ', '')}"
-            break
+            n1, n2 = int(m_bt2.group(1)), int(m_bt2.group(2))
+            if 2 <= n1 <= 12 and 1 <= n2 <= 500:
+                bet_type = f"過關 {n1}串{n2}"
+                break
 
     legs: List[Dict[str, Any]] = []
     cur_code: Optional[str] = None
@@ -436,15 +516,13 @@ def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
     cur_away: Optional[str] = None
     cur_kickoff: Optional[str] = None
 
-    # Match FB0909 even when glued directly to Chinese text (e.g. "FB0909英格蘭超級聯賽")
-    code_re = re.compile(r"(?<![A-Z0-9])(FB\d{3,5})(?!\d)", re.IGNORECASE)
+    # Match FB0909 (and common chi_tra typos like EB1075 / F81075) even when glued to Chinese text
+    code_re = re.compile(r"(?<![A-Z0-9])([FE][B8]\d{3,5})(?!\d)", re.IGNORECASE)
     # Explicit date+time only (avoids phone status-bar clock false positives like "12:05")
     dt_dmy_re = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\s+(\d{1,2}:\d{2})\b")
     dt_ymd_re = re.compile(r"\b\d{4}-(\d{2})-(\d{2})\s+(\d{1,2}:\d{2})\b")
-    # Match lines like "主[0/-0.5]@1.82", "客 [-0.5/-1]1@1.82", "客(+0.5/+1)@1.75", "主[-1]@1.86"
-    bet_re = re.compile(
-        r"(主|客)\s*[\[\(［（]?\s*([+\-−－]?\d(?:\.5)?(?:/[+\-−－]?\d(?:\.5)?)?)\s*[\]\)］）1lI|]*\s*[@＠]\s*(\d\.\d{2})"
-    )
+    # Also tolerate common chi_tra typos of "對" when flanked by spaces (e.g. "諾域治 封 林肯城")
+    fuzzy_vs_re = re.compile(r"^(.{2,18}?)\s+(?:對|对|封|討|射|耐|特|樹|刻|到|[vV][sS]\.?)\s+(.{2,18})$")
 
     def _extract_kickoff_from_line(text: str) -> Optional[str]:
         m1 = dt_dmy_re.search(text)
@@ -466,69 +544,94 @@ def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
         if ko_in_line:
             cur_kickoff = ko_in_line
 
-        # 1. Header line with match code e.g. "FB0909 | 英格蘭超級聯賽"
+        # 1. Header line with match code e.g. "FB0909 | 英格蘭超級聯賽" or standalone "FB1075"
         mc = code_re.search(s)
         if mc:
-            cur_code = mc.group(1).upper()
+            raw_code = mc.group(1).upper()
+            cur_code = "FB" + raw_code[2:]
             rest = s[mc.end():]
             rest = dt_dmy_re.sub("", rest)
             rest = dt_ymd_re.sub("", rest)
             rest = re.sub(r"^[\s|｜/／:：\-]+", "", rest).strip()
+            # If the team line was merged onto the same line as FBxxxx, parse teams immediately
+            if rest and ("對" in rest or "对" in rest or re.search(r"\bvs\.?\b", rest, re.IGNORECASE)):
+                parts = re.split(r"\s*(?:對|对|[vV][sS]\.?)\s*", rest, maxsplit=1)
+                if len(parts) == 2:
+                    ht = clean_hkjc_team(parts[0])
+                    at = clean_hkjc_team(parts[1])
+                    if len(ht) >= 2 and len(at) >= 2 and ht != at:
+                        cur_home, cur_away = ht, at
+                        continue
             if rest and re.search(r"[\u4e00-\u9fff]", rest):
                 lg_cand = clean_hkjc_league(rest)
                 if lg_cand and re.search(r"[\u4e00-\u9fff]", lg_cand):
                     cur_league = lg_cand
             continue
 
-        # 2. Match teams line e.g. "阿士東維拉 對 列斯聯" or "阿士東維拉 vs 列斯聯"
-        if "對" in s or re.search(r"\bvs\.?\b", s, re.IGNORECASE):
-            parts = re.split(r"\s*(?:對|[vV][sS]\.?)\s*", s, maxsplit=1)
+        # 2. Bet line e.g. "主 [-0.5/-1] @ 1.80" or "客[+0.5/+1]@1.89" (check before team split so nothing collides)
+        parsed_bet = _parse_betslip_bet_line(s)
+        if parsed_bet and cur_home and cur_away:
+            bet_side, norm_line, odds = parsed_bet
+            legs.append(
+                {
+                    "match_code": cur_code,
+                    "league": cur_league or "足球賽事",
+                    "home_team": cur_home,
+                    "away_team": cur_away,
+                    "bet_side": bet_side,
+                    "bet_line": norm_line,
+                    "bet_odds": odds,
+                    "kickoff_hk": cur_kickoff,
+                }
+            )
+            # Reset per-leg fields so next leg starts cleanly (never bleed previous league!)
+            cur_code = None
+            cur_league = ""
+            cur_home = None
+            cur_away = None
+            cur_kickoff = None
+            continue
+
+        # 3. Match teams line e.g. "阿士東維拉 對 列斯聯" or "諾域治 對 林肯城"
+        if "對" in s or "对" in s or re.search(r"\bvs\.?\b", s, re.IGNORECASE):
+            parts = re.split(r"\s*(?:對|对|[vV][sS]\.?)\s*", s, maxsplit=1)
             if len(parts) == 2:
                 ht = clean_hkjc_team(parts[0])
                 at = clean_hkjc_team(parts[1])
                 if len(ht) >= 2 and len(at) >= 2 and ht != at:
                     cur_home, cur_away = ht, at
                     continue
-
-        # 3. Bet line e.g. "主[0/-0.5]@1.82" or "客[-0.5/-1]1@2.06"
-        mb = bet_re.search(s)
-        if mb and cur_home and cur_away:
-            side_zh = mb.group(1)
-            raw_line = mb.group(2).replace("−", "-").replace("－", "-").replace("＋", "+")
-            norm_line = normalize_hkjc_line(raw_line)
-            try:
-                odds = round(float(mb.group(3)), 2)
-            except ValueError:
-                continue
-            if norm_line and 1.05 <= odds <= 15.0:
-                legs.append(
-                    {
-                        "match_code": cur_code,
-                        "league": cur_league or "足球賽事",
-                        "home_team": cur_home,
-                        "away_team": cur_away,
-                        "bet_side": "HOME" if side_zh == "主" else "AWAY",
-                        "bet_line": norm_line,
-                        "bet_odds": odds,
-                        "kickoff_hk": cur_kickoff,
-                    }
-                )
-                # Reset per-leg fields so next leg starts cleanly (never bleed previous league!)
-                cur_code = None
-                cur_league = ""
-                cur_home = None
-                cur_away = None
-                cur_kickoff = None
-            continue
+        else:
+            mf = fuzzy_vs_re.match(s)
+            if mf:
+                ht = clean_hkjc_team(mf.group(1))
+                at = clean_hkjc_team(mf.group(2))
+                if len(ht) >= 2 and len(at) >= 2 and ht != at and not any(k in ht + at for k in ("過關", "交易", "金額", "結餘", "戶口", "參考", "分享", "讓球")):
+                    cur_home, cur_away = ht, at
+                    continue
+            # If we JUST read an FBxxxx code and have no teams yet, accept a clean 2-chunk space-separated team line
+            # (handles rare cases where OCR dropped "對" completely, e.g. "諾域治 林肯城")
+            if cur_code and cur_home is None and " " in s and not re.search(r"[\d@＠\[\]\(\)$＄]", s):
+                toks = [t for t in s.split(" ") if t]
+                if len(toks) == 2:
+                    ht = clean_hkjc_team(toks[0])
+                    at = clean_hkjc_team(toks[1])
+                    if (
+                        len(ht) >= 2
+                        and len(at) >= 2
+                        and ht != at
+                        and re.search(r"[\u4e00-\u9fff]", ht)
+                        and re.search(r"[\u4e00-\u9fff]", at)
+                        and not any(k in ht + at for k in ("過關", "交易", "金額", "結餘", "戶口", "參考", "分享", "讓球", "主頁", "投注", "電子", "資訊"))
+                    ):
+                        cur_home, cur_away = ht, at
+                        continue
 
         # Standalone league line without FB code (e.g. cropped top header)
         if cur_home is None and any(k in s for k in ("聯賽", "盃", "歐霸", "歐協", "國際賽", "世盃")):
             lg_cand = clean_hkjc_league(s)
             if lg_cand:
                 cur_league = lg_cand
-
-    if not bet_type:
-        bet_type = "單場投注" if len(legs) == 1 else (f"過關 ({len(legs)} 場)" if len(legs) > 1 else "投注單")
 
     # Deduplicate identical legs within a single betslip parse (guards against OCR double-reading a row)
     dedup_legs: List[Dict[str, Any]] = []
@@ -545,6 +648,9 @@ def parse_hkjc_betslip_lines(lines: List[str]) -> Dict[str, Any]:
             continue
         seen_leg_keys.add(lk)
         dedup_legs.append(lg)
+
+    if not bet_type:
+        bet_type = "單場投注" if len(dedup_legs) == 1 else (f"過關 ({len(dedup_legs)} 場)" if len(dedup_legs) > 1 else "投注單")
 
     return {
         "bet_type": bet_type,

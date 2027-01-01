@@ -129,15 +129,19 @@ function buildCroppedCleanCanvas(
   img: HTMLImageElement,
   xFrac0: number,
   xFrac1: number,
-  targetWidth: number
+  targetWidth: number,
+  yFrac0 = 0.0,
+  yFrac1 = 1.0
 ): HTMLCanvasElement {
   const nw = Math.max(1, img.naturalWidth);
   const nh = Math.max(1, img.naturalHeight);
   const sx = Math.floor(nw * xFrac0);
+  const sy = Math.floor(nh * yFrac0);
   const sw = Math.max(1, Math.floor(nw * (xFrac1 - xFrac0)));
+  const sh = Math.max(1, Math.floor(nh * (yFrac1 - yFrac0)));
   const scale = Math.min(2.4, Math.max(1.0, targetWidth / sw));
   const cw = Math.round(sw * scale);
-  const ch = Math.round(nh * scale);
+  const ch = Math.round(sh * scale);
 
   const canvas = document.createElement('canvas');
   canvas.width = cw;
@@ -147,7 +151,7 @@ function buildCroppedCleanCanvas(
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, sx, 0, sw, nh, 0, 0, cw, ch);
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
 
   const imgData = ctx.getImageData(0, 0, cw, ch);
   const d = imgData.data;
@@ -690,49 +694,369 @@ export function extractOcrAndColorGridInBrowser(
 }
 
 /**
- * Fast single-column OCR specifically tuned for HKJC bet slip screenshots (單場 / 過關 e.g. 5串6).
- * Preserves crisp text lines like "FB0909 | 英格蘭超級聯賽", "阿士東維拉 對 列斯聯", "主[0/-0.5]@1.82".
+ * Dual-pass OCR specifically tuned for ALL HKJC bet slip screenshots:
+ *   - Format A: 投注區 / 已接納注項 (full-width single-column card)
+ *   - Format B: 是次交易紀錄 / 交易紀錄 (2-column table with left labels & right bet details)
+ * Uses zhWorker for Chinese team names + auto right-column crop for 2-column slips,
+ * then engWorker line-by-line rescue on every handicap/odds line (e.g. "主 [-0.5/-1] @ 1.80")
+ * and gap rescue directly below "讓球" so NO leg is ever dropped by chi_tra misreading @ / [] / +-.
  */
 export function extractBetSlipLinesInBrowser(
   file: File,
   onStatus?: (msg: string) => void
 ): Promise<{ filename: string; lines: string[] }> {
+  interface SlipLineBox {
+    text: string;
+    rawText: string;
+    conf: number;
+    bbox: { x0: number; y0: number; x1: number; y1: number };
+    words: { text: string; bbox: { x0: number; y0: number; x1: number; y1: number } }[];
+  }
+
+  const formatSlipLine = (
+    words: { text: string; bbox: { x0: number; y0: number; x1: number; y1: number } }[],
+    fallback: string
+  ): string => {
+    const valid = words.filter((w) => (w.text || '').trim().length > 0);
+    if (valid.length === 0) return cleanZhLineText(fallback);
+    const heights = valid.map((w) => Math.max(8, w.bbox.y1 - w.bbox.y0));
+    const medH = heights[Math.floor(heights.length / 2)] || 20;
+    let out = valid[0].text.trim();
+    for (let i = 1; i < valid.length; i++) {
+      const prev = valid[i - 1];
+      const cur = valid[i];
+      const prevTxt = prev.text.trim();
+      const curTxt = cur.text.trim();
+      const gap = cur.bbox.x0 - prev.bbox.x1;
+      const bothCjk = /[\u4e00-\u9fff]$/.test(prevTxt) && /^[\u4e00-\u9fff]/.test(curTxt);
+      // Preserve intentional visual gaps (e.g. "諾域治 對 林肯城") while joining tight CJK characters
+      if (!bothCjk || gap > medH * 0.42) {
+        out += ' ' + curTxt;
+      } else {
+        out += curTxt;
+      }
+    }
+    return out.replace(/\s+/g, ' ').trim();
+  };
+
+  const collectLineBoxes = (
+    blocks: {
+      paragraphs: {
+        lines: {
+          text: string;
+          confidence: number;
+          bbox: { x0: number; y0: number; x1: number; y1: number };
+          words: { text: string; bbox: { x0: number; y0: number; x1: number; y1: number } }[];
+        }[];
+      }[];
+    }[]
+  ): SlipLineBox[] => {
+    const out: SlipLineBox[] = [];
+    for (const block of blocks || []) {
+      for (const para of block.paragraphs || []) {
+        for (const line of para.lines || []) {
+          const words = (line.words || []).map((w) => ({
+            text: (w.text || '').trim(),
+            bbox: w.bbox,
+          }));
+          const txt = formatSlipLine(words, line.text || '');
+          if (txt && line.confidence >= 8) {
+            out.push({
+              text: txt,
+              rawText: (line.text || '').trim(),
+              conf: line.confidence,
+              bbox: line.bbox,
+              words,
+            });
+          }
+        }
+      }
+    }
+    out.sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
+    return out;
+  };
+
+  const cropStrip = (
+    src: HTMLCanvasElement,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    padX = 14,
+    padY = 10
+  ): HTMLCanvasElement | null => {
+    const sx = Math.max(0, Math.floor(x0));
+    const sy = Math.max(0, Math.floor(y0));
+    const ex = Math.min(src.width, Math.ceil(x1));
+    const ey = Math.min(src.height, Math.ceil(y1));
+    const sw = ex - sx;
+    const sh = ey - sy;
+    if (sw < 10 || sh < 8) return null;
+    const c = document.createElement('canvas');
+    c.width = sw + padX * 2;
+    c.height = sh + padY * 2;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(src, sx, sy, sw, sh, padX, padY, sw, sh);
+    return c;
+  };
+
+  const extractSideZh = (txt: string): '主' | '客' | '' => {
+    const s = txt.replace(/\s+/g, '');
+    if (/^[主土王]/.test(s)) return '主';
+    if (/^[客容各]/.test(s)) return '客';
+    const m = s.slice(0, 3).match(/[主客]/);
+    return m ? (m[0] as '主' | '客') : '';
+  };
+
+  const isRangQiuLine = (txt: string): boolean => {
+    const s = txt.replace(/\s+/g, '');
+    return s.length <= 6 && (s.includes('讓球') || s === '讓' || (s.includes('讓') && s.includes('球')));
+  };
+
   const task = workerQueue.then(async () => {
     activeStatusCb = onStatus || null;
+    const { img, cleanup } = await loadImageFromFile(file);
     try {
-      const { img, cleanup } = await loadImageFromFile(file);
-      let slipCanvas: HTMLCanvasElement;
-      try {
-        // Full-width crisp grayscale canvas (handles both light & dark mode screenshots)
-        slipCanvas = buildCroppedCleanCanvas(img, 0.0, 1.0, 960);
-      } finally {
-        cleanup();
-      }
-
+      const fullCanvas = buildCroppedCleanCanvas(img, 0.0, 1.0, 960);
       const zhWorker = await getZhWorker(onStatus);
       const Tesseract = await import('tesseract.js');
+
+      let activeCanvas = fullCanvas;
+      let activeLines: SlipLineBox[] = [];
+      let pass1BetTypeLine: string | null = null;
+
       try {
         await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK });
-        const res = await zhWorker.recognize(slipCanvas, {}, { blocks: true });
-        const lines: string[] = [];
-        for (const block of res.data.blocks || []) {
-          for (const para of block.paragraphs || []) {
-            for (const line of para.lines || []) {
-              const txt = cleanZhLineText(line.text || '');
-              if (txt && line.confidence >= 25) {
-                lines.push(txt);
+        const fullRes = await zhWorker.recognize(fullCanvas, {}, { blocks: true });
+        const fullLines = collectLineBoxes(fullRes.data.blocks || []);
+        activeLines = fullLines;
+
+        for (const l of fullLines) {
+          if (/過關|\d+\s*[串xX×]\s*\d+/.test(l.text)) {
+            pass1BetTypeLine = l.text;
+            break;
+          }
+        }
+
+        // Detect HKJC 2-column "是次交易紀錄 / 交易紀錄" layout (left labels: 參考編號/投注類別/成交詳情)
+        const cw = Math.max(1, fullCanvas.width);
+        const ch = Math.max(1, fullCanvas.height);
+        let maxLeftLabelX1 = 0;
+        let minLeftLabelY0 = 1.0;
+        let hasLeftTableLabel = false;
+        const rightDetailX0s: number[] = [];
+
+        for (const l of fullLines) {
+          const compact = l.text.replace(/\s+/g, '');
+          const ny0 = l.bbox.y0 / ch;
+          if (ny0 > 0.94) continue;
+          for (const w of l.words) {
+            const wt = w.text.replace(/\s+/g, '');
+            const wx1 = w.bbox.x1 / cw;
+            if (
+              wx1 < 0.44 &&
+              /(?:成交詳情|交易詳情|投注類別|參考編號|金額|成交|詳情|類別)/.test(wt)
+            ) {
+              hasLeftTableLabel = true;
+              if (wx1 > maxLeftLabelX1) maxLeftLabelX1 = wx1;
+              if (ny0 < minLeftLabelY0) minLeftLabelY0 = ny0;
+            }
+          }
+          const lx0 = l.bbox.x0 / cw;
+          if (
+            lx0 >= 0.34 &&
+            lx0 <= 0.48 &&
+            (/^[FE][B8]\d{3,5}/i.test(compact) || isRangQiuLine(compact) || compact.includes('對'))
+          ) {
+            rightDetailX0s.push(lx0);
+            if (ny0 < minLeftLabelY0) minLeftLabelY0 = ny0;
+          }
+        }
+
+        if (hasLeftTableLabel || rightDetailX0s.length >= 2) {
+          const minRightX0 =
+            rightDetailX0s.length > 0
+              ? Math.min(...rightDetailX0s)
+              : Math.max(0.36, maxLeftLabelX1 + 0.05);
+          const splitX = Math.max(0.30, Math.min(0.43, minRightX0 - 0.018));
+          const cropY0 = Math.max(0.0, Math.min(0.20, minLeftLabelY0 - 0.03));
+          onStatus?.('偵測到交易紀錄表格，高清放大右欄解析...');
+          const detailCanvas = buildCroppedCleanCanvas(img, splitX, 0.985, 960, cropY0, 0.95);
+          await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_COLUMN });
+          const detailRes = await zhWorker.recognize(detailCanvas, {}, { blocks: true });
+          const detailLines = collectLineBoxes(detailRes.data.blocks || []);
+          if (detailLines.length >= 4) {
+            activeCanvas = detailCanvas;
+            activeLines = detailLines;
+          }
+        }
+
+        // Pass 2: engWorker precision rescue on every bet line (handicap + @ odds) & FB code,
+        // plus gap rescue right below "讓球" in case chi_tra dropped the entire bet line!
+        const engWorker = await getEngWorker(onStatus);
+        const outLines: string[] = [];
+        if (pass1BetTypeLine) outLines.push(pass1BetTypeLine);
+
+        try {
+          await engWorker.setParameters({
+            tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE,
+            tessedit_char_whitelist: '0123456789.+-/[]()@xXFB',
+          });
+
+          const medLineH =
+            activeLines.length > 0
+              ? activeLines
+                  .map((l) => Math.max(14, l.bbox.y1 - l.bbox.y0))
+                  .sort((a, b) => a - b)[Math.floor(activeLines.length / 2)]
+              : 26;
+
+          const looksLikeEngBet = (s: string): boolean => {
+            const c = s.replace(/\s+/g, '');
+            return /\d\.\d{2}/.test(c) && (c.includes('/') || c.includes('[') || c.includes('@') || /[+-]\d/.test(c));
+          };
+
+          for (let i = 0; i < activeLines.length; i++) {
+            const ln = activeLines[i];
+            const prevLn = i > 0 ? activeLines[i - 1] : null;
+            const prevIsRq = prevLn ? isRangQiuLine(prevLn.text) : false;
+            const compact = ln.text.replace(/\s+/g, '');
+            const sideZh = extractSideZh(ln.text);
+            const isBetCandidate =
+              prevIsRq ||
+              (sideZh !== '' && /[\[\]()【】「」@＠©0-9./+\-−－]/.test(compact) && compact.length >= 5);
+
+            if (isBetCandidate) {
+              // Crop pure ASCII tail (after 主/客) when cleanly separated, else full line
+              let engX0 = ln.bbox.x0;
+              if (
+                ln.words.length >= 2 &&
+                /^[主客土王容各]$/.test(ln.words[0].text.replace(/\s+/g, '')) &&
+                ln.words[0].bbox.x1 < ln.bbox.x1 - 15
+              ) {
+                engX0 = ln.words[0].bbox.x1 - 2;
+              }
+              const strip = cropStrip(activeCanvas, engX0, ln.bbox.y0, ln.bbox.x1, ln.bbox.y1, 14, 10);
+              let rescued: string | null = null;
+              if (strip) {
+                const eRes = await engWorker.recognize(strip);
+                let engTxt = (eRes.data.text || '').replace(/\s+/g, '').trim();
+                // If full line was cropped, drop any leading non-bracket noise generated from the CJK char
+                if (engX0 === ln.bbox.x0) {
+                  const mStart = engTxt.match(/[\[\(+\-0-9].*/);
+                  if (mStart) engTxt = mStart[0];
+                }
+                if (looksLikeEngBet(engTxt)) {
+                  let finalSide = sideZh;
+                  if (!finalSide) {
+                    const sideStrip = cropStrip(
+                      activeCanvas,
+                      ln.bbox.x0 - 4,
+                      ln.bbox.y0,
+                      ln.bbox.x0 + medLineH * 1.45,
+                      ln.bbox.y1,
+                      10,
+                      10
+                    );
+                    if (sideStrip) {
+                      await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE });
+                      const sRes = await zhWorker.recognize(sideStrip);
+                      finalSide = extractSideZh(sRes.data.text || '');
+                    }
+                  }
+                  if (finalSide) {
+                    rescued = `${finalSide} ${engTxt}`;
+                  }
+                }
+              }
+              outLines.push(rescued || ln.text);
+              if (rescued && rescued !== ln.text) {
+                // Keep only the rescued clean line so dedup isn't confused
+              }
+              continue;
+            }
+
+            // Rescue short FB match code lines (e.g. chi_tra reads FB1071 as EB1071 or F81071)
+            if (/^[FE][B8]\s*[0-9OIl]{3,5}$/i.test(compact)) {
+              const strip = cropStrip(activeCanvas, ln.bbox.x0, ln.bbox.y0, ln.bbox.x1, ln.bbox.y1, 12, 8);
+              if (strip) {
+                const eRes = await engWorker.recognize(strip);
+                const engCode = (eRes.data.text || '').replace(/\s+/g, '').toUpperCase();
+                const mCode = engCode.match(/FB\d{3,5}/);
+                if (mCode) {
+                  outLines.push(mCode[0]);
+                  continue;
+                }
+              }
+            }
+
+            outLines.push(ln.text);
+
+            // Gap rescue: if this line is "讓球" and the next line is NOT a bet line (e.g. jumped straight to FBxxxx / teams / bottom),
+            // crop the physical gap right underneath "讓球" and read side (zh) + handicap/odds (eng)!
+            if (isRangQiuLine(ln.text)) {
+              const nextLn = i + 1 < activeLines.length ? activeLines[i + 1] : null;
+              const nextLooksLikeBet =
+                nextLn !== null &&
+                (extractSideZh(nextLn.text) !== '' ||
+                  /[\[\]@＠]\s*\d\.\d{2}/.test(nextLn.text));
+              if (!nextLooksLikeBet) {
+                const gapTop = ln.bbox.y1 + 2;
+                const maxBot = nextLn ? nextLn.bbox.y0 - 2 : Math.min(activeCanvas.height, gapTop + medLineH * 2.2);
+                const gapBot = Math.min(maxBot, gapTop + medLineH * 2.2);
+                if (gapBot - gapTop >= medLineH * 0.65) {
+                  const sideStrip = cropStrip(
+                    activeCanvas,
+                    Math.max(0, ln.bbox.x0 - 8),
+                    gapTop,
+                    Math.min(activeCanvas.width, ln.bbox.x0 + medLineH * 1.55),
+                    gapBot,
+                    10,
+                    10
+                  );
+                  const engStrip = cropStrip(
+                    activeCanvas,
+                    Math.min(activeCanvas.width - 12, ln.bbox.x0 + medLineH * 1.15),
+                    gapTop,
+                    activeCanvas.width - 2,
+                    gapBot,
+                    12,
+                    10
+                  );
+                  if (sideStrip && engStrip) {
+                    await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE });
+                    const [sRes, eRes] = await Promise.all([
+                      zhWorker.recognize(sideStrip),
+                      engWorker.recognize(engStrip),
+                    ]);
+                    const gSide = extractSideZh(sRes.data.text || '');
+                    const gEng = (eRes.data.text || '').replace(/\s+/g, '').trim();
+                    if (gSide && looksLikeEngBet(gEng)) {
+                      outLines.push(`${gSide} ${gEng}`);
+                    }
+                  }
+                }
               }
             }
           }
+        } finally {
+          await engWorker.setParameters({
+            tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
+            tessedit_char_whitelist: '0123456789.+-/[]()',
+          });
         }
+
         return {
           filename: file.name || 'betslip.jpg',
-          lines,
+          lines: outLines,
         };
       } finally {
         await zhWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_COLUMN });
       }
     } finally {
+      cleanup();
       activeStatusCb = null;
     }
   });
