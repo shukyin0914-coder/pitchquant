@@ -1044,13 +1044,16 @@ def _match_leg_to_db_record(
     if not ht or not at or not db_records:
         return None
 
-    # Parse betslip kickoff MM/DD if available so a brand-new rematch NEVER wrongly binds to last week's settled game!
+    # Parse betslip kickoff MM/DD (and optional HH:MM) so rematches never bind to wrong week
     leg_ko = str(leg.get("kickoff_hk") or "").strip()
     leg_md_dt: Optional[datetime] = None
-    m_ko = re.match(r"^(\d{2})/(\d{2})\s+", leg_ko)
+    leg_ko_hm: Optional[str] = None
+    m_ko = re.match(r"^(\d{2})/(\d{2})(?:\s+(\d{2}:\d{2}))?", leg_ko)
     if m_ko:
         sk = _infer_sort_key_from_mmdd(leg_ko)
         leg_md_dt = _parse_sort_key_hk(sk) if sk else None
+        if m_ko.group(3):
+            leg_ko_hm = m_ko.group(3)
 
     bet_side = str(leg.get("bet_side") or "").strip().upper()
     leg_line = normalize_hkjc_line(str(leg.get("bet_line") or ""))
@@ -1067,43 +1070,76 @@ def _match_leg_to_db_record(
         hs = _zh_team_sim(ht, r_ht)
         as_ = _zh_team_sim(at, r_at)
 
-        # Allow 1-char OCR typo on 3-char club names (e.g. 史篤城 vs 史徹城 = 0.667) when the opponent matches strongly!
-        both_good = hs >= 0.70 and as_ >= 0.70
-        one_exact_one_typo = (
-            (hs >= 0.90 and as_ >= 0.60)
-            or (as_ >= 0.90 and hs >= 0.60)
-        )
-        if not (both_good or one_exact_one_typo):
-            continue
-
         # Date compatibility check when kickoff_hk is known (allow ±2 days for UTC/HK date shift)
+        day_diff: Optional[int] = None
         if leg_md_dt and rec.get("match_date"):
             try:
                 rec_dt = datetime.strptime(str(rec["match_date"])[:10], "%Y-%m-%d").replace(
                     tzinfo=timezone(timedelta(hours=8))
                 )
-                if abs((leg_md_dt.date() - rec_dt.date()).days) > 2:
+                day_diff = abs((leg_md_dt.date() - rec_dt.date()).days)
+                if day_diff > 2:
                     continue
             except Exception:
-                pass
+                day_diff = None
 
-        score = hs + as_
-        # Strong bonus when bet line & odds agree with the DB record (locks exact fixture even across 1-char OCR typos!)
+        rec_ko_hm: Optional[str] = None
+        m_rk = re.search(r"(\d{2}:\d{2})", str(rec.get("kickoff_time") or ""))
+        if m_rk:
+            rec_ko_hm = m_rk.group(1)
+        same_hm = bool(leg_ko_hm and rec_ko_hm and leg_ko_hm == rec_ko_hm)
+        hm_conflict = bool(leg_ko_hm and rec_ko_hm and leg_ko_hm != rec_ko_hm)
+
+        # Allow 1-char OCR typo on 3-char club names (e.g. 史篤城 vs 史徹城/史篇城 = 0.667),
+        # 1-char OCR typo on 2-char club names (e.g. 狼隊 vs 浪隊 = 0.50) when opponent is exact + line matches,
+        # AND same-day exact-side + exact-line + close-odds match when the other team name was heavily garbled by OCR.
+        both_good = hs >= 0.70 and as_ >= 0.70
+        one_exact_one_typo = (
+            (hs >= 0.90 and as_ >= 0.60)
+            or (as_ >= 0.90 and hs >= 0.60)
+        )
+        same_line_exact = False
+        diff_o: Optional[float] = None
         if bet_side in ("HOME", "AWAY") and leg_line:
-            rec_line = normalize_hkjc_line(str(rec.get("home_line" if bet_side == "HOME" else "away_line") or ""))
-            if rec_line and rec_line == leg_line:
-                score += 0.22
+            rec_line_chk = normalize_hkjc_line(
+                str(rec.get("home_line" if bet_side == "HOME" else "away_line") or "")
+            )
+            same_line_exact = bool(rec_line_chk and rec_line_chk == leg_line)
         if bet_side in ("HOME", "AWAY") and leg_odds > 1.0:
             try:
-                rec_odds = float(rec.get("home_odds" if bet_side == "HOME" else "away_odds") or 0.0)
-                if rec_odds > 1.0:
-                    diff_o = abs(rec_odds - leg_odds)
-                    if diff_o <= 0.025:
-                        score += 0.24
-                    elif diff_o <= 0.10:
-                        score += 0.12
+                rec_odds_chk = float(rec.get("home_odds" if bet_side == "HOME" else "away_odds") or 0.0)
+                if rec_odds_chk > 1.0:
+                    diff_o = abs(rec_odds_chk - leg_odds)
             except Exception:
-                pass
+                diff_o = None
+
+        two_char_typo = same_line_exact and (
+            (hs >= 0.90 and len(at) == 2 and len(r_at) == 2 and (at[0] == r_at[0] or at[1] == r_at[1]))
+            or (as_ >= 0.90 and len(ht) == 2 and len(r_ht) == 2 and (ht[0] == r_ht[0] or ht[1] == r_ht[1]))
+        )
+        same_day_one_side_exact = bool(
+            (hs >= 0.90 or as_ >= 0.90)
+            and same_line_exact
+            and day_diff is not None
+            and day_diff <= 1
+            and not hm_conflict
+            and diff_o is not None
+            and diff_o <= 0.12
+        )
+        if not (both_good or one_exact_one_typo or two_char_typo or same_day_one_side_exact):
+            continue
+
+        score = hs + as_
+        # Strong bonus when bet line & odds agree with the DB record (locks exact fixture even across OCR typos!)
+        if same_line_exact:
+            score += 0.22
+        if diff_o is not None:
+            if diff_o <= 0.025:
+                score += 0.24
+            elif diff_o <= 0.10:
+                score += 0.12
+        if same_hm:
+            score += 0.15
 
         if rec.get("kickoff_time"):
             score += 0.10
