@@ -1018,11 +1018,29 @@ def _zh_team_sim(a: str, b: str) -> float:
     return SequenceMatcher(None, na, nb).ratio()
 
 
+def _build_team_league_hints(db_records: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Build team -> canonical HKJC league map so betslips without league headers still resolve their real A/B cycle."""
+    hints: Dict[str, str] = {}
+    for rec in db_records:
+        rlg = clean_hkjc_league(str(rec.get("league") or ""))
+        if rlg and rlg not in ("足球賽事", "未知聯賽", "盃賽", "球會賽", "國際賽"):
+            for tm_k in (rec.get("home_team"), rec.get("away_team")):
+                ctm = clean_hkjc_team(str(tm_k or ""))
+                if ctm and ctm not in hints:
+                    hints[ctm] = rlg
+    for _tm_p in (
+        "賓菲加", "士砵亭", "波圖", "布拉加", "法馬利奧", "AC卡薩比亞", "甘馬雷斯",
+        "辛達卡拉", "基維辛迪", "阿洛卡", "艾馬多拉", "里奧阿維", "摩里倫斯", "伊斯托里爾",
+    ):
+        hints.setdefault(_tm_p, "葡萄牙超級聯賽")
+    return hints
+
+
 def _match_leg_to_db_record(
     leg: Dict[str, Any], db_records: List[Dict[str, Any]], prefer_settled: bool = True
 ) -> Optional[Dict[str, Any]]:
-    ht = str(leg.get("home_team") or "")
-    at = str(leg.get("away_team") or "")
+    ht = clean_hkjc_team(str(leg.get("home_team") or ""))
+    at = clean_hkjc_team(str(leg.get("away_team") or ""))
     if not ht or not at or not db_records:
         return None
 
@@ -1034,15 +1052,30 @@ def _match_leg_to_db_record(
         sk = _infer_sort_key_from_mmdd(leg_ko)
         leg_md_dt = _parse_sort_key_hk(sk) if sk else None
 
+    bet_side = str(leg.get("bet_side") or "").strip().upper()
+    leg_line = normalize_hkjc_line(str(leg.get("bet_line") or ""))
+    try:
+        leg_odds = float(leg.get("bet_odds") or 0.0)
+    except Exception:
+        leg_odds = 0.0
+
     best_rec: Optional[Dict[str, Any]] = None
     best_score = 0.0
     for rec in db_records:
-        hs = _zh_team_sim(ht, str(rec.get("home_team") or ""))
-        if hs < 0.70:
+        r_ht = clean_hkjc_team(str(rec.get("home_team") or ""))
+        r_at = clean_hkjc_team(str(rec.get("away_team") or ""))
+        hs = _zh_team_sim(ht, r_ht)
+        as_ = _zh_team_sim(at, r_at)
+
+        # Allow 1-char OCR typo on 3-char club names (e.g. 史篤城 vs 史徹城 = 0.667) when the opponent matches strongly!
+        both_good = hs >= 0.70 and as_ >= 0.70
+        one_exact_one_typo = (
+            (hs >= 0.90 and as_ >= 0.60)
+            or (as_ >= 0.90 and hs >= 0.60)
+        )
+        if not (both_good or one_exact_one_typo):
             continue
-        as_ = _zh_team_sim(at, str(rec.get("away_team") or ""))
-        if as_ < 0.70:
-            continue
+
         # Date compatibility check when kickoff_hk is known (allow ±2 days for UTC/HK date shift)
         if leg_md_dt and rec.get("match_date"):
             try:
@@ -1053,16 +1086,34 @@ def _match_leg_to_db_record(
                     continue
             except Exception:
                 pass
+
         score = hs + as_
+        # Strong bonus when bet line & odds agree with the DB record (locks exact fixture even across 1-char OCR typos!)
+        if bet_side in ("HOME", "AWAY") and leg_line:
+            rec_line = normalize_hkjc_line(str(rec.get("home_line" if bet_side == "HOME" else "away_line") or ""))
+            if rec_line and rec_line == leg_line:
+                score += 0.22
+        if bet_side in ("HOME", "AWAY") and leg_odds > 1.0:
+            try:
+                rec_odds = float(rec.get("home_odds" if bet_side == "HOME" else "away_odds") or 0.0)
+                if rec_odds > 1.0:
+                    diff_o = abs(rec_odds - leg_odds)
+                    if diff_o <= 0.025:
+                        score += 0.24
+                    elif diff_o <= 0.10:
+                        score += 0.12
+            except Exception:
+                pass
+
         if rec.get("kickoff_time"):
-            score += 0.12
+            score += 0.10
         if rec.get("_src") == "pattern":
             score += 0.10
         res_u = str(rec.get("result") or "").upper()
         if prefer_settled and res_u in ("HOME_WIN", "AWAY_WIN"):
             score += 0.14
         elif not prefer_settled and res_u == "PENDING":
-            score += 0.08
+            score += 0.18
         if score > best_score:
             best_score = score
             best_rec = rec
@@ -1141,19 +1192,10 @@ def _enrich_tickets_with_live_scores(
     log_match_by_leg_id: Dict[int, Dict[str, Any]] = {}
     all_leagues: List[str] = []
 
-    # Step 1: Clean OCR team typos on the fly (fixes already-saved slips like 士太亭 -> 士砵亭!),
+    # Step 1: Clean OCR team typos on the fly (fixes already-saved slips like 士太亭 -> 士砵亭, 愛華蟬 -> 愛華頓!),
     # then cross-match against our own HKJC DB first (fills kickoff time, settled result & real league!)
-    team_league_hints: Dict[str, str] = {}
-    for rec in pattern_pool:
-        rlg = clean_hkjc_league(str(rec.get("league") or ""))
-        if rlg and rlg not in ("足球賽事", "未知聯賽", "盃賽", "球會賽", "國際賽"):
-            for tm_k in (rec.get("home_team"), rec.get("away_team")):
-                ctm = clean_hkjc_team(str(tm_k or ""))
-                if ctm and ctm not in team_league_hints:
-                    team_league_hints[ctm] = rlg
-    # Built-in fallback hints for top European clubs when DB has no recent row yet
-    for _tm_p in ("賓菲加", "士砵亭", "波圖", "布拉加", "法馬利奧", "AC卡薩比亞", "甘馬雷斯", "辛達卡拉", "基維辛迪", "阿洛卡", "艾馬多拉", "里奧阿維", "摩里倫斯", "伊斯托里爾"):
-        team_league_hints.setdefault(_tm_p, "葡萄牙超級聯賽")
+    team_league_hints = _build_team_league_hints(combined_pool)
+    healed_legs_to_persist: List[Tuple[Any, ...]] = []
 
     for tk in tickets:
         for lg in tk.get("legs") or []:
@@ -1213,8 +1255,9 @@ def _enrich_tickets_with_live_scores(
             cur_lg_state = live_cycle_states.get(lg_name)
             cur_lg_code = cur_lg_state.get("current_code") if isinstance(cur_lg_state, dict) else None
 
-            # Use permanently frozen pre_rates_json if stored; otherwise compute strictly pre-match (< match_date)
-            # + frozen pattern_prediction_logs.cycle_code so settled matches NEVER retroactively flip!
+            # Use permanently frozen pre_rates_json if stored.
+            # Auto-heal ONLY broken fallback snapshots (where a prior OCR typo like 史徹城/愛華蟬 caused
+            # db_rec=None -> cycle_code=None or odds_source='betslip_single') once real DB odds/league match!
             sr: Optional[Dict[str, Any]] = None
             raw_frozen = leg.get("pre_rates_json")
             if raw_frozen:
@@ -1232,17 +1275,49 @@ def _enrich_tickets_with_live_scores(
                 except Exception:
                     sr = None
 
-            if sr is None:
+            db_res_for_heal = str((db_rec or {}).get("result") or "").upper()
+            needs_broken_heal = bool(
+                sr is not None
+                and (sr.get("cycle_code") not in ("A", "B") or sr.get("odds_source") != "db_exact")
+                and (db_rec is not None or (lg_name and lg_name != "足球賽事"))
+                and (db_res_for_heal not in ("HOME_WIN", "AWAY_WIN") or bool((log_rec or {}).get("cycle_code")))
+            )
+
+            if sr is None or needs_broken_heal:
                 leg_md = str((db_rec or {}).get("match_date") or (log_rec or {}).get("match_date") or "")
                 frozen_cy = (log_rec or {}).get("cycle_code")
-                pre_ctx = _get_pre_match_ab_context(ab_bundle, leg_md) if ab_bundle else full_ctx
-                sr = _compute_leg_system_rates(
+                # For unstarted PENDING matches, use full_ctx (identical to Ask-Image & Parlay5!);
+                # only slice < leg_md when the DB record is already settled so it never leaks itself.
+                if db_res_for_heal in ("HOME_WIN", "AWAY_WIN"):
+                    pre_ctx = _get_pre_match_ab_context(ab_bundle, leg_md) if ab_bundle else full_ctx
+                else:
+                    pre_ctx = full_ctx
+                recomputed_sr = _compute_leg_system_rates(
                     leg,
                     db_rec,
                     pre_ctx,
                     frozen_cycle_code=frozen_cy,
                     current_league_code=cur_lg_code,
                 )
+                if recomputed_sr is not None:
+                    improved = (
+                        sr is None
+                        or (recomputed_sr.get("cycle_code") in ("A", "B") and sr.get("cycle_code") not in ("A", "B"))
+                        or (recomputed_sr.get("odds_source") == "db_exact" and sr.get("odds_source") != "db_exact")
+                    )
+                    if improved:
+                        sr = recomputed_sr
+                        if needs_broken_heal:
+                            healed_legs_to_persist.append(
+                                (
+                                    lg_name or str(leg.get("league") or "足球賽事"),
+                                    str(leg.get("home_team") or ""),
+                                    str(leg.get("away_team") or ""),
+                                    db_kickoff or saved_kickoff,
+                                    json.dumps(recomputed_sr, ensure_ascii=False),
+                                    lid,
+                                )
+                            )
             leg["system_rates"] = sr
 
             ev = _match_leg_to_event(leg, events)
@@ -1425,6 +1500,7 @@ def _enrich_tickets_with_live_scores(
     return {
         "fetched_at": fetched_at,
         "tickets": tickets,
+        "_healed_legs": healed_legs_to_persist,
     }
 
 
@@ -1565,6 +1641,22 @@ def list_live_tickets_with_scores(owner: Optional[str] = None) -> Dict[str, Any]
         ab_bundle=ab_bundle,
     )
 
+    healed_legs = out.pop("_healed_legs", [])
+    if healed_legs:
+        try:
+            with db_session() as conn_h:
+                conn_h.executemany(
+                    """
+                    UPDATE live_bet_legs
+                    SET league = ?, home_team = ?, away_team = ?,
+                        kickoff_hk = COALESCE(?, kickoff_hk), pre_rates_json = ?
+                    WHERE id = ?
+                    """,
+                    healed_legs,
+                )
+        except Exception:
+            pass
+
     # Auto-clean expired finished/old slips so Neon stays lean without breaking multi-day parlays
     now_hk = datetime.now(timezone(timedelta(hours=8)))
     expired_ids: List[int] = []
@@ -1638,7 +1730,9 @@ def create_live_ticket_from_ocr(
 
         pattern_records, pred_logs = _fetch_recent_pattern_records(conn)
         combined_records = pattern_records + pred_logs
+        team_league_hints = _build_team_league_hints(combined_records)
         ab_bundle = _get_cached_ab_bundle(conn)
+        full_ctx = ab_bundle[3] if ab_bundle else None
         cur = conn.execute(
             """
             INSERT INTO live_bet_tickets (owner, title, bet_type, source_image)
@@ -1648,20 +1742,35 @@ def create_live_ticket_from_ocr(
         )
         tid = int(cur.lastrowid)
         for idx, lg in enumerate(legs):
-            db_rec = _match_leg_to_db_record(lg, combined_records, prefer_settled=True)
+            # Prefer today's PENDING match record (and exact bet_line/bet_odds match) over old settled rematches!
+            db_rec = _match_leg_to_db_record(lg, combined_records, prefer_settled=False)
             log_rec = _match_leg_to_db_record(lg, pred_logs, prefer_settled=False) if pred_logs else None
             final_league = lg["league"]
             if (not final_league or final_league == "足球賽事") and db_rec and db_rec.get("league"):
                 final_league = str(db_rec["league"])
+            if (not final_league or final_league == "足球賽事") and log_rec and log_rec.get("league"):
+                final_league = str(log_rec["league"])
+            if not final_league or final_league == "足球賽事":
+                h_hint = team_league_hints.get(clean_hkjc_team(str(lg.get("home_team") or "")))
+                a_hint = team_league_hints.get(clean_hkjc_team(str(lg.get("away_team") or "")))
+                if h_hint and a_hint and h_hint == a_hint:
+                    final_league = h_hint
+                elif h_hint or a_hint:
+                    final_league = h_hint or a_hint
             final_kickoff = lg.get("kickoff_hk") or (
                 _format_db_kickoff(db_rec.get("match_date"), db_rec.get("kickoff_time"))
                 if db_rec
                 else None
             )
-            # Freeze pre-match New/Old View system rates permanently at slip upload time!
+            # Freeze pre-match New/Old View/AI system rates permanently at slip upload time!
+            # For PENDING/unstarted matches, use full_ctx so rates match Ask-Image & Parlay5 100% identically!
             lg_for_rate = {**lg, "league": final_league}
             leg_md = str((db_rec or {}).get("match_date") or (log_rec or {}).get("match_date") or "")
-            pre_ctx = _get_pre_match_ab_context(ab_bundle, leg_md) if ab_bundle else None
+            db_res_up = str((db_rec or {}).get("result") or "").upper()
+            if db_res_up in ("HOME_WIN", "AWAY_WIN"):
+                pre_ctx = _get_pre_match_ab_context(ab_bundle, leg_md) if ab_bundle else full_ctx
+            else:
+                pre_ctx = full_ctx
             frozen_cy = (log_rec or {}).get("cycle_code")
             pre_rates = _compute_leg_system_rates(
                 lg_for_rate, db_rec, pre_ctx, frozen_cycle_code=frozen_cy
