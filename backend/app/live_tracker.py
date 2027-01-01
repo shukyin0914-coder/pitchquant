@@ -752,14 +752,20 @@ def fetch_live_events_for_leagues(leagues: List[str]) -> List[Dict[str, Any]]:
     if "all" not in slugs:
         slugs.append("all")
 
-    # Fetch default live window + yesterday UTC (for recently ended overnight matches)
+    # Fetch 4-day window (yesterday UTC .. +2 days UTC) in a SINGLE range query per named league!
+    # Covers recently finished overnight matches, live today, AND tomorrow / +2d upcoming parlay legs
+    # so EVERY ESPN league gets official exact UTC->HKT kickoff date & time!
     now_utc = datetime.now(timezone.utc)
     yest_str = (now_utc - timedelta(days=1)).strftime("%Y%m%d")
-    tasks: List[Tuple[str, Optional[str]]] = [(sl, None) for sl in slugs]
-    # Also fetch yesterday's date for specific named leagues (so overnight finished matches still match!)
+    plus2_str = (now_utc + timedelta(days=2)).strftime("%Y%m%d")
+    range_param = f"{yest_str}-{plus2_str}"
+
+    tasks: List[Tuple[str, Optional[str]]] = []
     for sl in slugs:
-        if sl != "all":
-            tasks.append((sl, yest_str))
+        if sl == "all":
+            tasks.append((sl, None))
+        else:
+            tasks.append((sl, range_param))
 
     events_by_id: Dict[str, Dict[str, Any]] = {}
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(tasks)))) as pool:
@@ -780,6 +786,13 @@ def _match_leg_to_event(leg: Dict[str, Any], events: List[Dict[str, Any]]) -> Op
     at = str(leg.get("away_team") or "")
     pref_slugs = set(HKJC_LEAGUE_TO_ESPN.get(clean_hkjc_league(str(leg.get("league") or "")), []))
 
+    # Optional date-proximity hint so a 4-day range never confuses quick back-to-back cup/league rematches
+    leg_ko_dt: Optional[datetime] = None
+    raw_ko = str(leg.get("kickoff_hk") or "").strip()
+    if raw_ko:
+        sk = _infer_sort_key_from_mmdd(raw_ko)
+        leg_ko_dt = _parse_sort_key_hk(sk)
+
     best_ev: Optional[Dict[str, Any]] = None
     best_score = 0.0
     for ev in events:
@@ -788,6 +801,18 @@ def _match_leg_to_event(leg: Dict[str, Any], events: List[Dict[str, Any]]) -> Op
         if hs < 0.45 or as_ < 0.45:
             continue
         score = hs + as_ + (0.15 if (pref_slugs and ev["slug"] in pref_slugs) else 0.0)
+        if leg_ko_dt and ev.get("start_iso"):
+            try:
+                ev_dt = datetime.fromisoformat(str(ev["start_iso"]).replace("Z", "+00:00")).astimezone(
+                    timezone(timedelta(hours=8))
+                )
+                hrs_diff = abs((ev_dt - leg_ko_dt).total_seconds()) / 3600.0
+                if hrs_diff <= 6.0:
+                    score += 0.12
+                elif hrs_diff <= 30.0:
+                    score += 0.05
+            except Exception:
+                pass
         if score > best_score:
             best_score = score
             best_ev = ev

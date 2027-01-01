@@ -368,6 +368,7 @@ class OcrTextBox(BaseModel):
     y: float
     w: float = 0.0
     h: float = 0.0
+    src: Optional[str] = None
 
 
 class OcrPayloadRequest(BaseModel):

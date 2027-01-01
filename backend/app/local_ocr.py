@@ -677,14 +677,14 @@ def parse_hkjc_from_ocr_payload(
         row_match_date, has_banner_above = _resolve_match_date_for_y(odds_y, date_banners, fallback_date)
 
         y_top = max(y_min, odds_y - row_step * 0.48)
-        # Allow slightly deeper bottom reach (0.66 * row_step) so bottom-left kickoff time ("23:35" / "02:00") is never clipped!
-        y_bot = min(y_max, odds_y + row_step * 0.66)
+        # Reach cleanly to kickoff time ("23:35" / "02:00") without bleeding into next match row's top!
+        y_bot = min(y_max, odds_y + row_step * 0.64)
         if idx > 0:
             prev_y = anchors[idx - 1][0]
             y_top = max(y_top, (prev_y + odds_y) / 2.0 + 0.003)
         if idx + 1 < len(anchors):
             next_y = anchors[idx + 1][0]
-            y_bot = min(y_bot, (odds_y + next_y) / 2.0 + 0.008)
+            y_bot = min(y_bot, (odds_y + next_y) / 2.0 + 0.002)
         # Also clamp y_top below any mid-page date banner above this row, and y_bot above any date banner below this row
         for by, _ in date_banners:
             if y_top < by < odds_y:
@@ -746,14 +746,20 @@ def parse_hkjc_from_ocr_payload(
         )
 
         kickoff: Optional[str] = None
+        kickoff_from_eng = False
         non_time_left: List[Dict[str, Any]] = []
         for it in left_items:
             raw_txt = it["text"].strip()
             parsed_t = _parse_time_str(raw_txt)
             if parsed_t:
                 # NEVER allow kickoff times (e.g. "02:00", "23:35 C", "04：00") into league/team slots!
-                if it["y"] > odds_y + 0.004 and kickoff is None:
-                    kickoff = parsed_t
+                # Require kickoff timestamp to sit strictly below the away team line (y > odds_y + 0.14 * row_step)
+                # and prefer crisp engWorker rescued times (marked src='eng_time') over fuzzy chi_tra times.
+                if it["y"] > odds_y + row_step * 0.14:
+                    is_eng_t = it.get("src") == "eng_time"
+                    if kickoff is None or (is_eng_t and not kickoff_from_eng):
+                        kickoff = parsed_t
+                        kickoff_from_eng = is_eng_t
                 continue
             if _parse_date_str(raw_txt) or re.search(r"星期[一二三四五六日天]", raw_txt):
                 # NEVER allow mid-page date headers (e.g. "25/12/2026 星期五") into league/team slots!
@@ -887,9 +893,10 @@ def parse_hkjc_from_ocr_payload(
             elif (
                 prev_min is not None
                 and cur_min is not None
-                and prev_min >= 18 * 60
-                and cur_min <= 8 * 60
+                and cur_min < prev_min - 90
             ):
+                # HKJC lists fixtures strictly chronologically: any jump backwards > 90 mins on the same
+                # banner date (e.g. 23:45->00:00, 19:00->02:45, 16:00->01:00, 23:00->10:00) is next day (+1d)!
                 rolled_offset_days += 1
 
             if rolled_offset_days > 0:

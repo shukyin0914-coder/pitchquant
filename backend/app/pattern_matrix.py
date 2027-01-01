@@ -189,19 +189,89 @@ def _find_existing_pattern_record(
     return _match_existing_pattern_in_rows(cand, rows)
 
 
+def _sanitize_kickoff_time(raw: Optional[str]) -> Optional[str]:
+    """Validate & normalize HH:MM kickoff time strictly within 00:00..23:59 (rejects OCR garbage like 60:52)."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", s)
+    if not m:
+        return None
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return None
+
+
+def _compute_pending_midnight_date_fixes(recs: List[Dict[str, Any]]) -> Dict[int, str]:
+    """
+    Detect PENDING matches within the SAME screenshot (`source_image`) whose kickoff time jumped backwards
+    by >90 mins on the exact same `match_date` (e.g. 23:30 -> 00:00 or 22:00 -> 10:00 due to missed mid-page
+    date banner) and compute their corrected +1 day ISO match_date.
+    """
+    from datetime import datetime as _dt, timedelta as _td
+
+    by_img: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in recs:
+        src = str(r.get("source_image") or "").strip()
+        if src and src != "upcoming_ask":
+            by_img[src].append(r)
+
+    fixes: Dict[int, str] = {}
+    for _src, items in by_img.items():
+        if len(items) < 2:
+            continue
+        items_sorted = sorted(items, key=lambda x: int(x.get("id") or 0))
+        rolled_days = 0
+        prev_raw_date = str(items_sorted[0].get("match_date") or "").strip()[:10]
+        ko0 = _sanitize_kickoff_time(items_sorted[0].get("kickoff_time"))
+        prev_min: Optional[int] = (int(ko0[:2]) * 60 + int(ko0[3:])) if ko0 else None
+
+        for rec in items_sorted[1:]:
+            cur_raw_date = str(rec.get("match_date") or "").strip()[:10]
+            ko = _sanitize_kickoff_time(rec.get("kickoff_time"))
+            cur_min: Optional[int] = (int(ko[:2]) * 60 + int(ko[3:])) if ko else None
+
+            if cur_raw_date != prev_raw_date:
+                rolled_days = 0
+                prev_raw_date = cur_raw_date
+            elif prev_min is not None and cur_min is not None and cur_min < prev_min - 90:
+                rolled_days += 1
+
+            if rolled_days > 0 and str(rec.get("result") or "").upper() == "PENDING" and cur_raw_date:
+                try:
+                    new_d = (_dt.strptime(cur_raw_date, "%Y-%m-%d") + _td(days=rolled_days)).strftime("%Y-%m-%d")
+                    if new_d != cur_raw_date:
+                        fixes[int(rec["id"])] = new_d
+                except Exception:
+                    pass
+
+            if cur_min is not None:
+                prev_min = cur_min
+    return fixes
+
+
 def _merge_best_match_meta(
     existing: Dict[str, Any],
     incoming: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Combine existing & incoming metadata, always keeping cleaner team names, real league, kickoff_time, and midnight-safe date."""
-    ex_ko = str(existing.get("kickoff_time") or "").strip() or None
-    in_ko = str(incoming.get("kickoff_time") or "").strip() or None
+    """Combine existing & incoming metadata, always keeping cleaner team names, real league, valid kickoff_time, and midnight-safe date."""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+    ex_ko = _sanitize_kickoff_time(existing.get("kickoff_time"))
+    in_ko = _sanitize_kickoff_time(incoming.get("kickoff_time"))
     best_ko = in_ko or ex_ko
 
     ex_md = str(existing.get("match_date") or "").strip()
     in_md = str(incoming.get("match_date") or "").strip()
+    today_hk = _dt.now(_tz(_td(hours=8))).strftime("%Y-%m-%d")
+    ex_is_pending = str(existing.get("result") or "").upper() == "PENDING"
+
     if best_ko and best_ko < "07:00" and ex_md and in_md:
         best_md = max(ex_md, in_md)
+    elif ex_is_pending and ex_md and in_md and in_md > ex_md and ex_md <= today_hk:
+        # Allow a cleaner re-upload to fix an off-by-1-day wrong past date on a PENDING match
+        best_md = in_md
     elif not ex_ko and in_ko and in_md:
         best_md = in_md
     else:
@@ -4004,6 +4074,22 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
             or is_corrupted_ocr_team(str(r.get("away_team") or ""))
         )
     }
+    pending_midnight_fixes = _compute_pending_midnight_date_fixes(
+        [r for r in rec_rows if int(r["id"]) not in dup_drop_rec_ids and int(r["id"]) not in corrupted_rec_ids]
+    )
+    typo_or_time_fix_ids = {
+        int(r["id"])
+        for r in rec_rows
+        if int(r["id"]) not in dup_drop_rec_ids
+        and int(r["id"]) not in corrupted_rec_ids
+        and (
+            clean_hkjc_team(str(r.get("home_team") or "")) != str(r.get("home_team") or "")
+            or clean_hkjc_team(str(r.get("away_team") or "")) != str(r.get("away_team") or "")
+            or clean_hkjc_league(str(r.get("league") or "")) != str(r.get("league") or "")
+            or (str(r.get("kickoff_time") or "").strip() != "" and _sanitize_kickoff_time(r.get("kickoff_time")) != str(r.get("kickoff_time") or "").strip())
+            or int(r["id"]) in pending_midnight_fixes
+        )
+    }
     ghost_pending_logs: List[Dict[str, Any]] = []
     desync_settled_logs: List[Dict[str, Any]] = []
     stale_record_id_logs = 0
@@ -4108,12 +4194,13 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
             }
         )
 
-    total_cleanable = extra_records + len(corrupted_rec_ids) + extra_logs + len(desync_settled_logs)
+    total_cleanable = extra_records + len(corrupted_rec_ids) + len(typo_or_time_fix_ids) + extra_logs + len(desync_settled_logs)
     return {
         "total_records": len(rec_rows),
         "total_logs": len(log_rows),
         "record_duplicate_groups": len(record_groups),
-        "extra_records": extra_records + len(corrupted_rec_ids),
+        "extra_records": extra_records + len(corrupted_rec_ids) + len(typo_or_time_fix_ids),
+        "typo_or_time_fixes": len(typo_or_time_fix_ids),
         "pending_extra_records": pending_extra_records + sum(
             1 for r in rec_rows if int(r["id"]) in corrupted_rec_ids and str(r.get("result") or "").upper() == "PENDING"
         ),
@@ -4198,6 +4285,7 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
         all_rec_delete_ids = sorted(all_rec_delete_set)
 
         surviving_recs = [dict(r) for r in rec_rows if int(r["id"]) not in all_rec_delete_set]
+        pending_midnight_fixes = _compute_pending_midnight_date_fixes(surviving_recs)
         occupied_rec_keys = {
             (str(r["match_date"]), str(r["home_team"]), str(r["away_team"]), str(r["home_line"]))
             for r in surviving_recs
@@ -4207,39 +4295,71 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
         for r in surviving_recs:
             rid = int(r["id"])
             mf = rec_merged_map.get(rid)
-            if not mf:
+            orig_date = str(r["match_date"])
+            orig_ko = r.get("kickoff_time")
+            orig_lg = str(r["league"])
+            orig_ht = str(r["home_team"])
+            orig_at = str(r["away_team"])
+            orig_zf = r.get("zheng_fan")
+            orig_src = r.get("source_image")
+
+            if mf:
+                new_date = str(mf["match_date"])
+                new_ko = _sanitize_kickoff_time(mf["kickoff_time"])
+                new_lg = clean_hkjc_league(str(mf["league"]))
+                new_ht = clean_hkjc_team(str(mf["home_team"]))
+                new_at = clean_hkjc_team(str(mf["away_team"]))
+                new_zf = mf["zheng_fan"]
+                new_src = mf["source_image"]
+            else:
+                new_date = pending_midnight_fixes.get(rid, orig_date)
+                new_ko = _sanitize_kickoff_time(orig_ko)
+                new_lg = clean_hkjc_league(orig_lg)
+                new_ht = clean_hkjc_team(orig_ht)
+                new_at = clean_hkjc_team(orig_at)
+                new_zf = normalize_ab_code(orig_zf)
+                new_src = orig_src
+
+            # If a single-row fix didn't change anything at all, skip DB update
+            if (
+                not mf
+                and new_date == orig_date
+                and (new_ko or None) == (str(orig_ko).strip() or None if orig_ko is not None else None)
+                and new_lg == orig_lg
+                and new_ht == orig_ht
+                and new_at == orig_at
+                and new_zf == orig_zf
+            ):
                 continue
-            old_k = (str(r["match_date"]), str(r["home_team"]), str(r["away_team"]), str(r["home_line"]))
-            new_date = str(mf["match_date"])
-            new_ht = str(mf["home_team"])
-            new_at = str(mf["away_team"])
+
+            old_k = (orig_date, orig_ht, orig_at, str(r["home_line"]))
             new_k = (new_date, new_ht, new_at, str(r["home_line"]))
             if new_k != old_k:
                 if new_k in occupied_rec_keys:
                     # Preserve original unique key tuple if another surviving row already occupies target key
-                    new_date, new_ht, new_at = str(r["match_date"]), str(r["home_team"]), str(r["away_team"])
+                    new_date, new_ht, new_at = orig_date, orig_ht, orig_at
                 else:
                     occupied_rec_keys.discard(old_k)
                     occupied_rec_keys.add(new_k)
             rec_update_tuples.append(
                 (
                     new_date,
-                    mf["kickoff_time"],
-                    mf["league"],
+                    new_ko,
+                    new_lg,
                     new_ht,
                     new_at,
-                    mf["zheng_fan"],
-                    mf["source_image"],
+                    new_zf,
+                    new_src,
                     rid,
                 )
             )
             r["match_date"] = new_date
-            r["kickoff_time"] = mf["kickoff_time"]
-            r["league"] = mf["league"]
+            r["kickoff_time"] = new_ko
+            r["league"] = new_lg
             r["home_team"] = new_ht
             r["away_team"] = new_at
-            r["zheng_fan"] = mf["zheng_fan"]
-            r["source_image"] = mf["source_image"]
+            r["zheng_fan"] = new_zf
+            r["source_image"] = new_src
 
         # Write 1 & 2: Single batched DELETE + single batched UPDATE on hkjc_pattern_records!
         if all_rec_delete_ids:
@@ -4335,16 +4455,16 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
             if rec_ref and are_same_hkjc_match(l, rec_ref):
                 tgt_rid: Optional[int] = int(rec_ref["id"])
                 tgt_date = str(rec_ref["match_date"])
-                rec_ko = str(rec_ref.get("kickoff_time") or "").strip()
-                orig_ko = str(orig.get("kickoff_time") or "").strip()
-                tgt_ko: Optional[str] = rec_ko or orig_ko or None
-                tgt_lg = str(rec_ref["league"])
-                tgt_ht = str(rec_ref["home_team"])
-                tgt_at = str(rec_ref["away_team"])
+                rec_ko = _sanitize_kickoff_time(rec_ref.get("kickoff_time"))
+                orig_ko = _sanitize_kickoff_time(orig.get("kickoff_time"))
+                tgt_ko: Optional[str] = rec_ko or orig_ko
+                tgt_lg = clean_hkjc_league(str(rec_ref["league"]))
+                tgt_ht = clean_hkjc_team(str(rec_ref["home_team"]))
+                tgt_at = clean_hkjc_team(str(rec_ref["away_team"]))
             else:
                 tgt_rid = None
                 tgt_date = str(orig.get("match_date") or "")
-                tgt_ko = str(orig.get("kickoff_time") or "").strip() or None
+                tgt_ko = _sanitize_kickoff_time(orig.get("kickoff_time"))
                 tgt_lg = clean_hkjc_league(str(orig.get("league") or ""))
                 tgt_ht = clean_hkjc_team(str(orig.get("home_team") or ""))
                 tgt_at = clean_hkjc_team(str(orig.get("away_team") or ""))
@@ -4517,9 +4637,10 @@ def get_parlay5_recommendations() -> Dict[str, Any]:
         ao = round(float(pr.get("away_odds") or 1.9), 2)
         hl = normalize_hkjc_line(str(pr.get("home_line") or ""))
         al = normalize_hkjc_line(str(pr.get("away_line") or ""))
-        lg = str(pr.get("league") or "").strip()
-        ht = str(pr.get("home_team") or "").strip()
-        at = str(pr.get("away_team") or "").strip()
+        lg = clean_hkjc_league(str(pr.get("league") or "").strip())
+        ht = clean_hkjc_team(str(pr.get("home_team") or "").strip())
+        at = clean_hkjc_team(str(pr.get("away_team") or "").strip())
+        kt = _sanitize_kickoff_time(kt) or ""
         if is_corrupted_ocr_team(ht) or is_corrupted_ocr_team(at):
             continue
 

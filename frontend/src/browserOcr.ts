@@ -4,7 +4,7 @@ export interface BrowserOcrPayload {
   filename: string;
   width: number;
   height: number;
-  texts: { text: string; x: number; y: number; w: number; h: number }[];
+  texts: { text: string; x: number; y: number; w: number; h: number; src?: string }[];
   red_grid: number[][];
   green_grid: number[][];
 }
@@ -397,7 +397,7 @@ export function extractOcrAndColorGridInBrowser(
       const lw = leftCanvas.width;
       const lh = leftCanvas.height;
       const leftSpan = leftX1 - leftX0;
-      const leftTexts: { text: string; x: number; y: number; w: number; h: number }[] = [];
+      const leftTexts: { text: string; x: number; y: number; w: number; h: number; src?: string }[] = [];
 
       for (const block of leftRes.data.blocks || []) {
         for (const para of block.paragraphs || []) {
@@ -553,51 +553,62 @@ export function extractOcrAndColorGridInBrowser(
           }
         }
 
-        // Pass 2c: Dedicated Kickoff-Time Digit Rescue (uses fast engWorker with '0123456789:' whitelist!)
-        // Catches small light-grey "02:00" / "23:00" timestamps that Traditional Chinese chi_tra often drops
-        const missingTimeAnchors: { oy: number; top: number; bot: number }[] = [];
+        // Pass 2c: Precision Kickoff-Time Digit Pass (runs fast engWorker with '0123456789:' whitelist on EVERY row!)
+        // Strictly crops BELOW the Away Team text and ABOVE footerY / next row midpoint so engWorker NEVER reads
+        // Away Team strokes or the "更新時間" footer clock as kickoff time, and overrides fuzzy chi_tra digit guesses!
+        const timeScanAnchors: { oy: number; top: number; bot: number }[] = [];
         for (let i = 0; i < oddsAnchors.length; i++) {
           const oy = oddsAnchors[i];
-          let bot = Math.min(0.94, oy + rowStep * 0.66);
+          if (footerY < 0.95 && footerY - oy < rowStep * 0.44) continue;
+          let bot = Math.min(footerY - 0.004, oy + rowStep * 0.64);
           if (i + 1 < oddsAnchors.length) {
-            bot = Math.min(bot, (oy + oddsAnchors[i + 1]) / 2 + 0.008);
+            bot = Math.min(bot, (oy + oddsAnchors[i + 1]) / 2 - 0.003);
           }
-          const top = Math.max(0.05, oy + 0.006);
-          const hasTime = leftTexts.some(
-            (t) => t.x < 0.28 && t.y >= top && t.y <= bot && timeOnlyRe.test(t.text)
+          // Find detected away team line below oy (oy - 0.004 .. oy + rowStep * 0.34) so we start strictly BELOW it
+          const awayLines = leftTexts.filter(
+            (t) =>
+              t.x < 0.28 &&
+              t.y >= oy - 0.004 &&
+              t.y <= oy + rowStep * 0.34 &&
+              isTeamOrLeagueLine(t.text)
           );
-          if (!hasTime && bot > top + 0.015) {
-            missingTimeAnchors.push({ oy, top, bot });
+          let top = Math.max(0.05, oy + rowStep * 0.22);
+          if (awayLines.length > 0) {
+            const awayBottom = Math.max(...awayLines.map((t) => t.y + Math.max(0.010, t.h)));
+            top = Math.max(oy + rowStep * 0.16, Math.min(bot - 0.014, awayBottom - 0.002));
+          }
+          if (bot > top + 0.012) {
+            timeScanAnchors.push({ oy, top, bot });
           }
         }
 
         const dateBannerRe = /\d{1,2}\s*[/\-／]\s*\d{1,2}\s*[/\-／]\s*20\d{2}/;
-        const hasAnyDateBanner = leftTexts.some((t) => t.y < 0.86 && dateBannerRe.test(t.text));
-        // Also detect large inter-row gaps (> 1.28 * rowStep) where HKJC inserts a 2nd date banner (e.g. next day 02:00)
+        const hasAnyDateBanner = leftTexts.some((t) => t.y < Math.min(0.86, footerY) && dateBannerRe.test(t.text));
+        // Detect inter-row gaps (> 1.15 * rowStep) where HKJC inserts a 2nd date banner (e.g. next day 02:00)
         const hasUnparsedMidBannerGap = oddsAnchors.some((oy, i) => {
           if (i + 1 >= oddsAnchors.length) return false;
           const nextOy = oddsAnchors[i + 1];
-          if (nextOy - oy <= rowStep * 1.28) return false;
+          if (nextOy - oy <= rowStep * 1.15) return false;
           const hasBannerInGap = leftTexts.some(
             (t) => t.y > oy + 0.02 && t.y < nextOy - 0.01 && dateBannerRe.test(t.text)
           );
           return !hasBannerInGap;
         });
 
-        if (missingTimeAnchors.length > 0 || !hasAnyDateBanner || hasUnparsedMidBannerGap) {
+        if (timeScanAnchors.length > 0 || !hasAnyDateBanner || hasUnparsedMidBannerGap) {
           const Tesseract = await import('tesseract.js');
           try {
-            if (missingTimeAnchors.length > 0) {
+            if (timeScanAnchors.length > 0) {
               await engWorker.setParameters({
-                tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE,
+                tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
                 tessedit_char_whitelist: '0123456789:',
               });
-              const timeCropW = Math.max(90, Math.min(lw, Math.round(lw * 0.42)));
+              const timeCropW = Math.max(90, Math.min(lw, Math.round(lw * 0.44)));
               const padX = 12;
-              const padY = 12;
-              for (const slot of missingTimeAnchors) {
+              const padY = 10;
+              for (const slot of timeScanAnchors) {
                 const rTop = Math.max(0, Math.floor(slot.top * lh));
-                const rH = Math.max(20, Math.min(lh - rTop, Math.ceil((slot.bot - slot.top) * lh)));
+                const rH = Math.max(18, Math.min(lh - rTop, Math.ceil((slot.bot - slot.top) * lh)));
                 const tCanvas = document.createElement('canvas');
                 tCanvas.width = timeCropW + padX * 2;
                 tCanvas.height = rH + padY * 2;
@@ -608,55 +619,71 @@ export function extractOcrAndColorGridInBrowser(
                 tCtx.drawImage(leftCanvas, 0, rTop, timeCropW, rH, padX, padY, timeCropW, rH);
                 const tRes = await engWorker.recognize(tCanvas, {}, { blocks: true });
                 let foundTime: string | null = null;
+                let foundConf = 0;
                 let foundX = 0.04;
                 let foundY = (slot.top + slot.bot) / 2;
                 for (const block of tRes.data.blocks || []) {
                   for (const para of block.paragraphs || []) {
                     for (const line of para.lines || []) {
+                      if ((line.confidence || 0) < 35) continue;
                       const raw = (line.text || '').replace(/\s+/g, '');
                       const m = raw.match(/(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)/);
-                      if (m) {
+                      if (m && (line.confidence || 0) >= foundConf) {
                         foundTime = `${m[1].padStart(2, '0')}:${m[2]}`;
+                        foundConf = line.confidence || 0;
                         const { x0, y0 } = line.bbox;
                         foundX = leftX0 + (Math.max(0, x0 - padX) / lw) * leftSpan;
                         foundY = (rTop + Math.max(0, y0 - padY)) / lh;
-                        break;
                       }
                     }
-                    if (foundTime) break;
                   }
-                  if (foundTime) break;
                 }
                 if (foundTime) {
+                  // Replace any fuzzy chi_tra kickoff time inside this exact row's time band with crisp engWorker digits
+                  for (let j = leftTexts.length - 1; j >= 0; j--) {
+                    const lt = leftTexts[j];
+                    if (
+                      lt.x < 0.28 &&
+                      lt.y >= slot.oy + rowStep * 0.14 &&
+                      lt.y <= slot.bot + 0.004 &&
+                      timeOnlyRe.test(lt.text) &&
+                      !dateBannerRe.test(lt.text)
+                    ) {
+                      leftTexts.splice(j, 1);
+                    }
+                  }
                   leftTexts.push({
                     text: foundTime,
                     x: Math.min(0.20, foundX),
-                    y: Math.max(slot.oy + 0.012, foundY),
+                    y: Math.max(slot.oy + rowStep * 0.20, foundY),
                     w: 0.08,
                     h: 0.018,
+                    src: 'eng_time',
                   });
                 }
               }
             }
 
-            // Rescue missing top or mid-page date banners (e.g. grey "25/12/2026" / "29/12/2026" missed by chi_tra)
+            // Rescue missing top or mid-page date banners (e.g. grey "25/12/2026" / "02/01/2027" missed by chi_tra)
             if (!hasAnyDateBanner || hasUnparsedMidBannerGap) {
               await engWorker.setParameters({
                 tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
-                tessedit_char_whitelist: '0123456789/',
+                tessedit_char_whitelist: '0123456789/-',
               });
               const dRes = await engWorker.recognize(leftCanvas, {}, { blocks: true });
               for (const block of dRes.data.blocks || []) {
                 for (const para of block.paragraphs || []) {
                   for (const line of para.lines || []) {
                     const raw = (line.text || '').replace(/\s+/g, '');
-                    const dm = raw.match(/(\d{1,2}\/\d{1,2}\/20\d{2})/);
+                    const dm = raw.match(/(\d{1,2}[\/\-]\d{1,2}[\/\-]20\d{2})/);
                     if (dm) {
                       const { x0, y0, x1, y1 } = line.bbox;
+                      const ny = y0 / lh;
+                      if (ny >= footerY) continue;
                       leftTexts.push({
-                        text: dm[1],
+                        text: dm[1].replace(/-/g, '/'),
                         x: leftX0 + (x0 / lw) * leftSpan,
-                        y: y0 / lh,
+                        y: ny,
                         w: ((x1 - x0) / lw) * leftSpan,
                         h: (y1 - y0) / lh,
                       });

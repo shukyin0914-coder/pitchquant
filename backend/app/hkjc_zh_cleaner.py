@@ -304,6 +304,39 @@ _TEAM_EXACT_MAP: Dict[str, str] = {
     "伊磅法克": "伊蒂法克",
     "維馬": "羅馬",
     "巴鶴": "巴蜀",
+    "巴因": "巴蜀",
+    "師城": "侯城",
+    "或沙": "蒙沙",
+    "維勇": "羅勇",
+    "上貝迪斯": "貝迪斯",
+    "禾夫斯堡劉足": "禾夫斯堡女足",
+    "四色笨聯": "四色菊聯",
+    "筒華高斯": "荷華高斯",
+    "宮崎棒牛烏": "宮崎棒牛鳥",
+    "拉西隋萊聯": "拉西薩萊聯",
+    "法馬利卡生": "法馬利卡奧",
+    "阿爾克馬爾青每": "阿爾克馬爾青年隊",
+    "飛燕謹": "飛燕諾",
+    "監十字": "藍十字",
+    "巴杏聯": "巴吞聯",
+    "海登威": "海登咸",
+    "諾定威森林": "諾定咸森林",
+    "威卡": "咸卡",
+    "又坦德": "桑坦德",
+    "索甘哈": "索莫哈",
+    "拉科人魯尼亞": "拉科魯尼亞",
+    "艾科人魯特": "艾科魯特",
+    "風達拉哈拉": "瓜達拉哈拉",
+    "拜仁募尼黑": "拜仁慕尼黑",
+    "東京綠敵": "東京綠茵",
+    "橫瀆水手": "橫濱水手",
+    "障斯索羅": "薩斯索羅",
+    "岡山綠雄": "岡山綠雉",
+    "慕導加柏": "慕遜加柏",
+    "迪加史上晶普": "迪加史卓普",
+    "何屬聖馬丁": "荷屬聖馬丁",
+    "聖基來斯聯": "聖基萊斯聯",
+    "亭玻里": "拿玻里",
 }
 
 _SPAM_KEYWORDS = ("主播", "私信", "福利", "开户", "開戶", "视频", "點擊", "点击", "关注", "關注", "首单", "存款", "00※", "200克年")
@@ -358,12 +391,13 @@ def is_corrupted_text(raw: str) -> bool:
 
 _CORRUPTED_TEAM_ASCII_RE = re.compile(r"""[a-z'".:=;\\~^_*?？!！@#$%+<>,，、/|｜\[\]()（）{}—…`·]""")
 _CORRUPTED_CJK_HYPHEN_RE = re.compile(r"[\u4e00-\u9fff][-－−][\u4e00-\u9fff]")
+_NON_TRAD_OCR_GARBAGE_RE = re.compile(r"[円丽広駅県売黒]")
 _VALID_TEAM_DIGIT_RE = re.compile(r"(?:U\d{2}|(?:^|[\u4e00-\u9fff])(?:04|05|96|98|1860|1899|1900|1907|1910|1911|2000)(?:$|[\u4e00-\u9fffA-Z]))")
 
 
 def is_corrupted_ocr_team(raw: str) -> bool:
     """
-    Stricter OCR gate catching half-cropped bottom rows (`nn'.2n上`, `出過7?k王`, `fy妻`, `三影-一站一邊:`, `2k昂密`, `=理:著1三1`, `7正`).
+    Stricter OCR gate catching half-cropped bottom rows (`nn'.2n上`, `出過7?k王`, `fy妻`, `三影-一站一邊:`, `2k昂密`, `=理:著1三1`, `7正`, `円倉用`).
     Verified 0 false positives across all real HKJC clubs & EN_TO_ZH canonical clubs.
     """
     if is_corrupted_text(raw):
@@ -372,6 +406,8 @@ def is_corrupted_ocr_team(raw: str) -> bool:
     if _CORRUPTED_TEAM_ASCII_RE.search(s):
         return True
     if _CORRUPTED_CJK_HYPHEN_RE.search(s):
+        return True
+    if _NON_TRAD_OCR_GARBAGE_RE.search(s):
         return True
     if re.match(r"^[0-9]", s):
         return True
@@ -466,6 +502,15 @@ def clean_hkjc_team(raw: str) -> str:
     for old, new in _TEAM_CHAR_FIXES:
         # Explicit safe simplified->HK traditional char fixes on teams
         s = s.replace(old, new)
+    # Generalized safe HKJC OCR suffix fixes (e.g. 禾夫斯堡劉足 -> 禾夫斯堡女足, 阿爾克馬爾青每 -> 阿爾克馬爾青年隊)
+    if s.endswith("劉足") and len(s) >= 4:
+        s = s[:-2] + "女足"
+    elif s.endswith("青每") and len(s) >= 4:
+        s = s[:-2] + "青年隊"
+    elif s.endswith("蟬") and len(s) >= 2:
+        cand_dun = s[:-1] + "頓"
+        if cand_dun in _KNOWN_CANONICAL_ZH_TEAMS or cand_dun in ("修咸頓", "保頓", "愛華頓", "白禮頓", "普雷斯頓", "AFC溫布頓", "盧頓", "米爾頓凱恩斯", "史雲頓", "查爾頓"):
+            s = cand_dun
     if s in _TEAM_EXACT_MAP:
         return _TEAM_EXACT_MAP[s]
     return s
