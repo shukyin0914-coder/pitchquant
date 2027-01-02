@@ -1120,7 +1120,7 @@ export const PatternMatrixView: React.FC = () => {
       <div className="grid grid-cols-4 sm:grid-cols-7 gap-1 bg-[#121826] p-1.5 rounded-2xl border border-slate-800">
         {[
           { id: 'ask', label: '問圖分析', icon: Camera },
-          { id: 'parlay5', label: '5關精選', icon: Target },
+          { id: 'parlay5', label: '精選推薦', icon: Target },
           { id: 'pending', label: pendingCount > 0 ? `待補(${pendingCount})` : '待補錄', icon: Clock },
           { id: 'scoreboard', label: '實戰戰績', icon: BarChart3 },
           { id: 'golden', label: '黃金密碼', icon: Trophy },
@@ -2418,7 +2418,7 @@ export const PatternMatrixView: React.FC = () => {
                     onClick={() => setMode('parlay5')}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-black cursor-pointer touch-manipulation"
                   >
-                    <Target className="w-3.5 h-3.5" /> 自動揀 5 關 →
+                    <Target className="w-3.5 h-3.5" /> 單場／5關精選 →
                   </button>
                 )}
                 {effectivePendingLeague !== 'ALL' && (

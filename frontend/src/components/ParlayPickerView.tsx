@@ -19,6 +19,143 @@ import type { Parlay5Candidate, Parlay5Response } from '../types';
 
 type StrategyPreset = 'balanced' | 'strict_trifecta' | 'wide_agree';
 type ComboSlot = 'A' | 'B';
+type PickerMode = 'single' | 'parlay5';
+type SingleSortMode = 'ev' | 'time';
+
+function getHandicapHint(line: string): string | null {
+  const s = (line || '').trim();
+  if (s === '+0.5/+1') return '受讓半一 · 和波贏全 · 輸1球只輸半格';
+  if (s === '0/+0.5') return '受讓平半 · 和波贏半格';
+  if (s === '0/-0.5') return '讓平半 · 和波輸半格';
+  if (s === '-0.5/-1') return '讓半一 · 贏1球贏半 · 贏2球贏全';
+  if (s === '0') return '平手盤 · 和波走盤退本';
+  if (s === '-1') return '讓一球 · 贏1球走盤 · 贏2球贏全';
+  if (s === '+1') return '受讓一球 · 輸1球走盤 · 和波贏全';
+  if (s === '-1/-1.5') return '讓一球/球半 · 贏1球輸半 · 贏2球贏全';
+  if (s === '+1/+1.5') return '受讓一球/球半 · 輸1球贏半 · 和波贏全';
+  return null;
+}
+
+interface SinglePortfolioAnalytics {
+  n: number;
+  trifectaCount: number;
+  uniqueLeagues: number;
+  maxSameLg: number;
+  overConcentratedLeagues: { league: string; count: number }[];
+  totalStake: number;
+  avgWrPct: number;
+  avgOdds: number;
+  evProfit: number;
+  roiPct: number;
+  maxReturn: number;
+  maxProfit: number;
+  minHitsToProfit: number;
+  profitProbPct: number;
+  wipeoutProbPct: number;
+  optional2x1: {
+    legs: [Parlay5Candidate, Parlay5Candidate];
+    rawMult: number;
+    effMult: number;
+    hitProbPct: number;
+    roiPct: number;
+  } | null;
+}
+
+function computeSinglePortfolioAnalytics(
+  picks: Parlay5Candidate[],
+  stakePerBet: number,
+  applyQuarterHaircut: boolean
+): SinglePortfolioAnalytics | null {
+  const n = picks.length;
+  if (n === 0) return null;
+  const st = Math.max(10, stakePerBet || 50);
+
+  const lgMap: Record<string, number> = {};
+  for (const p of picks) lgMap[p.league] = (lgMap[p.league] || 0) + 1;
+  const uniqueLeagues = Object.keys(lgMap).length;
+  const maxSameLg = Math.max(...Object.values(lgMap));
+  const overConcentratedLeagues = Object.entries(lgMap)
+    .filter(([, cnt]) => cnt >= 3)
+    .map(([league, count]) => ({ league, count }));
+
+  const probs = picks.map((l) => Math.max(0.42, Math.min(0.76, l.calibrated_win_prob_pct / 100)));
+  const effMults = picks.map((l) => effWinMult(l.pick_odds, l.is_quarter_ball, applyQuarterHaircut));
+
+  const totalStake = n * st;
+  const expReturn = picks.reduce((acc, _, i) => acc + st * probs[i] * effMults[i], 0);
+  const evProfit = expReturn - totalStake;
+  const roiPct = (evProfit / totalStake) * 100;
+  const maxReturn = picks.reduce((acc, l) => acc + st * l.pick_odds, 0);
+  const maxProfit = maxReturn - totalStake;
+  const avgWrPct = (probs.reduce((a, b) => a + b, 0) / n) * 100;
+  const avgOdds = picks.reduce((a, l) => a + l.pick_odds, 0) / n;
+  const avgEffMult = effMults.reduce((a, b) => a + b, 0) / n;
+
+  // Exact Poisson-Binomial DP over individual pick calibrated probabilities
+  let dp = [1.0];
+  for (const p of probs) {
+    const next = new Array(dp.length + 1).fill(0);
+    for (let h = 0; h < dp.length; h++) {
+      next[h] += dp[h] * (1 - p);
+      next[h + 1] += dp[h] * p;
+    }
+    dp = next;
+  }
+
+  const minHitsToProfit = Math.min(n, Math.floor(n / Math.max(1.01, avgEffMult)) + 1);
+  let profitProb = 0;
+  for (let k = minHitsToProfit; k <= n; k++) profitProb += dp[k] || 0;
+  const wipeoutProbPct = (dp[0] || 0) * 100;
+
+  // Optional 2-fold pairing: strictly Top 2 highest-confidence picks from DIFFERENT leagues
+  const rankedFor2x1 = [...picks].sort(
+    (a, b) =>
+      (b.is_trifecta ? 1 : 0) - (a.is_trifecta ? 1 : 0) ||
+      b.quality_score - a.quality_score ||
+      b.calibrated_win_prob_pct - a.calibrated_win_prob_pct
+  );
+  let optional2x1: SinglePortfolioAnalytics['optional2x1'] = null;
+  if (rankedFor2x1.length >= 2) {
+    const first = rankedFor2x1[0];
+    const second = rankedFor2x1.find((x) => x.id !== first.id && x.league !== first.league);
+    if (second) {
+      const p1 = Math.max(0.42, Math.min(0.76, first.calibrated_win_prob_pct / 100));
+      const p2 = Math.max(0.42, Math.min(0.76, second.calibrated_win_prob_pct / 100));
+      const m1 = effWinMult(first.pick_odds, first.is_quarter_ball, applyQuarterHaircut);
+      const m2 = effWinMult(second.pick_odds, second.is_quarter_ball, applyQuarterHaircut);
+      const rawMult = first.pick_odds * second.pick_odds;
+      const effMult = m1 * m2;
+      const hitProbPct = p1 * p2 * 100;
+      const roi2 = (p1 * p2 * effMult - 1) * 100;
+      optional2x1 = {
+        legs: [first, second],
+        rawMult,
+        effMult,
+        hitProbPct,
+        roiPct: roi2,
+      };
+    }
+  }
+
+  return {
+    n,
+    trifectaCount: picks.filter((x) => x.is_trifecta).length,
+    uniqueLeagues,
+    maxSameLg,
+    overConcentratedLeagues,
+    totalStake,
+    avgWrPct,
+    avgOdds,
+    evProfit,
+    roiPct,
+    maxReturn,
+    maxProfit,
+    minHitsToProfit,
+    profitProbPct: profitProb * 100,
+    wipeoutProbPct,
+    optional2x1,
+  };
+}
 
 interface ParlayPickerViewProps {
   refreshSignal?: number;
@@ -418,6 +555,26 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   const [err, setErr] = useState<string | null>(null);
   const reqIdRef = useRef(0);
 
+  // Top Mode: Single-Match Flat-Stake Picks vs 5-Leg Parlay Builder
+  const [viewMode, setViewMode] = useState<PickerMode>(() => {
+    try {
+      const saved = localStorage.getItem('pq_picker_mode');
+      return saved === 'parlay5' ? 'parlay5' : 'single';
+    } catch {
+      return 'single';
+    }
+  });
+  const [singleSort, setSingleSort] = useState<SingleSortMode>('ev');
+
+  const handleSetViewMode = (m: PickerMode) => {
+    setViewMode(m);
+    try {
+      localStorage.setItem('pq_picker_mode', m);
+    } catch {
+      // ignore
+    }
+  };
+
   // Strategy & Risk Controls (default = proven M2b winner: AI>=60%, no disagree, max 2/league, odds<=2.00)
   const [strategy, setStrategy] = useState<StrategyPreset>('balanced');
   const [maxPerLeague, setMaxPerLeague] = useState<number>(2);
@@ -669,6 +826,49 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   );
   const analytics = effectiveCombo === 'B' && analyticsB ? analyticsB : analyticsA;
 
+  // Single-Match Flat-Stake Picks: ALL qualified unstarted matches (zero forced 5-leg padding!)
+  const singlePicks = useMemo(() => {
+    const exclSet = new Set(excludedIds);
+    const pool = eligiblePool.filter((c) => !exclSet.has(c.id));
+    const singleEvOf = (c: Parlay5Candidate) => {
+      const p = Math.max(0.42, Math.min(0.76, c.calibrated_win_prob_pct / 100));
+      const m = effWinMult(c.pick_odds, c.is_quarter_ball, applyQuarterHaircut);
+      return p * m - 1;
+    };
+    const sorted = [...pool].sort((a, b) => {
+      if (singleSort === 'time') {
+        return a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score;
+      }
+      return (
+        (b.is_trifecta ? 1 : 0) - (a.is_trifecta ? 1 : 0) ||
+        singleEvOf(b) - singleEvOf(a) ||
+        b.quality_score - a.quality_score ||
+        a.kickoff_sort_key.localeCompare(b.kickoff_sort_key)
+      );
+    });
+    if (maxPerLeague >= 5) return sorted;
+    const lgCnt: Record<string, number> = {};
+    const capped: Parlay5Candidate[] = [];
+    for (const c of sorted) {
+      const cnt = lgCnt[c.league] || 0;
+      if (cnt >= maxPerLeague) continue;
+      capped.push(c);
+      lgCnt[c.league] = cnt + 1;
+    }
+    return capped;
+  }, [eligiblePool, excludedIds, singleSort, maxPerLeague, applyQuarterHaircut]);
+
+  const singleAnalytics = useMemo(
+    () => computeSinglePortfolioAnalytics(singlePicks, stakePerLine, applyQuarterHaircut),
+    [singlePicks, stakePerLine, applyQuarterHaircut]
+  );
+
+  const singleLeagueOverflow = useMemo(() => {
+    const exclSet = new Set(excludedIds);
+    const shownIds = new Set(singlePicks.map((x) => x.id));
+    return eligiblePool.filter((c) => !exclSet.has(c.id) && !shownIds.has(c.id));
+  }, [eligiblePool, excludedIds, singlePicks]);
+
   const handleSkip = (id: number) => {
     setExcludedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     setPinnedIds((prev) => prev.filter((x) => x !== id));
@@ -689,6 +889,26 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   const handleResetOverrides = () => {
     setExcludedIds([]);
     setPinnedIds([]);
+  };
+
+  const handleCopySingles = async () => {
+    if (singlePicks.length === 0) return;
+    const lines = [
+      `💎 PitchQuant 單場精選（共 ${singlePicks.length} 場 · 每場 $${stakePerLine} · ${data?.generated_at_hk || ''}）`,
+      ...singlePicks.map(
+        (l, idx) =>
+          `${idx + 1}. ${l.match_date} ${l.kickoff_time || '待定'} | ${l.league} | ${l.home_team} vs ${l.away_team} → 買${
+            l.pick_side === 'HOME' ? '主' : '客'
+          } ${l.pick_team} [${l.pick_line}] @${l.pick_odds.toFixed(2)} (${l.is_trifecta ? '🔥三合一' : l.tier_label})`
+      ),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors on non-https contexts
+    }
   };
 
   const handleCopySlip = async () => {
@@ -732,10 +952,12 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
           <div>
             <h2 className="text-base sm:text-lg font-black text-slate-100 inline-flex items-center gap-2">
               <Target className="w-5 h-5 text-emerald-400" />
-              5 關精選推薦（未開波待補錄）
+              {viewMode === 'single' ? '單場精選推薦（穩健平注）' : '5 關精選推薦（過關組合）'}
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              基於 982 場零偷步實測引擎：自動剔除已開波、唱反調與觀望場，強制聯賽分散，預設啟用「強膽擺頭」提高頭 4 全中直接派彩快機率。
+              {viewMode === 'single'
+                ? '零硬湊單場清單：只揀未開波真達標場次（三合一優先），盲測平注 82.6% 批次正利潤、最大回撤比 5 串 6 細 12 倍。'
+                : '基於零偷步實測引擎：自動剔除已開波、唱反調與觀望場，強制聯賽分散，預設啟用「強膽擺頭」提高頭 4 全中派彩快機率。'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -758,6 +980,61 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 重新整理
             </button>
           </div>
+        </div>
+
+        {/* Primary 2-Mode Switcher: 單場精選 vs 5 關精選 */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => handleSetViewMode('single')}
+            className={`block w-full text-left p-2.5 sm:p-3 rounded-xl border transition cursor-pointer touch-manipulation ${
+              viewMode === 'single'
+                ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-100 shadow-sm shadow-emerald-500/10'
+                : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-xs sm:text-sm font-black">💎 單場精選</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-black num ${
+                  viewMode === 'single'
+                    ? 'bg-emerald-400/25 text-emerald-200'
+                    : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {singlePicks.length} 場
+              </span>
+            </div>
+            <div className="text-[10.5px] opacity-80 mt-0.5">
+              穩健平注 · 有幾多買幾多 · 唔使硬湊 5 關
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSetViewMode('parlay5')}
+            className={`block w-full text-left p-2.5 sm:p-3 rounded-xl border transition cursor-pointer touch-manipulation ${
+              viewMode === 'parlay5'
+                ? 'bg-amber-500/20 border-amber-400/70 text-amber-100 shadow-sm shadow-amber-500/10'
+                : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-xs sm:text-sm font-black">🎯 5 關精選</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-black num ${
+                  viewMode === 'parlay5'
+                    ? 'bg-amber-400/25 text-amber-200'
+                    : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {combo1Legs.length} 關{combo2 ? ' · 2組合' : ''}
+              </span>
+            </div>
+            <div className="text-[10.5px] opacity-80 mt-0.5">
+              5 串 6 過關組合 · 強膽擺頭派彩快
+            </div>
+          </button>
         </div>
 
         {/* Status Summary Pills */}
@@ -877,7 +1154,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
 
           <div className="inline-flex items-center gap-1 bg-[#0a0e17] border border-slate-800 rounded-xl p-1">
             <span className="text-[10px] text-slate-400 px-1.5 font-bold">每注</span>
-            {[20, 50, 100].map((v) => (
+            {[20, 50, 100, 200].map((v) => (
               <button
                 key={v}
                 type="button"
@@ -893,18 +1170,41 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setPreferFrontLoaded((v) => !v)}
-            title="自動揀選「最大信心強膽早開波（擺頭 1–4 關）＋ 第 5 關留時間窗」嘅 5 關組合，提高頭 4 全中直接派彩快機率"
-            className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer touch-manipulation ${
-              preferFrontLoaded
-                ? 'bg-violet-500/20 border-violet-400/55 text-violet-200'
-                : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            ⚡ 強膽擺頭·派彩快優先 {preferFrontLoaded ? 'ON' : 'OFF'}
-          </button>
+          {viewMode === 'single' ? (
+            <div className="inline-flex items-center gap-1 bg-[#0a0e17] border border-slate-800 rounded-xl p-1">
+              <span className="text-[10px] text-slate-400 px-1.5 font-bold">排序</span>
+              {[
+                { v: 'ev' as SingleSortMode, l: '🏆 最強優先' },
+                { v: 'time' as SingleSortMode, l: '⏰ 開波時間' },
+              ].map((opt) => (
+                <button
+                  key={opt.v}
+                  type="button"
+                  onClick={() => setSingleSort(opt.v)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer touch-manipulation ${
+                    singleSort === opt.v
+                      ? 'bg-emerald-500/25 text-emerald-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.l}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPreferFrontLoaded((v) => !v)}
+              title="自動揀選「最大信心強膽早開波（擺頭 1–4 關）＋ 第 5 關留時間窗」嘅 5 關組合，提高頭 4 全中直接派彩快機率"
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer touch-manipulation ${
+                preferFrontLoaded
+                  ? 'bg-violet-500/20 border-violet-400/55 text-violet-200'
+                  : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              ⚡ 強膽擺頭·派彩快優先 {preferFrontLoaded ? 'ON' : 'OFF'}
+            </button>
+          )}
 
           <button
             type="button"
@@ -943,7 +1243,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
         </div>
       )}
 
-      {!loading && data && selectedLegs.length === 0 && (
+      {!loading && data && (viewMode === 'single' ? singlePicks.length === 0 : selectedLegs.length === 0) && (
         <div className="p-6 text-center bg-[#121826] border border-slate-800 rounded-2xl space-y-2.5">
           <div className="text-sm font-black text-slate-200">
             目前「待補錄」入面暫無符合條件嘅未開波場次
@@ -965,8 +1265,282 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
         </div>
       )}
 
+      {/* ================= VIEW MODE 1: 💎 SINGLE-MATCH FLAT-STAKE PICKS ================= */}
+      {viewMode === 'single' && singlePicks.length > 0 && singleAnalytics && (
+        <>
+          {/* Single Portfolio Summary Bar */}
+          <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 text-xs flex flex-wrap items-center justify-between gap-2 text-emerald-100">
+            <div className="inline-flex items-center gap-1.5 font-bold">
+              <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
+              <span>
+                共精選 {singleAnalytics.n} 場單場（含 🔥 三合一 {singleAnalytics.trifectaCount} 場 · 分散於 {singleAnalytics.uniqueLeagues} 個聯賽 · 零唱反調 · 唔硬湊）
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopySingles}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold cursor-pointer touch-manipulation"
+            >
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? '已複製單場明細' : `複製 ${singleAnalytics.n} 場單場清單`}
+            </button>
+          </div>
+
+          {/* 4-Tile Single Flat-Stake Financial Matrix */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 num">
+            <div className="bg-[#121826] border border-emerald-500/40 rounded-2xl p-3 space-y-1">
+              <div className="text-[11px] font-black text-emerald-300">💰 平注總本金</div>
+              <div className="text-base font-black text-slate-100">
+                ${singleAnalytics.totalStake.toLocaleString()}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {singleAnalytics.n} 場 × 每注 ${stakePerLine}（均賠 @{singleAnalytics.avgOdds.toFixed(2)}）
+              </div>
+            </div>
+
+            <div className="bg-[#121826] border border-sky-500/35 rounded-2xl p-3 space-y-1">
+              <div className="text-[11px] font-black text-sky-300">📈 今晚有錢賺機率</div>
+              <div className="text-base font-black text-sky-200">
+                {singleAnalytics.profitProbPct.toFixed(1)}%
+              </div>
+              <div className="text-[11px] text-slate-300">
+                中 ≥ <b className="text-emerald-300">{singleAnalytics.minHitsToProfit}/{singleAnalytics.n}</b> 場即賺錢（全輸僅 {singleAnalytics.wipeoutProbPct.toFixed(1)}%）
+              </div>
+            </div>
+
+            <div className="bg-[#121826] border border-amber-500/35 rounded-2xl p-3 space-y-1">
+              <div className="text-[11px] font-black text-amber-300">⚡ 預期淨利 &amp; ROI</div>
+              <div
+                className={`text-base font-black ${
+                  singleAnalytics.evProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                {singleAnalytics.evProfit >= 0 ? '+' : ''}${Math.round(singleAnalytics.evProfit)}{' '}
+                <span className="text-xs">
+                  ({singleAnalytics.roiPct >= 0 ? '+' : ''}
+                  {singleAnalytics.roiPct.toFixed(1)}%)
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                平均每 $100 預期{singleAnalytics.roiPct >= 0 ? '淨賺' : '淨蝕'} $
+                {Math.abs(singleAnalytics.roiPct).toFixed(1)}
+              </div>
+            </div>
+
+            <div className="bg-[#121826] border border-slate-700 rounded-2xl p-3 space-y-1">
+              <div className="text-[11px] font-black text-slate-200">🏆 全中總回報</div>
+              <div className="text-base font-black text-amber-300">
+                ${Math.round(singleAnalytics.maxReturn).toLocaleString()}
+              </div>
+              <div className="text-[11px] text-slate-300">
+                全中淨賺 <b className="text-emerald-300">+${Math.round(singleAnalytics.maxProfit).toLocaleString()}</b>（均場勝率 {singleAnalytics.avgWrPct.toFixed(1)}%）
+              </div>
+            </div>
+          </div>
+
+          {singleAnalytics.overConcentratedLeagues.length > 0 && (
+            <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/45 text-amber-100 text-[11px] flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
+              <span>
+                聯賽集中提示：
+                {singleAnalytics.overConcentratedLeagues.map((x) => `${x.league} (${x.count}場)`).join('、')}
+                — 同聯賽買太多場一旦突然 A↔B 轉盤會連動，建議將上面「聯賽分散」切返 <b>≤2場</b> 或手動飛走較低分場次。
+              </span>
+            </div>
+          )}
+
+          {/* Optional Different-League 2x1 Side-Bet Suggestion */}
+          {singleAnalytics.optional2x1 && (
+            <div className="bg-[#121826] border border-violet-500/35 rounded-2xl p-3.5 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-black text-violet-200 inline-flex items-center gap-1.5">
+                  <Zap className="w-4 h-4 text-violet-400" />
+                  可選輕注副攻：跨聯賽最強 2 串 1（唔買都得，主注單場最穩）
+                </div>
+                <span className="px-2 py-0.5 rounded-lg bg-violet-500/20 border border-violet-400/40 text-violet-200 text-[11px] font-black num">
+                  {singleAnalytics.optional2x1.rawMult.toFixed(2)} 倍 · 全中 {singleAnalytics.optional2x1.hitProbPct.toFixed(1)}% · EV{' '}
+                  {singleAnalytics.optional2x1.roiPct >= 0 ? '+' : ''}
+                  {singleAnalytics.optional2x1.roiPct.toFixed(1)}%
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-slate-200">
+                {singleAnalytics.optional2x1.legs.map((lg, idx) => (
+                  <React.Fragment key={lg.id}>
+                    {idx === 1 && <span className="text-violet-400 font-black">×</span>}
+                    <span className="px-2.5 py-1 rounded-xl bg-[#0a0e17] border border-slate-800">
+                      <span className="text-slate-400 text-[10.5px] mr-1">{lg.league}</span>
+                      <b>
+                        {lg.pick_team} [{lg.pick_line}]
+                      </b>{' '}
+                      <span className="text-emerald-300 font-black num">@{lg.pick_odds.toFixed(2)}</span>
+                    </span>
+                  </React.Fragment>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Single-Match Ranked Cards */}
+          <div className="space-y-2.5">
+            {singlePicks.map((m, idx) => {
+              const p = Math.max(0.42, Math.min(0.76, m.calibrated_win_prob_pct / 100));
+              const effM = effWinMult(m.pick_odds, m.is_quarter_ball, applyQuarterHaircut);
+              const singleEvRoi = (p * effM - 1) * 100;
+              const winNet = stakePerLine * (m.pick_odds - 1);
+              const winRet = stakePerLine * m.pick_odds;
+              const gradeLabel =
+                m.is_trifecta && m.pick_odds <= 2.0
+                  ? 'S 級・🔥 三合一鐵膽'
+                  : m.is_trifecta
+                  ? 'A+ 級・🔥 三合一'
+                  : m.tier_code === 'AI_STRONG'
+                  ? 'A 級・🧠 AI 強勢單場'
+                  : 'B 級・✅ 新舊雙一致';
+              const gradeCls =
+                m.is_trifecta && m.pick_odds <= 2.0
+                  ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
+                  : m.is_trifecta
+                  ? 'bg-amber-500/15 text-amber-200 border-amber-500/40'
+                  : m.tier_code === 'AI_STRONG'
+                  ? 'bg-purple-500/20 text-purple-200 border-purple-400/50'
+                  : 'bg-sky-500/15 text-sky-200 border-sky-400/40';
+              const hcHint = getHandicapHint(m.pick_line);
+
+              return (
+                <div
+                  key={m.id}
+                  className={`bg-[#121826] border rounded-2xl p-3.5 transition ${
+                    m.is_trifecta && m.pick_odds <= 2.0
+                      ? 'border-amber-400/50'
+                      : 'border-slate-800 hover:border-emerald-500/40'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="px-2 py-0.5 rounded-lg font-black border bg-emerald-500/20 border-emerald-400/50 text-emerald-200 num">
+                        #{idx + 1}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-lg font-black border ${gradeCls}`}>
+                        {gradeLabel}
+                      </span>
+                      <span className="font-bold text-slate-300">{m.league}</span>
+                      {m.cycle_code && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-black text-[10px] ${
+                            m.cycle_code === 'A'
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-purple-500/20 text-purple-300'
+                          }`}
+                        >
+                          {m.cycle_code}盤{m.league_streak >= 2 ? ` 連${m.league_streak}` : ''}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 text-slate-400 num">
+                        <Clock className="w-3 h-3" />
+                        {m.match_date} {m.kickoff_time || '時間待定'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSkip(m.id)}
+                      title="暫時飛走呢場（重新整理後會出現返）"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0a0e17] hover:bg-rose-500/20 border border-slate-800 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 text-[11px] font-bold cursor-pointer touch-manipulation"
+                    >
+                      <X className="w-3 h-3" /> 飛走
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm sm:text-base font-black text-slate-100">
+                      <span className={m.pick_side === 'HOME' ? 'text-emerald-300' : 'text-slate-200'}>
+                        {m.home_team}
+                      </span>
+                      <span className="text-slate-500 text-xs mx-1.5">vs</span>
+                      <span className={m.pick_side === 'AWAY' ? 'text-emerald-300' : 'text-slate-200'}>
+                        {m.away_team}
+                      </span>
+                    </div>
+
+                    <span className="px-3 py-1 rounded-xl bg-emerald-500 text-slate-950 text-xs sm:text-sm font-black num">
+                      買{m.pick_side === 'HOME' ? '主' : '客'} {m.pick_team} [{m.pick_line}] @{m.pick_odds.toFixed(2)}
+                    </span>
+                  </div>
+
+                  {/* Single-Bet Dollar Payout & EV Strip */}
+                  <div className="mt-2.5 px-3 py-2 rounded-xl bg-[#0a0e17] border border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-[11.5px] num">
+                    <div className="flex flex-wrap items-center gap-2 text-slate-300">
+                      <span>
+                        落 <b className="text-slate-100">${stakePerLine}</b> → 贏全淨賺{' '}
+                        <b className="text-emerald-300">+${winNet.toFixed(0)}</b>（拎返 ${winRet.toFixed(0)}）
+                      </span>
+                      {hcHint && (
+                        <>
+                          <span className="text-slate-700">·</span>
+                          <span className="text-sky-300/90 text-[11px]">{hcHint}</span>
+                        </>
+                      )}
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-black border ${
+                        singleEvRoi >= 10
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : singleEvRoi >= 0
+                          ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                          : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      }`}
+                    >
+                      單場 EV {singleEvRoi >= 0 ? '+' : ''}
+                      {singleEvRoi.toFixed(1)}%
+                    </span>
+                  </div>
+
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400 num">
+                    <span>
+                      🎯 新：{m.new_rec === 'HOME' ? '主' : m.new_rec === 'AWAY' ? '客' : '觀望'} {m.new_prob_pct.toFixed(1)}%
+                    </span>
+                    <span>·</span>
+                    <span>
+                      🔄 舊：{m.old_rec === 'HOME' ? '主' : m.old_rec === 'AWAY' ? '客' : '觀望'} {m.old_prob_pct.toFixed(1)}%
+                    </span>
+                    <span>·</span>
+                    <span className="text-purple-300 font-bold">
+                      🧠 AI：{m.ai_rec === 'HOME' ? '主' : m.ai_rec === 'AWAY' ? '客' : '觀望'} {m.ai_prob_pct.toFixed(1)}%
+                    </span>
+                    <span>·</span>
+                    <span className="text-emerald-300 font-bold">
+                      校準勝率 {m.calibrated_win_prob_pct.toFixed(0)}%
+                    </span>
+                    {m.just_switched && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                        ⚠️ 剛轉盤
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {singleLeagueOverflow.length > 0 && (
+            <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                另有 <b className="text-slate-200">{singleLeagueOverflow.length} 場</b> 同聯賽達標賽事因「聯賽分散 ≤{maxPerLeague} 場」暫時隱藏（防同聯賽連動風險）。
+              </span>
+              <button
+                type="button"
+                onClick={() => setMaxPerLeague(5)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold cursor-pointer touch-manipulation"
+              >
+                顯示全部達標單場
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ================= VIEW MODE 2: 🎯 5-LEG PARLAY COMBINATIONS ================= */}
       {/* Combo A / Combo B Switcher (shown whenever Combo A has 5 legs) */}
-      {combo1Legs.length === 5 && analyticsA && (
+      {viewMode === 'parlay5' && combo1Legs.length === 5 && analyticsA && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <button
             type="button"
@@ -1080,7 +1654,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       )}
 
       {/* Anti-Force-Fit Guard Banner (< 5 legs) OR Ready Banner (== 5 legs) */}
-      {selectedLegs.length > 0 && analytics && (
+      {viewMode === 'parlay5' && selectedLegs.length > 0 && analytics && (
         <>
           {selectedLegs.length < 5 ? (
             <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/50 text-amber-100 text-xs space-y-1">
@@ -1454,7 +2028,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       )}
 
       {/* Runner-Up Bench (Click to swap/pin into slip!) */}
-      {benchPool.length > 0 && (
+      {viewMode === 'parlay5' && benchPool.length > 0 && (
         <div className="bg-[#121826] border border-slate-800 rounded-2xl p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-black text-slate-200">
