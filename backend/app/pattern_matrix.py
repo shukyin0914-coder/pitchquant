@@ -27,6 +27,7 @@ from .hkjc_zh_cleaner import (
     clean_hkjc_league,
     clean_hkjc_pattern_database,
     clean_hkjc_team,
+    infer_known_hkjc_league,
     is_corrupted_ocr_team,
     is_dirty_hkjc_league,
     rows_need_hkjc_cleaning,
@@ -122,7 +123,7 @@ def _date_window_3(match_date: str) -> List[str]:
     raw = str(match_date or "").strip()[:10]
     try:
         d = _date.fromisoformat(raw)
-        return [(d - _td(days=1)).isoformat(), d.isoformat(), (d + _td(days=1)).isoformat()]
+        return [(d + _td(days=off)).isoformat() for off in (0, -1, 1, -2, 2, -3, 3)]
     except Exception:
         return [raw] if raw else []
 
@@ -3892,6 +3893,7 @@ _DUP_REASON_ZH: Dict[str, str] = {
     "EXACT_DUP": "完全重複",
     "LINE_SHIFT": "變盤重複",
     "MIDNIGHT_DRIFT": "跨午夜差1日",
+    "EARLY_UPLOAD_DUP": "提早問盤日期偏差重複",
     "OCR_TYPO": "OCR錯字重複",
     "DUP_RECORD_ID": "同場多筆戰績",
     "ORPHAN_LOG": "已刪賽事殘留戰績",
@@ -3941,20 +3943,22 @@ def _cluster_duplicate_rows(rows: List[Dict[str, Any]]) -> List[Tuple[List[Dict[
                     union(a_idx, b_idx)
                     pair_reasons[(a_idx, b_idx)] = reason
 
-        # Compare against md + 1 day
+        # Compare against md + 1..3 days (catches midnight drift AND 2–3 day early-upload duplicates!)
         try:
-            next_md = (_date.fromisoformat(md) + _td(days=1)).isoformat()
+            base_d = _date.fromisoformat(md)
         except Exception:
             continue
-        next_idxs = by_date.get(next_md)
-        if not next_idxs:
-            continue
-        for a_idx in idxs:
-            for b_idx in next_idxs:
-                reason = are_same_hkjc_match(rows[a_idx], rows[b_idx])
-                if reason:
-                    union(a_idx, b_idx)
-                    pair_reasons[(a_idx, b_idx)] = reason
+        for delta_d in (1, 2, 3):
+            next_md = (base_d + _td(days=delta_d)).isoformat()
+            next_idxs = by_date.get(next_md)
+            if not next_idxs:
+                continue
+            for a_idx in idxs:
+                for b_idx in next_idxs:
+                    reason = are_same_hkjc_match(rows[a_idx], rows[b_idx])
+                    if reason:
+                        union(a_idx, b_idx)
+                        pair_reasons[(a_idx, b_idx)] = reason
 
     clusters: Dict[int, List[int]] = defaultdict(list)
     for i in range(len(rows)):
@@ -4027,15 +4031,17 @@ def _cluster_duplicate_logs(
                     union(a_idx, b_idx)
                     pair_reasons[(a_idx, b_idx)] = reason
         try:
-            next_md = (_date.fromisoformat(md) + _td(days=1)).isoformat()
+            base_d = _date.fromisoformat(md)
         except Exception:
             continue
-        for a_idx in idxs:
-            for b_idx in by_date.get(next_md, []):
-                reason = are_same_hkjc_match(logs[a_idx], logs[b_idx])
-                if reason:
-                    union(a_idx, b_idx)
-                    pair_reasons[(a_idx, b_idx)] = reason
+        for delta_d in (1, 2, 3):
+            next_md = (base_d + _td(days=delta_d)).isoformat()
+            for a_idx in idxs:
+                for b_idx in by_date.get(next_md, []):
+                    reason = are_same_hkjc_match(logs[a_idx], logs[b_idx])
+                    if reason:
+                        union(a_idx, b_idx)
+                        pair_reasons[(a_idx, b_idx)] = reason
 
     clusters: Dict[int, List[int]] = defaultdict(list)
     for i in range(len(logs)):
@@ -4195,7 +4201,7 @@ def audit_duplicate_pattern_records() -> Dict[str, Any]:
         and (
             clean_hkjc_team(str(r.get("home_team") or "")) != str(r.get("home_team") or "")
             or clean_hkjc_team(str(r.get("away_team") or "")) != str(r.get("away_team") or "")
-            or clean_hkjc_league(str(r.get("league") or "")) != str(r.get("league") or "")
+            or infer_known_hkjc_league(str(r.get("league") or ""), str(r.get("home_team") or ""), str(r.get("away_team") or "")) != str(r.get("league") or "")
             or (str(r.get("kickoff_time") or "").strip() != "" and _sanitize_kickoff_time(r.get("kickoff_time")) != str(r.get("kickoff_time") or "").strip())
             or int(r["id"]) in pending_midnight_fixes
         )
@@ -4416,17 +4422,17 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
             if mf:
                 new_date = str(mf["match_date"])
                 new_ko = _sanitize_kickoff_time(mf["kickoff_time"])
-                new_lg = clean_hkjc_league(str(mf["league"]))
                 new_ht = clean_hkjc_team(str(mf["home_team"]))
                 new_at = clean_hkjc_team(str(mf["away_team"]))
+                new_lg = infer_known_hkjc_league(str(mf["league"]), new_ht, new_at)
                 new_zf = mf["zheng_fan"]
                 new_src = mf["source_image"]
             else:
                 new_date = pending_midnight_fixes.get(rid, orig_date)
                 new_ko = _sanitize_kickoff_time(orig_ko)
-                new_lg = clean_hkjc_league(orig_lg)
                 new_ht = clean_hkjc_team(orig_ht)
                 new_at = clean_hkjc_team(orig_at)
+                new_lg = infer_known_hkjc_league(orig_lg, new_ht, new_at)
                 new_zf = normalize_ab_code(orig_zf)
                 new_src = orig_src
 
@@ -4568,16 +4574,16 @@ def cleanup_duplicate_pattern_records() -> Dict[str, Any]:
                 rec_ko = _sanitize_kickoff_time(rec_ref.get("kickoff_time"))
                 orig_ko = _sanitize_kickoff_time(orig.get("kickoff_time"))
                 tgt_ko: Optional[str] = rec_ko or orig_ko
-                tgt_lg = clean_hkjc_league(str(rec_ref["league"]))
                 tgt_ht = clean_hkjc_team(str(rec_ref["home_team"]))
                 tgt_at = clean_hkjc_team(str(rec_ref["away_team"]))
+                tgt_lg = infer_known_hkjc_league(str(rec_ref["league"]), tgt_ht, tgt_at)
             else:
                 tgt_rid = None
                 tgt_date = str(orig.get("match_date") or "")
                 tgt_ko = _sanitize_kickoff_time(orig.get("kickoff_time"))
-                tgt_lg = clean_hkjc_league(str(orig.get("league") or ""))
                 tgt_ht = clean_hkjc_team(str(orig.get("home_team") or ""))
                 tgt_at = clean_hkjc_team(str(orig.get("away_team") or ""))
+                tgt_lg = infer_known_hkjc_league(str(orig.get("league") or ""), tgt_ht, tgt_at)
 
             old_k = (str(orig["match_date"]), str(orig["home_team"]), str(orig["away_team"]), str(orig["home_line"]))
             new_k = (tgt_date, tgt_ht, tgt_at, str(orig["home_line"]))

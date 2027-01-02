@@ -336,8 +336,59 @@ _TEAM_EXACT_MAP: Dict[str, str] = {
     "迪加史上晶普": "迪加史卓普",
     "何屬聖馬丁": "荷屬聖馬丁",
     "聖基來斯聯": "聖基萊斯聯",
+    "聖基烘斯聯": "聖基萊斯聯",
     "亭玻里": "拿玻里",
+    # Verified Jan-02 full cloud audit (33 confirmed OCR typo fixes)
+    "候城": "侯城",
+    "賣倫天拿": "費倫天拿",
+    "士碎亭": "士砵亭",
+    "勒芯": "勒芒",
+    "布里斯班狠吼女足": "布里斯班獅吼女足",
+    "享克": "亨克",
+    "埃友石油": "埃及石油",
+    "違斯威": "域斯咸",
+    "早十柏流浪": "昆士柏流浪",
+    "長珍": "狼隊",
+    "圓芬威": "賀芬咸",
+    "声古綠苗": "東京綠茵",
+    "夕止": "千葉市原",
+    "仙台沁那比女足": "仙台邁那比女足",
+    "埼玉伊分女足": "埼玉伊芬女足",
+    "相模原野島斯特拉女": "相模原野島斯特拉女足",
+    "基利奧帕達陶次": "基利奧帕達陶瓷",
+    "穩阿伊功SC": "穆阿伊瑟SC",
+    "圖盧繼": "圖盧茲",
+    "阿爾巴厂特": "阿爾巴塞特",
+    "國際什士": "國際杜古",
+    "切汐垃車": "切洛拉高",
+    "明斯吉戴模": "明斯克戴拿模",
+    "沣屡圭巧取": "法屬圭亞那",
+    "了蘭莫拉": "薩莫拉",
+    "枚勤謀本爾": "格勒諾布爾",
+    "心七": "格羅寧根",
+    "恶蒜柄女早": "愛華頓女足",
+    "弗杜吆": "費城聯",
+    "真十收": "高士路",
+    "正壌": "FC今治",
+    "R品許": "飛燕諾",
 }
+
+# Verified pair -> canonical league overrides when OCR missed the league banner ("未知聯賽")
+_UNKNOWN_LEAGUE_PAIR_MAP: Dict[Tuple[str, str], str] = {
+    ("薩莫拉", "貝迪斯"): "西班牙盃",
+    ("利亞拿", "波圖"): "葡萄牙盃",
+    ("奧特海維利", "韋斯達路"): "比利時甲組聯賽",
+}
+
+
+def infer_known_hkjc_league(raw_league: str, home_team: str, away_team: str) -> str:
+    lg = clean_hkjc_league(raw_league or "")
+    if lg and lg != "未知聯賽":
+        return lg
+    ht = clean_hkjc_team(home_team or "")
+    at = clean_hkjc_team(away_team or "")
+    inferred = _UNKNOWN_LEAGUE_PAIR_MAP.get((ht, at)) or _UNKNOWN_LEAGUE_PAIR_MAP.get((at, ht))
+    return inferred or lg or "未知聯賽"
 
 _SPAM_KEYWORDS = ("主播", "私信", "福利", "开户", "開戶", "视频", "點擊", "点击", "关注", "關注", "首单", "存款", "00※", "200克年")
 _KANA_RE = re.compile(r"[\u3040-\u30ff]")
@@ -400,9 +451,11 @@ def is_corrupted_ocr_team(raw: str) -> bool:
     Stricter OCR gate catching half-cropped bottom rows (`nn'.2n上`, `出過7?k王`, `fy妻`, `三影-一站一邊:`, `2k昂密`, `=理:著1三1`, `7正`, `円倉用`).
     Verified 0 false positives across all real HKJC clubs & EN_TO_ZH canonical clubs.
     """
-    if is_corrupted_text(raw):
-        return True
     s = (raw or "").strip()
+    if s in _TEAM_EXACT_MAP:
+        return False
+    if is_corrupted_text(s):
+        return True
     if _CORRUPTED_TEAM_ASCII_RE.search(s):
         return True
     if _CORRUPTED_CJK_HYPHEN_RE.search(s):
@@ -784,10 +837,11 @@ def are_same_hkjc_match(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
     """
     Determine whether two HKJC match dicts represent the EXACT SAME football fixture.
     Returns a duplicate reason code or None:
-      - 'EXACT_DUP'      : same date, same cleaned teams, same line
-      - 'LINE_SHIFT'     : same date, same cleaned teams, different handicap line (變盤重複)
-      - 'MIDNIGHT_DRIFT' : ±1 day, same cleaned teams (跨午夜日期差 1 日)
-      - 'OCR_TYPO'       : ±1 day, 1-char OCR typo or half-cropped garbled team name
+      - 'EXACT_DUP'        : same date, same cleaned teams, same line
+      - 'LINE_SHIFT'       : same date, same cleaned teams, different handicap line (變盤重複)
+      - 'MIDNIGHT_DRIFT'   : ±1 day, same cleaned teams (跨午夜日期差 1 日)
+      - 'EARLY_UPLOAD_DUP' : 2–3 days apart, exact same cleaned teams + same league + (same line / same ko / missing ko)
+      - 'OCR_TYPO'         : ±1 day, 1-char OCR typo, half-cropped garble, or column-shifted league-in-team duplicate
     Strictly guards category tags (女足/U21/B隊) so distinct squads are NEVER merged!
     """
     da = _parse_iso_date_safe(a.get("match_date"))
@@ -795,7 +849,7 @@ def are_same_hkjc_match(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
     if da is None or db is None:
         return None
     dd = abs((da - db).days)
-    if dd > 1:
+    if dd > 3:
         return None
 
     ha = clean_hkjc_team(str(a.get("home_team") or ""))
@@ -805,19 +859,8 @@ def are_same_hkjc_match(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
     if not ha or not aa or not hb or not ab:
         return None
 
-    if _team_category_tags(ha) != _team_category_tags(hb) or _team_category_tags(aa) != _team_category_tags(ab):
-        return None
-
     hl_a = str(a.get("home_line") or "").strip()
     hl_b = str(b.get("home_line") or "").strip()
-
-    # Tier 1: Exact cleaned teams within ±1 day (two clubs NEVER play two real matches on consecutive days)
-    if ha == hb and aa == ab:
-        if dd == 0:
-            return "LINE_SHIFT" if (hl_a and hl_b and hl_a != hl_b) else "EXACT_DUP"
-        return "MIDNIGHT_DRIFT"
-
-    # Tier 2: One team exact, other team OCR typo or half-cropped garble
     lg_a = clean_hkjc_league(str(a.get("league") or ""))
     lg_b = clean_hkjc_league(str(b.get("league") or ""))
     same_lg = bool(lg_a and lg_b and (lg_a == lg_b or lg_a == "未知聯賽" or lg_b == "未知聯賽"))
@@ -831,12 +874,43 @@ def are_same_hkjc_match(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
             and abs(ho_a - ho_b) <= 0.02
             and abs(ao_a - ao_b) <= 0.02
         )
+        exact_same_odds = bool(
+            hl_a and hl_b and hl_a == hl_b
+            and ho_a > 0 and ho_b > 0
+            and abs(ho_a - ho_b) <= 0.005
+            and abs(ao_a - ao_b) <= 0.005
+        )
     except Exception:
         same_odds = False
+        exact_same_odds = False
 
     ko_a = str(a.get("kickoff_time") or "").strip()
     ko_b = str(b.get("kickoff_time") or "").strip()
     same_ko = bool(ko_a and ko_b and ko_a == ko_b)
+
+    # Column-shifted OCR duplicate: e.g. `世盃 vs 法國 [-1]@1.80/2.03` duplicating `法國 vs 塞內加爾 [-1]@1.80/2.03` on same date!
+    if dd <= 1 and exact_same_odds:
+        if (ha in CANONICAL_LEAGUE_SET and aa == hb and hb not in CANONICAL_LEAGUE_SET) or (
+            hb in CANONICAL_LEAGUE_SET and ab == ha and ha not in CANONICAL_LEAGUE_SET
+        ):
+            return "OCR_TYPO"
+
+    if _team_category_tags(ha) != _team_category_tags(hb) or _team_category_tags(aa) != _team_category_tags(ab):
+        return None
+
+    # Tier 1: Exact cleaned teams within ±1 day (two clubs NEVER play two real matches on consecutive days)
+    if ha == hb and aa == ab:
+        if dd == 0:
+            return "LINE_SHIFT" if (hl_a and hl_b and hl_a != hl_b) else "EXACT_DUP"
+        if dd == 1:
+            return "MIDNIGHT_DRIFT"
+        # Tier 1b: 2–3 days apart early-upload duplicate (e.g., asked 2–3 days early with upload-date fallback!)
+        if same_lg and (same_ko or not ko_a or not ko_b or same_odds or (hl_a and hl_a == hl_b)):
+            return "EARLY_UPLOAD_DUP"
+        return None
+
+    if dd > 1:
+        return None
 
     def _is_garbled_or_close_other(x: str, y: str) -> bool:
         if is_corrupted_ocr_team(x) or is_corrupted_ocr_team(y):
@@ -897,6 +971,7 @@ def choose_canonical_match_row(
         at_raw = str(r.get("away_team") or "")
         ht = clean_hkjc_team(ht_raw)
         at = clean_hkjc_team(at_raw)
+        not_col_shift = 0 if (ht in CANONICAL_LEAGUE_SET or at in CANONICAL_LEAGUE_SET) else 1
         is_clean = 1 if (not is_corrupted_ocr_team(ht_raw) and not is_corrupted_ocr_team(at_raw)) else 0
         lg = clean_hkjc_league(str(r.get("league") or ""))
         has_real_league = 1 if (lg and lg != "未知聯賽") else 0
@@ -906,17 +981,17 @@ def choose_canonical_match_row(
         freq_sum = freq.get(ht, 0) + freq.get(at, 0)
         ko = str(r.get("kickoff_time") or "").strip()
         has_ko = 1 if ko else 0
-        is_midnight = bool(ko and ko < "07:00")
-        date_tiebreak = str(r.get("match_date") or "") if is_midnight else ""
+        date_str = str(r.get("match_date") or "")
         return (
             is_settled,
+            not_col_shift,
             is_clean,
             has_real_league,
+            has_ko,
             has_ab,
+            date_str,
             known_cnt,
             freq_sum,
-            has_ko,
-            date_tiebreak,
             int(r.get("id") or 0),
         )
 
