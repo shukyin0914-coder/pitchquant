@@ -2336,15 +2336,17 @@ def get_prediction_scoreboard(
     date_to: Optional[str] = None,
     league: Optional[str] = None,
     source: Optional[str] = None,
-    view_mode: str = "legacy",
+    view_mode: str = "unified",
+    exclude_away_fav: bool = False,
 ) -> Dict[str, Any]:
     """
     Daily & cumulative live scoreboard comparing frozen pre-match system picks vs final results.
-    Supports `view_mode='legacy'` (現行主客鏡像) and `view_mode='strict_dir'` (新睇法：主客分家 0.00).
+    Default `view_mode='unified'` unifies into S-tier (Trifecta ≤2.00) + A-tier (AI ≤2.00) + PASS.
+    Also preserves `unified_s`, `unified_a`, `trifecta`, `ai_hmm`, `strict_dir`, and `legacy` modes.
     """
-    vm = str(view_mode or "legacy").strip().lower()
-    if vm not in ("legacy", "strict_dir", "ai_hmm", "trifecta"):
-        vm = "legacy"
+    vm = str(view_mode or "unified").strip().lower()
+    if vm not in ("unified", "unified_s", "unified_a", "legacy", "strict_dir", "ai_hmm", "trifecta"):
+        vm = "unified"
     is_strict_mode = vm == "strict_dir"
     with db_session() as conn:
         all_logs = [
@@ -2525,6 +2527,31 @@ def get_prediction_scoreboard(
             ai_hit, ai_pnl = _grade(ai_side)
             tri_hit, tri_pnl = _grade(tri_side)
 
+            ai_odds = (
+                float(r["home_odds"])
+                if ai_side == "HOME"
+                else (float(r["away_odds"]) if ai_side == "AWAY" else None)
+            )
+            ai_line_str = (
+                str(r.get("home_line") or "")
+                if ai_side == "HOME"
+                else (str(r.get("away_line") or "") if ai_side == "AWAY" else "")
+            )
+            u_high_odds = bool(ai_side in ("HOME", "AWAY") and ai_odds is not None and ai_odds > 2.00 + 1e-6)
+            u_away_fav = bool(ai_side == "AWAY" and "-" in ai_line_str)
+            u_raw_tier = (
+                "S"
+                if tri_side in ("HOME", "AWAY")
+                else ("A" if ai_side in ("HOME", "AWAY") else "PASS")
+            )
+            if u_raw_tier in ("S", "A") and not u_high_odds and not (exclude_away_fav and u_away_fav):
+                u_tier = u_raw_tier
+                u_side = ai_side
+            else:
+                u_tier = "PASS"
+                u_side = "NEUTRAL"
+            u_hit, u_pnl = _grade(u_side)
+
             r["strict_dir_side"] = sd_side
             r["strict_dir_tier"] = sd_tier
             r["strict_dir_label"] = sd_label
@@ -2537,6 +2564,13 @@ def get_prediction_scoreboard(
             r["trifecta_side"] = tri_side
             r["trifecta_hit"] = tri_hit
             r["trifecta_pnl"] = tri_pnl
+            r["unified_tier"] = u_tier
+            r["unified_raw_tier"] = u_raw_tier
+            r["unified_side"] = u_side
+            r["unified_hit"] = u_hit
+            r["unified_pnl"] = u_pnl
+            r["unified_high_odds_filtered"] = u_high_odds
+            r["unified_away_fav_warn"] = u_away_fav
 
     all_leagues = sorted({str(r["league"]) for r in all_logs if r.get("league")})
     lg_flt = clean_hkjc_league(league) if (league and league != "ALL") else None
@@ -2545,6 +2579,19 @@ def get_prediction_scoreboard(
     d_to = (date_to or "").strip()
 
     def _row_view_fields(row: Dict[str, Any]) -> Tuple[str, str, Optional[int], Optional[float]]:
+        if vm == "unified":
+            ut = str(row.get("unified_tier") or "PASS")
+            us = str(row.get("unified_side") or "NEUTRAL")
+            src_u = "S_TIER" if ut == "S" else ("A_TIER" if ut == "A" else "NONE")
+            return us, src_u, row.get("unified_hit"), row.get("unified_pnl")
+        if vm == "unified_s":
+            if str(row.get("unified_tier") or "") == "S":
+                return str(row.get("unified_side") or "NEUTRAL"), "S_TIER", row.get("unified_hit"), row.get("unified_pnl")
+            return "NEUTRAL", "NONE", None, None
+        if vm == "unified_a":
+            if str(row.get("unified_tier") or "") == "A":
+                return str(row.get("unified_side") or "NEUTRAL"), "A_TIER", row.get("unified_hit"), row.get("unified_pnl")
+            return "NEUTRAL", "NONE", None, None
         if vm == "trifecta":
             ts = str(row.get("trifecta_side") or "NEUTRAL")
             return ts, ("TRIFECTA" if ts in ("HOME", "AWAY") else "NONE"), row.get("trifecta_hit"), row.get("trifecta_pnl")
@@ -2567,13 +2614,17 @@ def get_prediction_scoreboard(
             active_side_flt, active_src_flt, _, _ = _row_view_fields(r)
             if src_flt == "PICKED" and active_side_flt not in ("HOME", "AWAY"):
                 continue
+            elif src_flt == "S_TIER" and str(r.get("unified_tier") or "") != "S":
+                continue
+            elif src_flt == "A_TIER" and str(r.get("unified_tier") or "") != "A":
+                continue
             elif src_flt == "STRICT_DIR" and r.get("strict_dir_side") not in ("HOME", "AWAY"):
                 continue
             elif src_flt == "TRIFECTA" and r.get("trifecta_side") not in ("HOME", "AWAY"):
                 continue
             elif src_flt == "CYCLE" and not str(r.get("pred_source") or "").startswith("CYCLE_"):
                 continue
-            elif src_flt not in ("PICKED", "STRICT_DIR", "TRIFECTA", "CYCLE") and active_src_flt != src_flt:
+            elif src_flt not in ("PICKED", "S_TIER", "A_TIER", "STRICT_DIR", "TRIFECTA", "CYCLE") and active_src_flt != src_flt:
                 continue
         league_scope_rows.append(r)
         if lg_flt and str(r.get("league") or "") != lg_flt:
@@ -2606,6 +2657,14 @@ def get_prediction_scoreboard(
     trifecta_settled = 0
     trifecta_hits = 0
     trifecta_pnl = 0.0
+    unified_s_picked = 0
+    unified_s_settled = 0
+    unified_s_hits = 0
+    unified_s_pnl = 0.0
+    unified_a_picked = 0
+    unified_a_settled = 0
+    unified_a_hits = 0
+    unified_a_pnl = 0.0
 
     by_day: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     source_stats: Dict[str, Dict[str, Any]] = defaultdict(
@@ -2613,6 +2672,8 @@ def get_prediction_scoreboard(
     )
 
     SOURCE_LABELS = {
+        "S_TIER": "🔥 S 級（首選・1注）",
+        "A_TIER": "⭐ A 級（次選・半注）",
         "CYCLE_P1": "🔄 循環 ①優先",
         "CYCLE_P2": "🔄 循環 ②次選",
         "CYCLE_UNIVERSAL": "★ 通殺倍率",
@@ -2692,6 +2753,22 @@ def get_prediction_scoreboard(
                 if r.get("trifecta_hit") == 1:
                     trifecta_hits += 1
                 trifecta_pnl += float(r.get("trifecta_pnl") or 0.0)
+
+        ut_row = str(r.get("unified_tier") or "PASS")
+        if ut_row == "S":
+            unified_s_picked += 1
+            if r.get("unified_hit") in (0, 1):
+                unified_s_settled += 1
+                if r.get("unified_hit") == 1:
+                    unified_s_hits += 1
+                unified_s_pnl += float(r.get("unified_pnl") or 0.0)
+        elif ut_row == "A":
+            unified_a_picked += 1
+            if r.get("unified_hit") in (0, 1):
+                unified_a_settled += 1
+                if r.get("unified_hit") == 1:
+                    unified_a_hits += 1
+                unified_a_pnl += float(r.get("unified_pnl") or 0.0)
 
         # Parallel direct-odds benchmark on the same submitted matches
         ds = str(r.get("direct_side") or "NEUTRAL")
@@ -2869,6 +2946,39 @@ def get_prediction_scoreboard(
             "trifecta_hit_rate_pct": round(trifecta_hits / trifecta_settled * 100.0, 1) if trifecta_settled > 0 else None,
             "trifecta_pnl": round(trifecta_pnl, 2),
             "trifecta_roi_pct": round(trifecta_pnl / trifecta_settled * 100.0, 1) if trifecta_settled > 0 else None,
+            "unified_s_picked": unified_s_picked,
+            "unified_s_settled": unified_s_settled,
+            "unified_s_hits": unified_s_hits,
+            "unified_s_hit_rate_pct": round(unified_s_hits / unified_s_settled * 100.0, 1) if unified_s_settled > 0 else None,
+            "unified_s_pnl": round(unified_s_pnl, 2),
+            "unified_s_roi_pct": round(unified_s_pnl / unified_s_settled * 100.0, 1) if unified_s_settled > 0 else None,
+            "unified_a_picked": unified_a_picked,
+            "unified_a_settled": unified_a_settled,
+            "unified_a_hits": unified_a_hits,
+            "unified_a_hit_rate_pct": round(unified_a_hits / unified_a_settled * 100.0, 1) if unified_a_settled > 0 else None,
+            "unified_a_pnl": round(unified_a_pnl, 2),
+            "unified_a_roi_pct": round(unified_a_pnl / unified_a_settled * 100.0, 1) if unified_a_settled > 0 else None,
+            "unified_all_picked": unified_s_picked + unified_a_picked,
+            "unified_all_settled": unified_s_settled + unified_a_settled,
+            "unified_all_hits": unified_s_hits + unified_a_hits,
+            "unified_all_hit_rate_pct": (
+                round((unified_s_hits + unified_a_hits) / (unified_s_settled + unified_a_settled) * 100.0, 1)
+                if (unified_s_settled + unified_a_settled) > 0
+                else None
+            ),
+            "unified_all_pnl": round(unified_s_pnl + unified_a_pnl, 2),
+            "unified_all_roi_pct": (
+                round((unified_s_pnl + unified_a_pnl) / (unified_s_settled + unified_a_settled) * 100.0, 1)
+                if (unified_s_settled + unified_a_settled) > 0
+                else None
+            ),
+            "unified_weighted_pnl": round(unified_s_pnl + 0.5 * unified_a_pnl, 2),
+            "unified_weighted_roi_pct": (
+                round((unified_s_pnl + 0.5 * unified_a_pnl) / (unified_s_settled + 0.5 * unified_a_settled) * 100.0, 1)
+                if (unified_s_settled + 0.5 * unified_a_settled) > 0
+                else None
+            ),
+            "exclude_away_fav": bool(exclude_away_fav),
             "ai_w_strict_pct": round(sb_w_strict * 100.0, 1),
         },
         "by_source": by_source_out,
@@ -4729,6 +4839,16 @@ def get_parlay5_recommendations() -> Dict[str, Any]:
         pick_line = hl if pick_side == "HOME" else (al if pick_side == "AWAY" else hl)
         pick_odds = ho if pick_side == "HOME" else (ao if pick_side == "AWAY" else min(ho, ao))
         is_quarter_ball = "/" in str(pick_line or "")
+        is_away_fav = bool(pick_side == "AWAY" and "-" in str(pick_line or ""))
+        unified_tier = (
+            "S"
+            if (is_trifecta and not disagree and pick_odds <= 2.00 + 1e-6)
+            else (
+                "A"
+                if (ai_rec in ("HOME", "AWAY") and not disagree and pick_odds <= 2.00 + 1e-6)
+                else "PASS"
+            )
+        )
 
         # Classify tier & rejection reasons (directly grounded in 982-match zero-leakage backtest!)
         reject_reason: Optional[str] = None
@@ -4814,6 +4934,8 @@ def get_parlay5_recommendations() -> Dict[str, Any]:
                 "pick_line": pick_line,
                 "pick_odds": pick_odds,
                 "is_quarter_ball": is_quarter_ball,
+                "is_away_fav": is_away_fav,
+                "unified_tier": unified_tier,
                 "tier_code": tier_code,
                 "tier_label": tier_label,
                 "reject_reason": reject_reason,

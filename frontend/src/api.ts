@@ -453,7 +453,8 @@ export const api = {
     date_to?: string;
     league?: string;
     source?: string;
-    view_mode?: 'legacy' | 'strict_dir' | 'ai_hmm' | 'trifecta';
+    view_mode?: import('./types').ScoreboardViewMode;
+    exclude_away_fav?: boolean;
   }) => {
     const qs = new URLSearchParams();
     if (params?.date_from) qs.set('date_from', params.date_from);
@@ -461,6 +462,7 @@ export const api = {
     if (params?.league && params.league !== 'ALL') qs.set('league', params.league);
     if (params?.source && params.source !== 'ALL') qs.set('source', params.source);
     if (params?.view_mode) qs.set('view_mode', params.view_mode);
+    if (params?.exclude_away_fav) qs.set('exclude_away_fav', 'true');
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<PredictionScoreboardResponse>(`/patterns/scoreboard${suffix}`);
   },

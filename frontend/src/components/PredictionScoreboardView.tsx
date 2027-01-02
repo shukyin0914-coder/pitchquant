@@ -17,6 +17,7 @@ import type {
   PatternDuplicatesAuditResponse,
   PredictionLeagueRow,
   PredictionScoreboardResponse,
+  ScoreboardViewMode,
 } from '../types';
 
 type LeagueMetricTab = 'hits' | 'misses' | 'win_rate' | 'pnl';
@@ -38,27 +39,32 @@ export const PredictionScoreboardView: React.FC<Props> = ({
   const [dateTo, setDateTo] = useState('');
   const [league, setLeague] = useState('ALL');
   const [source, setSource] = useState('ALL');
-  const [viewMode, setViewMode] = useState<'trifecta' | 'ai_hmm' | 'strict_dir' | 'legacy'>(() => {
+  const [viewMode, setViewMode] = useState<ScoreboardViewMode>(() => {
     try {
-      const saved =
-        localStorage.getItem('pq_scoreboard_view_mode') ||
-        localStorage.getItem('pq_odds_view_mode');
-      if (saved === 'trifecta' || saved === 'ai_hmm' || saved === 'legacy' || saved === 'strict_dir') {
+      const saved = localStorage.getItem('pq_scoreboard_mode_v2');
+      if (
+        saved === 'unified' ||
+        saved === 'unified_s' ||
+        saved === 'unified_a' ||
+        saved === 'trifecta' ||
+        saved === 'ai_hmm' ||
+        saved === 'strict_dir' ||
+        saved === 'legacy'
+      ) {
         return saved;
       }
-      return 'strict_dir';
+      return 'unified';
     } catch {
-      return 'strict_dir';
+      return 'unified';
     }
   });
-  const handleChangeViewMode = (next: 'trifecta' | 'ai_hmm' | 'strict_dir' | 'legacy') => {
+  const [excludeAwayFav, setExcludeAwayFav] = useState<boolean>(false);
+  const [showLegacyBench, setShowLegacyBench] = useState<boolean>(false);
+  const handleChangeViewMode = (next: ScoreboardViewMode) => {
     setViewMode(next);
     setSource('ALL');
     try {
-      localStorage.setItem('pq_scoreboard_view_mode', next);
-      if (next !== 'trifecta') {
-        localStorage.setItem('pq_odds_view_mode', next);
-      }
+      localStorage.setItem('pq_scoreboard_mode_v2', next);
     } catch {
       // ignore
     }
@@ -93,6 +99,7 @@ export const PredictionScoreboardView: React.FC<Props> = ({
         league,
         source,
         view_mode: viewMode,
+        exclude_away_fav: excludeAwayFav,
       })
       .then((res) => {
         if (reqId === reqIdRef.current) setData(res);
@@ -102,7 +109,7 @@ export const PredictionScoreboardView: React.FC<Props> = ({
         if (reqId === reqIdRef.current) setLoading(false);
       });
     loadDupHealth();
-  }, [dateFrom, dateTo, league, source, viewMode, loadDupHealth]);
+  }, [dateFrom, dateTo, league, source, viewMode, excludeAwayFav, loadDupHealth]);
 
   const handleOneClickCleanup = async () => {
     if (!confirmCleanup) {
@@ -210,62 +217,69 @@ export const PredictionScoreboardView: React.FC<Props> = ({
               <BarChart3 className="w-5 h-5" /> 實戰戰績帳本（每日對數表）
             </h2>
             <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-              {viewMode === 'trifecta'
-                ? '🔥 三合一鐵膽模式：只計「新睇法 ＋ 舊睇法 ＋ AI自學習 HMM (≥60%)」三者完全同向一致場次，精準過濾陷阱盤。'
+              {viewMode === 'unified'
+                ? '✨ 統一訊號模式（推薦）：自動合併 🔥 S 級（首選・1注）＋ ⭐ A 級（次選・半注），強制過濾賠率 >2.00 高水黑洞，零偷睇未來。'
+                : viewMode === 'unified_s'
+                ? '🔥 S 級首選模式：只計原三合一鐵膽且賠率 ≤2.00 場次（最高勝率核心，建議 1 注）。'
+                : viewMode === 'unified_a'
+                ? '⭐ A 級次選模式：只計純 AI 自學習達標（≥60%）且賠率 ≤2.00 場次（補捉漏網好波，建議半注）。'
+                : viewMode === 'trifecta'
+                ? '舊版對照·三合一（未限賠率）：新＋舊＋AI 一致場次。'
                 : viewMode === 'ai_hmm'
-                ? '🧠 AI自學習 HMM 模式：貝葉斯 2 狀態隱馬爾可夫連續估計聯賽 A/B 機率 ＋ 線上自學權重融合，零偷睇未來。'
+                ? '舊版對照·AI自學習（未限賠率）：HMM 機率融合全部場次。'
                 : viewMode === 'strict_dir'
-                ? '🎯 新睇法模式：只統計「主客分家・零誤差 0.00」出飛場次，零偷睇未來，即時對比其餘三個引擎。'
-                : '🔄 舊睇法模式：統計開波前原先鎖死之現行推薦（含主客鏡像），下方同步對照新睇法與 AI 成績。'}
+                ? '舊版對照·新睇法（主客分家 0.00）。'
+                : '舊版對照·舊睇法（主客鏡像）。'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="inline-flex flex-wrap items-center gap-1 bg-[#0a0e17] p-0.5 rounded-xl border border-slate-800 text-[11px] font-black">
               <button
                 type="button"
-                onClick={() => handleChangeViewMode('trifecta')}
-                className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
-                  viewMode === 'trifecta'
-                    ? 'bg-orange-500/25 text-orange-200 border border-orange-400/65'
+                onClick={() => handleChangeViewMode('unified')}
+                className={`px-2.5 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
+                  viewMode === 'unified'
+                    ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/65'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                🔥 三合一鐵膽
+                ✨ 統一 S+A (≤2.00)
               </button>
               <button
                 type="button"
-                onClick={() => handleChangeViewMode('ai_hmm')}
+                onClick={() => handleChangeViewMode('unified_s')}
                 className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
-                  viewMode === 'ai_hmm'
-                    ? 'bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/60'
+                  viewMode === 'unified_s'
+                    ? 'bg-orange-500/25 text-orange-100 border border-orange-400/65'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                🧠 AI自學習
+                🔥 只睇 S 級
               </button>
               <button
                 type="button"
-                onClick={() => handleChangeViewMode('strict_dir')}
+                onClick={() => handleChangeViewMode('unified_a')}
                 className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
-                  viewMode === 'strict_dir'
-                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60'
+                  viewMode === 'unified_a'
+                    ? 'bg-fuchsia-500/25 text-fuchsia-100 border border-fuchsia-400/65'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                🎯 新睇法·分主客
-              </button>
-              <button
-                type="button"
-                onClick={() => handleChangeViewMode('legacy')}
-                className={`px-2 py-1 rounded-lg cursor-pointer touch-manipulation transition ${
-                  viewMode === 'legacy'
-                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/55'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                🔄 舊睇法·鏡像
+                ⭐ 只睇 A 級
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setExcludeAwayFav((v) => !v)}
+              title="開啟後將「買客隊讓球（客 -）」視為觀望（千場盲測可再推高勝率及減少回撤）"
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-black cursor-pointer touch-manipulation transition ${
+                excludeAwayFav
+                  ? 'bg-amber-500/25 border-amber-400/65 text-amber-100'
+                  : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              🛡️ 擋走客讓球 {excludeAwayFav ? 'ON' : 'OFF'}
+            </button>
             {onGoToPending && (
               <button
                 type="button"
@@ -722,90 +736,162 @@ export const PredictionScoreboardView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Parallel 4-Engine Benchmark Strip + Quick League Breakdown Button */}
+        {/* Unified S / A / S+A Benchmark Strip (+ collapsible Legacy 4-Engine Comparison) */}
         {s && (
-          <div className="px-3 py-2 rounded-xl bg-[#0a0e17] border border-slate-800 text-[11px] text-slate-400 num flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
-            <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-1.5 w-full sm:w-auto">
-              {(
-                [
-                  {
-                    id: 'trifecta' as const,
-                    label: '🔥 三合一',
-                    hits: s.trifecta_hits ?? 0,
-                    settled: s.trifecta_settled ?? 0,
-                    rate: s.trifecta_hit_rate_pct,
-                    pnl: s.trifecta_pnl ?? 0,
-                    activeCls: 'bg-orange-500/20 border-orange-400/60 text-orange-100',
-                    idleCls: 'bg-slate-900/90 border-slate-800 text-orange-200/85 hover:border-orange-400/45',
-                  },
-                  {
-                    id: 'ai_hmm' as const,
-                    label: '🧠 AI自學習',
-                    hits: s.ai_hmm_hits ?? 0,
-                    settled: s.ai_hmm_settled ?? 0,
-                    rate: s.ai_hmm_hit_rate_pct,
-                    pnl: s.ai_hmm_pnl ?? 0,
-                    activeCls: 'bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-100',
-                    idleCls: 'bg-slate-900/90 border-slate-800 text-fuchsia-200/85 hover:border-fuchsia-400/45',
-                  },
-                  {
-                    id: 'strict_dir' as const,
-                    label: '🎯 新睇法',
-                    hits: s.strict_dir_hits ?? 0,
-                    settled: s.strict_dir_settled ?? 0,
-                    rate: s.strict_dir_hit_rate_pct,
-                    pnl: s.strict_dir_pnl ?? 0,
-                    activeCls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-100',
-                    idleCls: 'bg-slate-900/90 border-slate-800 text-emerald-200/85 hover:border-emerald-400/45',
-                  },
-                  {
-                    id: 'legacy' as const,
-                    label: '🔄 舊睇法',
-                    hits: s.legacy_hits ?? 0,
-                    settled: s.legacy_settled ?? 0,
-                    rate: s.legacy_hit_rate_pct,
-                    pnl: s.legacy_pnl ?? 0,
-                    activeCls: 'bg-amber-500/20 border-amber-400/60 text-amber-100',
-                    idleCls: 'bg-slate-900/90 border-slate-800 text-amber-200/85 hover:border-amber-400/45',
-                  },
-                ] as const
-              ).map((b) => (
+          <div className="px-3 py-2.5 rounded-xl bg-[#0a0e17] border border-slate-800 text-[11px] text-slate-400 num space-y-2">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-1.5 w-full sm:w-auto">
+                {(
+                  [
+                    {
+                      id: 'unified' as const,
+                      label: '✨ 統一 S+A (≤2.00)',
+                      hits: s.unified_all_hits ?? 0,
+                      settled: s.unified_all_settled ?? 0,
+                      rate: s.unified_all_hit_rate_pct,
+                      pnl: s.unified_all_pnl ?? 0,
+                      activeCls: 'bg-emerald-500/20 border-emerald-400/65 text-emerald-100',
+                      idleCls: 'bg-slate-900/90 border-slate-800 text-emerald-200/85 hover:border-emerald-400/45',
+                    },
+                    {
+                      id: 'unified_s' as const,
+                      label: '🔥 S 級（1注）',
+                      hits: s.unified_s_hits ?? 0,
+                      settled: s.unified_s_settled ?? 0,
+                      rate: s.unified_s_hit_rate_pct,
+                      pnl: s.unified_s_pnl ?? 0,
+                      activeCls: 'bg-orange-500/20 border-orange-400/65 text-orange-100',
+                      idleCls: 'bg-slate-900/90 border-slate-800 text-orange-200/85 hover:border-orange-400/45',
+                    },
+                    {
+                      id: 'unified_a' as const,
+                      label: '⭐ A 級（半注）',
+                      hits: s.unified_a_hits ?? 0,
+                      settled: s.unified_a_settled ?? 0,
+                      rate: s.unified_a_hit_rate_pct,
+                      pnl: s.unified_a_pnl ?? 0,
+                      activeCls: 'bg-fuchsia-500/20 border-fuchsia-400/65 text-fuchsia-100',
+                      idleCls: 'bg-slate-900/90 border-slate-800 text-fuchsia-200/85 hover:border-fuchsia-400/45',
+                    },
+                  ] as const
+                ).map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => handleChangeViewMode(b.id)}
+                    className={`w-full sm:w-auto px-2.5 py-1.5 sm:py-1 rounded-lg border text-[11px] sm:text-[10.5px] font-bold cursor-pointer touch-manipulation transition flex items-center justify-between sm:justify-start gap-2 sm:gap-1 ${
+                      viewMode === b.id ? b.activeCls : b.idleCls
+                    }`}
+                  >
+                    <span>{b.label}</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>
+                        {b.settled > 0 ? `${b.hits}/${b.settled} (${b.rate ?? '—'}%)` : '0場'}
+                      </span>
+                      {b.settled > 0 && (
+                        <span className={b.pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                          {b.pnl > 0 ? `+${b.pnl.toFixed(1)}u` : `${b.pnl.toFixed(1)}u`}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                ))}
+                {s.unified_weighted_pnl !== undefined && (s.unified_all_settled ?? 0) > 0 && (
+                  <span className="text-[10.5px] text-slate-400 px-1.5">
+                    分級注碼 (S1注+A半注)：
+                    <strong className={s.unified_weighted_pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                      {s.unified_weighted_pnl >= 0 ? `+${s.unified_weighted_pnl.toFixed(1)}u` : `${s.unified_weighted_pnl.toFixed(1)}u`}
+                    </strong>
+                    {s.unified_weighted_roi_pct != null && ` (ROI ${s.unified_weighted_roi_pct > 0 ? '+' : ''}${s.unified_weighted_roi_pct}%)`}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
                 <button
-                  key={b.id}
                   type="button"
-                  onClick={() => handleChangeViewMode(b.id)}
-                  className={`w-full sm:w-auto px-2.5 py-1.5 sm:py-1 rounded-lg border text-[11px] sm:text-[10.5px] font-bold cursor-pointer touch-manipulation transition flex items-center justify-between sm:justify-start gap-2 sm:gap-1 ${
-                    viewMode === b.id ? b.activeCls : b.idleCls
-                  }`}
+                  onClick={() => setShowLegacyBench((v) => !v)}
+                  className="text-[10.5px] text-slate-400 hover:text-slate-200 underline font-bold cursor-pointer touch-manipulation"
                 >
-                  <span>{b.label}</span>
-                  <span className="inline-flex items-center gap-1.5">
+                  {showLegacyBench ? '收起舊版4引擎對照 ▲' : '舊版4引擎對照 ▾'}
+                </button>
+                {leaguePreviews.settledCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveLeagueMetric(activeLeagueMetric ? null : 'pnl')}
+                    className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-bold cursor-pointer touch-manipulation"
+                  >
+                    <Trophy className="w-3 h-3" />
+                    {activeLeagueMetric ? '收起聯賽拆解 ▲' : `展開 ${leaguePreviews.settledCount} 個聯賽盈虧／勝率榜 ▾`}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {(showLegacyBench ||
+              viewMode === 'trifecta' ||
+              viewMode === 'ai_hmm' ||
+              viewMode === 'strict_dir' ||
+              viewMode === 'legacy') && (
+              <div className="pt-2 border-t border-slate-800/80 grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-1.5">
+                <span className="text-[10px] text-slate-500 font-bold">舊版未限賠率參考：</span>
+                {(
+                  [
+                    {
+                      id: 'trifecta' as const,
+                      label: '🔥 三合一(全賠率)',
+                      hits: s.trifecta_hits ?? 0,
+                      settled: s.trifecta_settled ?? 0,
+                      rate: s.trifecta_hit_rate_pct,
+                      pnl: s.trifecta_pnl ?? 0,
+                    },
+                    {
+                      id: 'ai_hmm' as const,
+                      label: '🧠 AI(全賠率)',
+                      hits: s.ai_hmm_hits ?? 0,
+                      settled: s.ai_hmm_settled ?? 0,
+                      rate: s.ai_hmm_hit_rate_pct,
+                      pnl: s.ai_hmm_pnl ?? 0,
+                    },
+                    {
+                      id: 'strict_dir' as const,
+                      label: '🎯 新睇法',
+                      hits: s.strict_dir_hits ?? 0,
+                      settled: s.strict_dir_settled ?? 0,
+                      rate: s.strict_dir_hit_rate_pct,
+                      pnl: s.strict_dir_pnl ?? 0,
+                    },
+                    {
+                      id: 'legacy' as const,
+                      label: '🔄 舊睇法',
+                      hits: s.legacy_hits ?? 0,
+                      settled: s.legacy_settled ?? 0,
+                      rate: s.legacy_hit_rate_pct,
+                      pnl: s.legacy_pnl ?? 0,
+                    },
+                  ] as const
+                ).map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => handleChangeViewMode(b.id)}
+                    className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold cursor-pointer touch-manipulation transition inline-flex items-center justify-between gap-1.5 ${
+                      viewMode === b.id
+                        ? 'bg-slate-700/80 border-slate-500 text-slate-100'
+                        : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <span>{b.label}</span>
                     <span>
                       {b.settled > 0 ? `${b.hits}/${b.settled} (${b.rate ?? '—'}%)` : '0場'}
                     </span>
                     {b.settled > 0 && (
-                      <span className={b.pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                      <span className={b.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                         {b.pnl > 0 ? `+${b.pnl.toFixed(1)}u` : `${b.pnl.toFixed(1)}u`}
                       </span>
                     )}
-                  </span>
-                </button>
-              ))}
-              {s.ai_w_strict_pct !== undefined && (
-                <span className="text-[10px] text-slate-500 pt-0.5 sm:pt-0 sm:ml-0.5">
-                  自學權重 新{s.ai_w_strict_pct}%/舊{(100 - s.ai_w_strict_pct).toFixed(1)}%
-                </span>
-              )}
-            </div>
-            {leaguePreviews.settledCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveLeagueMetric(activeLeagueMetric ? null : 'pnl')}
-                className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-bold cursor-pointer touch-manipulation"
-              >
-                <Trophy className="w-3 h-3" />
-                {activeLeagueMetric ? '收起聯賽拆解 ▲' : `展開 ${leaguePreviews.settledCount} 個聯賽盈虧／勝率榜 ▾`}
-              </button>
+                  </button>
+                ))}
+              </div>
             )}
           </div>
         )}
@@ -874,7 +960,12 @@ export const PredictionScoreboardView: React.FC<Props> = ({
         >
           <option value="ALL">全部紀錄（含觀望）</option>
           <option value="PICKED">只睇有出飛場次</option>
-          {viewMode === 'strict_dir' ? (
+          {viewMode === 'unified' || viewMode === 'unified_s' || viewMode === 'unified_a' ? (
+            <>
+              <option value="S_TIER">🔥 只睇 S 級（首選・1注）</option>
+              <option value="A_TIER">⭐ 只睇 A 級（次選・半注）</option>
+            </>
+          ) : viewMode === 'strict_dir' ? (
             <>
               <option value="TRIFECTA">🔥 只睇三合一鐵膽</option>
               <option value="P1">🎯 只睇同向 ①優先</option>
@@ -1007,32 +1098,63 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                 {isOpen && (
                   <div className="divide-y divide-slate-800/75">
                     {day.items.map((it) => {
+                      const isUnifiedAny =
+                        viewMode === 'unified' || viewMode === 'unified_s' || viewMode === 'unified_a';
                       const isTrifectaMode = viewMode === 'trifecta';
                       const isAiMode = viewMode === 'ai_hmm';
                       const isStrictMode = viewMode === 'strict_dir';
+                      const uTier = it.unified_tier || 'PASS';
+                      const uShowActive =
+                        viewMode === 'unified'
+                          ? uTier === 'S' || uTier === 'A'
+                          : viewMode === 'unified_s'
+                          ? uTier === 'S'
+                          : viewMode === 'unified_a'
+                          ? uTier === 'A'
+                          : false;
                       const isTrifectaItem = it.trifecta_side === 'HOME' || it.trifecta_side === 'AWAY';
-                      const activeSide = isTrifectaMode
+                      const activeSide = isUnifiedAny
+                        ? uShowActive
+                          ? it.unified_side || 'NEUTRAL'
+                          : 'NEUTRAL'
+                        : isTrifectaMode
                         ? it.trifecta_side || 'NEUTRAL'
                         : isAiMode
                         ? it.ai_hmm_side || 'NEUTRAL'
                         : isStrictMode
                         ? it.strict_dir_side || 'NEUTRAL'
                         : it.pred_side;
-                      const activeHit = isTrifectaMode
+                      const activeHit = isUnifiedAny
+                        ? uShowActive
+                          ? it.unified_hit ?? null
+                          : null
+                        : isTrifectaMode
                         ? it.trifecta_hit ?? null
                         : isAiMode
                         ? it.ai_hmm_hit ?? null
                         : isStrictMode
                         ? it.strict_dir_hit ?? null
                         : it.is_hit;
-                      const activePnl = isTrifectaMode
+                      const activePnl = isUnifiedAny
+                        ? uShowActive
+                          ? it.unified_pnl ?? null
+                          : null
+                        : isTrifectaMode
                         ? it.trifecta_pnl ?? null
                         : isAiMode
                         ? it.ai_hmm_pnl ?? null
                         : isStrictMode
                         ? it.strict_dir_pnl ?? null
                         : it.pnl;
-                      const activeLabel = isTrifectaMode
+                      const activeLabel = isUnifiedAny
+                        ? uShowActive
+                          ? uTier === 'S'
+                            ? `🔥 S 級（1注 · AI ${it.ai_hmm_prob ?? '—'}%）`
+                            : `⭐ A 級（半注 · AI ${it.ai_hmm_prob ?? '—'}%）`
+                          : it.unified_high_odds_filtered
+                          ? `⏸️ 觀望（高水 >2.00 · 原 ${it.unified_raw_tier || 'A'} 級）`
+                          : '⏸️ 觀望'
+                        : isTrifectaMode
                         ? isTrifectaItem
                           ? `🔥 三合一鐵膽 (AI ${it.ai_hmm_prob ?? '—'}%)`
                           : '⏸️ 未達三合一'
@@ -1073,14 +1195,22 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                         <div
                           key={it.id}
                           className={`p-3 sm:px-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs hover:bg-slate-800/20 ${
-                            isTrifectaItem ? 'bg-orange-500/[0.04]' : ''
+                            isUnifiedAny
+                              ? uTier === 'S' && uShowActive
+                                ? 'bg-orange-500/[0.04]'
+                                : uTier === 'A' && uShowActive
+                                ? 'bg-fuchsia-500/[0.03]'
+                                : ''
+                              : isTrifectaItem
+                              ? 'bg-orange-500/[0.04]'
+                              : ''
                           }`}
                         >
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-400">
                               <span className="font-bold text-slate-300">{it.league}</span>
                               {it.kickoff_time && <span className="num">· {it.kickoff_time}</span>}
-                              {!isTrifectaMode && isTrifectaItem && (
+                              {!isUnifiedAny && !isTrifectaMode && isTrifectaItem && (
                                 <span className="px-1.5 py-0.5 rounded font-black text-[10px] border bg-orange-500/20 text-orange-200 border-orange-400/55">
                                   🔥 三合一鐵膽
                                 </span>
@@ -1089,7 +1219,11 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                                 <span
                                   className={`px-1.5 py-0.5 rounded font-bold text-[10px] border ${
                                     isPicked
-                                      ? isTrifectaMode
+                                      ? isUnifiedAny
+                                        ? uTier === 'S'
+                                          ? 'bg-orange-500/20 text-orange-100 border-orange-400/60'
+                                          : 'bg-fuchsia-500/20 text-fuchsia-100 border-fuchsia-400/55'
+                                        : isTrifectaMode
                                         ? 'bg-orange-500/20 text-orange-200 border-orange-400/55'
                                         : isAiMode
                                         ? 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/55'
@@ -1102,7 +1236,12 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                                   {activeLabel}
                                 </span>
                               )}
-                              {!isAiMode && !isTrifectaMode && it.ai_hmm_side && it.ai_hmm_side !== 'NEUTRAL' && (
+                              {isUnifiedAny && isPicked && it.unified_away_fav_warn && (
+                                <span className="px-1.5 py-0.5 rounded font-black text-[10px] border bg-amber-500/18 text-amber-200 border-amber-400/55">
+                                  ⚠️ 客讓慎買
+                                </span>
+                              )}
+                              {!isUnifiedAny && !isAiMode && !isTrifectaMode && it.ai_hmm_side && it.ai_hmm_side !== 'NEUTRAL' && (
                                 <span className="px-1.5 py-0.5 rounded font-bold text-[10px] border bg-fuchsia-500/15 text-fuchsia-200 border-fuchsia-400/40 num">
                                   🧠 AI買{it.ai_hmm_side === 'HOME' ? '主' : '客'} {it.ai_hmm_prob ?? '—'}%
                                 </span>
@@ -1159,7 +1298,13 @@ export const PredictionScoreboardView: React.FC<Props> = ({
 
                             {/* Frozen Pre-Match Pick Line */}
                             <div className="text-[11px] text-slate-400">
-                              {isTrifectaMode
+                              {isUnifiedAny
+                                ? uShowActive
+                                  ? uTier === 'S'
+                                    ? '🔥 統一 S 級（1注）：'
+                                    : '⭐ 統一 A 級（半注）：'
+                                  : '統一訊號：'
+                                : isTrifectaMode
                                 ? '🔥 三合一鐵膽（新＋舊＋AI）：'
                                 : isAiMode
                                 ? '🧠 AI自學習 HMM：'
@@ -1169,7 +1314,7 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                               {isPicked ? (
                                 <span className="font-black text-amber-200 num ml-1">
                                   買{activeSide === 'HOME' ? '主' : '客'} {activeTeam} [{pickedLine}]@{pickedOdds}
-                                  {isAiMode || isTrifectaMode
+                                  {isUnifiedAny || isAiMode || isTrifectaMode
                                     ? ` (AI ${it.ai_hmm_prob ?? '—'}%)`
                                     : !isStrictMode
                                     ? ` (${it.pred_win_prob}%)`
@@ -1177,7 +1322,13 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                                 </span>
                               ) : (
                                 <span className="text-slate-500 ml-1">
-                                  {isTrifectaMode
+                                  {isUnifiedAny
+                                    ? it.unified_high_odds_filtered
+                                      ? `高水 >2.00 自動過濾（原 ${it.unified_raw_tier} 級）`
+                                      : excludeAwayFav && it.unified_away_fav_warn
+                                      ? '已擋客讓球（觀望）'
+                                      : '未達 S/A 門檻（觀望唔買）'
+                                    : isTrifectaMode
                                     ? '三者未完全一致（跳過）'
                                     : isAiMode
                                     ? 'HMM 綜合勝率未達 60%（觀望）'
@@ -1187,6 +1338,11 @@ export const PredictionScoreboardView: React.FC<Props> = ({
                                 </span>
                               )}
                             </div>
+                            {isUnifiedAny && (
+                              <div className="text-[10px] text-slate-500 num">
+                                底層參考：AI {it.ai_hmm_side === 'HOME' ? '主' : it.ai_hmm_side === 'AWAY' ? '客' : '觀望'} {it.ai_hmm_prob ?? '—'}% · 新 {it.strict_dir_side === 'HOME' ? '主' : it.strict_dir_side === 'AWAY' ? '客' : '觀望'} · 舊 {it.pred_side === 'HOME' ? '主' : it.pred_side === 'AWAY' ? '客' : '觀望'}
+                              </div>
+                            )}
                           </div>
 
                           {/* Right: Auto-Graded Outcome Badge */}

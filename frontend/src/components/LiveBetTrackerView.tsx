@@ -2,11 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, Clock, Radio, RefreshCw, Trash2, User } from 'lucide-react';
 import { api } from '../api';
 import { extractBetSlipLinesInBrowser } from '../browserOcr';
+import { isAwayFavLine, UNIFIED_MAX_ODDS } from '../unifiedSignal';
 import type {
   LiveBetAhStatus,
   LiveBetOwner,
   LiveBetsResponse,
-  LiveBetViewRate,
+  LiveBetSystemRates,
 } from '../types';
 
 export const LiveBetTrackerView: React.FC = () => {
@@ -201,36 +202,95 @@ export const LiveBetTrackerView: React.FC = () => {
     );
   };
 
-  const renderSystemRatePill = (
-    prefix: string,
-    view: LiveBetViewRate,
-    tone: 'strict' | 'legacy' | 'ai',
-    title?: string
+  const renderUnifiedLegBadges = (
+    sr: LiveBetSystemRates,
+    betSide: 'HOME' | 'AWAY',
+    betLine: string,
+    betOdds: number
   ) => {
-    const recSideZh = view.rec_side === 'HOME' ? '主' : view.rec_side === 'AWAY' ? '客' : '';
-    let cls = 'bg-slate-800/85 border-slate-700/80 text-slate-300';
-    let text = `${prefix} 觀望 (已買 ${view.bet_prob_pct.toFixed(1)}%)`;
+    const ai = sr.ai_hmm;
+    const isTri = Boolean(sr.is_trifecta);
+    const aiRec = ai?.rec_side || 'NEUTRAL';
+    const aiAligned = ai ? ai.aligned : null;
+    const isHighOdds = Number(betOdds) > UNIFIED_MAX_ODDS + 1e-6;
+    const awayFavWarn = isAwayFavLine(betSide, betLine);
 
-    if (view.aligned === true) {
-      cls =
-        tone === 'strict'
-          ? 'bg-emerald-500/18 border-emerald-400/55 text-emerald-200'
-          : tone === 'ai'
-          ? 'bg-fuchsia-500/20 border-fuchsia-400/55 text-fuchsia-200'
-          : 'bg-sky-500/18 border-sky-400/55 text-sky-200';
-      text = `${prefix} 買${recSideZh} ${view.bet_prob_pct.toFixed(1)}% ✓`;
-    } else if (view.aligned === false) {
-      cls = 'bg-rose-500/15 border-rose-500/45 text-rose-200';
-      text = `${prefix} 推買${recSideZh} ${view.rec_prob_pct.toFixed(1)}% (已買 ${view.bet_prob_pct.toFixed(1)}%)`;
+    let mainCls = 'bg-slate-800/85 border-slate-700/80 text-slate-300';
+    let mainText = `⏸️ 系統觀望（已買 ${(ai?.bet_prob_pct ?? sr.strict_dir.bet_prob_pct).toFixed(1)}%）`;
+
+    if (isTri && sr.trifecta_aligned) {
+      if (isHighOdds) {
+        mainCls = 'bg-amber-500/15 border-amber-400/50 text-amber-200';
+        mainText = `⏸️ 觀望（高水 @${Number(betOdds).toFixed(2)} > 2.00 · 原 S 級）`;
+      } else {
+        mainCls = 'bg-gradient-to-r from-orange-500/25 via-amber-500/25 to-emerald-500/25 text-amber-100 border-orange-400/70';
+        mainText = `🔥 S 級（首選・1注）✓ · AI ${(ai?.bet_prob_pct ?? 0).toFixed(1)}%`;
+      }
+    } else if (aiAligned === true) {
+      if (isHighOdds) {
+        mainCls = 'bg-amber-500/15 border-amber-400/50 text-amber-200';
+        mainText = `⏸️ 觀望（高水 @${Number(betOdds).toFixed(2)} > 2.00 · 原 A 級）`;
+      } else {
+        mainCls = 'bg-fuchsia-500/20 border-fuchsia-400/55 text-fuchsia-100';
+        mainText = `⭐ A 級（次選・半注）✓ · AI ${(ai?.bet_prob_pct ?? 0).toFixed(1)}%`;
+      }
+    } else if (aiAligned === false && (aiRec === 'HOME' || aiRec === 'AWAY')) {
+      const oppZh = aiRec === 'HOME' ? '主' : '客';
+      const oppTier = isTri ? 'S 級' : 'A 級';
+      mainCls = 'bg-rose-500/18 border-rose-500/50 text-rose-200';
+      mainText = `🔴 與系統反向（系統 ${oppTier} 推買${oppZh} ${(ai?.rec_prob_pct ?? 0).toFixed(1)}%）`;
     }
 
+    const fmtSideProb = (v?: { rec_side: string; bet_prob_pct: number; rec_prob_pct: number }) => {
+      if (!v) return '—';
+      if (v.rec_side === 'HOME') return `主 ${v.rec_prob_pct.toFixed(0)}%`;
+      if (v.rec_side === 'AWAY') return `客 ${v.rec_prob_pct.toFixed(0)}%`;
+      return `觀望(${v.bet_prob_pct.toFixed(0)}%)`;
+    };
+
     return (
-      <span
-        title={title}
-        className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[10.5px] font-bold num ${cls}`}
-      >
-        {text}
-      </span>
+      <div className="space-y-1 pt-0.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {sr.cycle_code && (
+            <span
+              title="已鎖定開波前該聯賽盤口，賽後補錄不會改寫開波前建議"
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-black border ${
+                sr.cycle_code === 'A'
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                  : 'bg-violet-500/20 text-violet-200 border-violet-400/50'
+              }`}
+            >
+              開波前 {sr.cycle_code}盤
+            </span>
+          )}
+          {sr.league_switched && sr.current_league_code && (
+            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-amber-500/20 text-amber-200 border border-amber-400/60">
+              ⚠️ 聯賽最新已轉 {sr.current_league_code}盤
+            </span>
+          )}
+          <span
+            title={
+              ai
+                ? `統一訊號 · HMM A盤 ${ai.hmm_prob_a_pct ?? 50}% / B盤 ${ai.hmm_prob_b_pct ?? 50}% · 自學權重 新${ai.w_strict_pct ?? 60}%`
+                : '統一訊號'
+            }
+            className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[10.5px] font-black num ${mainCls}`}
+          >
+            {mainText}
+          </span>
+          {awayFavWarn && (
+            <span
+              title="歷史千場大樣本顯示「買客讓球（客 -）」勝率偏低，建議慎買或細注"
+              className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-black bg-amber-500/18 text-amber-200 border border-amber-400/55"
+            >
+              ⚠️ 客讓慎買
+            </span>
+          )}
+        </div>
+        <div className="text-[10px] text-slate-500 num">
+          底層參考：AI {fmtSideProb(ai || undefined)} · 新 {fmtSideProb(sr.strict_dir)} · 舊 {fmtSideProb(sr.legacy)}
+        </div>
+      </div>
     );
   };
 
@@ -643,48 +703,13 @@ export const LiveBetTrackerView: React.FC = () => {
                             )}
                           </div>
 
-                          {leg.system_rates && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              {leg.system_rates.cycle_code && (
-                                <span
-                                  title="已鎖定開波前該聯賽盤口，賽後補錄不會改寫開波前建議"
-                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-black border ${
-                                    leg.system_rates.cycle_code === 'A'
-                                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
-                                      : 'bg-violet-500/20 text-violet-200 border-violet-400/50'
-                                  }`}
-                                >
-                                  開波前 {leg.system_rates.cycle_code}盤
-                                </span>
-                              )}
-                              {leg.system_rates.league_switched && leg.system_rates.current_league_code && (
-                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-amber-500/20 text-amber-200 border border-amber-400/60">
-                                  ⚠️ 聯賽最新已轉 {leg.system_rates.current_league_code}盤
-                                </span>
-                              )}
-                              {leg.system_rates.is_trifecta && (
-                                <span
-                                  title="新睇法 ＋ 舊睇法 ＋ AI自學習 HMM 三者一致達標 ≥60%"
-                                  className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
-                                    leg.system_rates.trifecta_aligned
-                                      ? 'bg-gradient-to-r from-orange-500/25 via-amber-500/25 to-emerald-500/25 text-amber-100 border-orange-400/70'
-                                      : 'bg-rose-500/20 text-rose-200 border-rose-400/60'
-                                  }`}
-                                >
-                                  {leg.system_rates.trifecta_aligned ? '🔥 三合一鐵膽 ✓' : '🔥 三合一推對家'}
-                                </span>
-                              )}
-                              {renderSystemRatePill('🎯 新睇法', leg.system_rates.strict_dir, 'strict')}
-                              {renderSystemRatePill('🔄 舊睇法', leg.system_rates.legacy, 'legacy')}
-                              {leg.system_rates.ai_hmm &&
-                                renderSystemRatePill(
-                                  '🧠 AI自學習',
-                                  leg.system_rates.ai_hmm,
-                                  'ai',
-                                  `HMM A盤 ${leg.system_rates.ai_hmm.hmm_prob_a_pct ?? 50}% / B盤 ${leg.system_rates.ai_hmm.hmm_prob_b_pct ?? 50}% · 自學權重 新${leg.system_rates.ai_hmm.w_strict_pct ?? 60}%`
-                                )}
-                            </div>
-                          )}
+                          {leg.system_rates &&
+                            renderUnifiedLegBadges(
+                              leg.system_rates,
+                              leg.bet_side,
+                              leg.bet_line,
+                              leg.bet_odds
+                            )}
                         </div>
 
                         {/* Right: Live Score + Handicap Status Pill + Delete */}

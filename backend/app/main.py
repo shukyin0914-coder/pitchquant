@@ -1276,7 +1276,8 @@ def get_patterns_scoreboard(
     date_to: Optional[str] = None,
     league: Optional[str] = None,
     source: Optional[str] = None,
-    view_mode: str = "legacy",
+    view_mode: str = "unified",
+    exclude_away_fav: bool = False,
 ) -> Dict[str, Any]:
     return get_prediction_scoreboard(
         date_from=date_from,
@@ -1284,6 +1285,7 @@ def get_patterns_scoreboard(
         league=league,
         source=source,
         view_mode=view_mode,
+        exclude_away_fav=exclude_away_fav,
     )
 
 

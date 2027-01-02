@@ -746,6 +746,13 @@ export interface PredictionLogItem {
   trifecta_side?: 'HOME' | 'AWAY' | 'NEUTRAL';
   trifecta_hit?: number | null;
   trifecta_pnl?: number | null;
+  unified_tier?: 'S' | 'A' | 'PASS';
+  unified_raw_tier?: 'S' | 'A' | 'PASS';
+  unified_side?: 'HOME' | 'AWAY' | 'NEUTRAL';
+  unified_hit?: number | null;
+  unified_pnl?: number | null;
+  unified_high_odds_filtered?: boolean;
+  unified_away_fav_warn?: boolean;
 }
 
 export interface PredictionDailyRow {
@@ -786,8 +793,17 @@ export interface PredictionLeagueRow {
   recent_3_summary?: string | null;
 }
 
+export type ScoreboardViewMode =
+  | 'unified'
+  | 'unified_s'
+  | 'unified_a'
+  | 'trifecta'
+  | 'ai_hmm'
+  | 'strict_dir'
+  | 'legacy';
+
 export interface PredictionScoreboardResponse {
-  view_mode?: 'legacy' | 'strict_dir' | 'ai_hmm' | 'trifecta';
+  view_mode?: ScoreboardViewMode;
   summary: {
     total_submitted: number;
     total_picked: number;
@@ -827,6 +843,27 @@ export interface PredictionScoreboardResponse {
     trifecta_hit_rate_pct?: number | null;
     trifecta_pnl?: number;
     trifecta_roi_pct?: number | null;
+    unified_s_picked?: number;
+    unified_s_settled?: number;
+    unified_s_hits?: number;
+    unified_s_hit_rate_pct?: number | null;
+    unified_s_pnl?: number;
+    unified_s_roi_pct?: number | null;
+    unified_a_picked?: number;
+    unified_a_settled?: number;
+    unified_a_hits?: number;
+    unified_a_hit_rate_pct?: number | null;
+    unified_a_pnl?: number;
+    unified_a_roi_pct?: number | null;
+    unified_all_picked?: number;
+    unified_all_settled?: number;
+    unified_all_hits?: number;
+    unified_all_hit_rate_pct?: number | null;
+    unified_all_pnl?: number;
+    unified_all_roi_pct?: number | null;
+    unified_weighted_pnl?: number;
+    unified_weighted_roi_pct?: number | null;
+    exclude_away_fav?: boolean;
     ai_w_strict_pct?: number;
   };
   by_source: {
@@ -1689,6 +1726,8 @@ export interface Parlay5Candidate {
   pick_line: string;
   pick_odds: number;
   is_quarter_ball: boolean;
+  is_away_fav?: boolean;
+  unified_tier?: 'S' | 'A' | 'PASS';
   tier_code: 'TRIFECTA' | 'AI_STRONG' | 'BOTH_AGREE' | 'DISAGREE' | 'WEAK';
   tier_label: string;
   reject_reason: string | null;

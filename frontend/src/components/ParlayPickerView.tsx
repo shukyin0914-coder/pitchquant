@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { isAwayFavLine } from '../unifiedSignal';
 import type { Parlay5Candidate, Parlay5Response } from '../types';
 
 type StrategyPreset = 'balanced' | 'strict_trifecta' | 'wide_agree';
@@ -38,6 +39,8 @@ function getHandicapHint(line: string): string | null {
 
 interface SinglePortfolioAnalytics {
   n: number;
+  sTierCount: number;
+  aTierCount: number;
   trifectaCount: number;
   uniqueLeagues: number;
   maxSameLg: number;
@@ -61,14 +64,20 @@ interface SinglePortfolioAnalytics {
   } | null;
 }
 
+function getSinglePickStake(pick: Parlay5Candidate, baseStake: number, tieredStaking: boolean): number {
+  const st = Math.max(10, baseStake || 50);
+  if (!tieredStaking) return st;
+  return pick.is_trifecta ? st : Math.max(10, Math.round(st / 2));
+}
+
 function computeSinglePortfolioAnalytics(
   picks: Parlay5Candidate[],
   stakePerBet: number,
-  applyQuarterHaircut: boolean
+  applyQuarterHaircut: boolean,
+  tieredStaking: boolean
 ): SinglePortfolioAnalytics | null {
   const n = picks.length;
   if (n === 0) return null;
-  const st = Math.max(10, stakePerBet || 50);
 
   const lgMap: Record<string, number> = {};
   for (const p of picks) lgMap[p.league] = (lgMap[p.league] || 0) + 1;
@@ -80,32 +89,42 @@ function computeSinglePortfolioAnalytics(
 
   const probs = picks.map((l) => Math.max(0.42, Math.min(0.76, l.calibrated_win_prob_pct / 100)));
   const effMults = picks.map((l) => effWinMult(l.pick_odds, l.is_quarter_ball, applyQuarterHaircut));
+  const stakes = picks.map((l) => getSinglePickStake(l, stakePerBet, tieredStaking));
 
-  const totalStake = n * st;
-  const expReturn = picks.reduce((acc, _, i) => acc + st * probs[i] * effMults[i], 0);
+  const totalStake = stakes.reduce((a, b) => a + b, 0);
+  const expReturn = picks.reduce((acc, _, i) => acc + stakes[i] * probs[i] * effMults[i], 0);
   const evProfit = expReturn - totalStake;
-  const roiPct = (evProfit / totalStake) * 100;
-  const maxReturn = picks.reduce((acc, l) => acc + st * l.pick_odds, 0);
+  const roiPct = totalStake > 0 ? (evProfit / totalStake) * 100 : 0;
+  const maxReturn = picks.reduce((acc, l, i) => acc + stakes[i] * l.pick_odds, 0);
   const maxProfit = maxReturn - totalStake;
   const avgWrPct = (probs.reduce((a, b) => a + b, 0) / n) * 100;
   const avgOdds = picks.reduce((a, l) => a + l.pick_odds, 0) / n;
   const avgEffMult = effMults.reduce((a, b) => a + b, 0) / n;
 
-  // Exact Poisson-Binomial DP over individual pick calibrated probabilities
-  let dp = [1.0];
-  for (const p of probs) {
-    const next = new Array(dp.length + 1).fill(0);
-    for (let h = 0; h < dp.length; h++) {
-      next[h] += dp[h] * (1 - p);
-      next[h + 1] += dp[h] * p;
+  // Exact net-profit distribution supporting both flat & tiered (S=1注 / A=半注) stakes
+  let profitDist = new Map<number, number>([[0, 1.0]]);
+  let wipeoutProb = 1.0;
+  for (let i = 0; i < n; i++) {
+    const p = probs[i];
+    wipeoutProb *= 1 - p;
+    const winDelta = Math.round(stakes[i] * (effMults[i] - 1));
+    const loseDelta = -Math.round(stakes[i]);
+    const next = new Map<number, number>();
+    for (const [cur, prob] of profitDist.entries()) {
+      const wk = cur + winDelta;
+      const lk = cur + loseDelta;
+      next.set(wk, (next.get(wk) || 0) + prob * p);
+      next.set(lk, (next.get(lk) || 0) + prob * (1 - p));
     }
-    dp = next;
+    profitDist = next;
   }
 
-  const minHitsToProfit = Math.min(n, Math.floor(n / Math.max(1.01, avgEffMult)) + 1);
   let profitProb = 0;
-  for (let k = minHitsToProfit; k <= n; k++) profitProb += dp[k] || 0;
-  const wipeoutProbPct = (dp[0] || 0) * 100;
+  for (const [net, prob] of profitDist.entries()) {
+    if (net > 0) profitProb += prob;
+  }
+  const minHitsToProfit = Math.min(n, Math.floor(n / Math.max(1.01, avgEffMult)) + 1);
+  const wipeoutProbPct = wipeoutProb * 100;
 
   // Optional 2-fold pairing: strictly Top 2 highest-confidence picks from DIFFERENT leagues
   const rankedFor2x1 = [...picks].sort(
@@ -141,9 +160,12 @@ function computeSinglePortfolioAnalytics(
     }
   }
 
+  const sTierCount = picks.filter((x) => x.is_trifecta).length;
   return {
     n,
-    trifectaCount: picks.filter((x) => x.is_trifecta).length,
+    sTierCount,
+    aTierCount: n - sTierCount,
+    trifectaCount: sTierCount,
     uniqueLeagues,
     maxSameLg,
     overConcentratedLeagues,
@@ -579,11 +601,13 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
     }
   };
 
-  // Strategy & Risk Controls (default = proven M2b winner: AI>=60%, no disagree, max 2/league, odds<=2.00)
+  // Strategy & Risk Controls (Unified: S=Trifecta ≤2.00 + A=AI ≤2.00, max 2/league)
   const [strategy, setStrategy] = useState<StrategyPreset>('balanced');
   const [maxPerLeague, setMaxPerLeague] = useState<number>(2);
   const [maxOdds, setMaxOdds] = useState<number>(2.0);
-  const [stakePerLine, setStakePerLine] = useState<number>(50);
+  const [stakePerLine, setStakePerLine] = useState<number>(100);
+  const [tieredStaking, setTieredStaking] = useState<boolean>(true);
+  const [excludeAwayFav, setExcludeAwayFav] = useState<boolean>(false);
   const [applyQuarterHaircut, setApplyQuarterHaircut] = useState<boolean>(true);
   const [preferFrontLoaded, setPreferFrontLoaded] = useState<boolean>(true);
 
@@ -640,11 +664,11 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
         continue;
       }
       if (strategy === 'strict_trifecta' && !c.is_trifecta) {
-        rej.push({ item: c, reason: '未達 🔥 三合一鐵膽（三引擎未完全一致）' });
+        rej.push({ item: c, reason: '未達 🔥 S 級首選（三引擎未完全一致）' });
         continue;
       }
       if (strategy === 'balanced' && c.tier_code !== 'TRIFECTA' && c.tier_code !== 'AI_STRONG') {
-        rej.push({ item: c, reason: c.reject_reason || 'AI 勝率未達 60% 精選門檻' });
+        rej.push({ item: c, reason: c.reject_reason || '未達 S / A 級門檻（觀望）' });
         continue;
       }
       if (
@@ -653,20 +677,27 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
         c.tier_code !== 'AI_STRONG' &&
         c.tier_code !== 'BOTH_AGREE'
       ) {
-        rej.push({ item: c, reason: c.reject_reason || '未達 AI ≥60% 或新舊雙一致' });
+        rej.push({ item: c, reason: c.reject_reason || '未達 S / A 級或新舊雙一致' });
         continue;
       }
       if (maxOdds < 9 && c.pick_odds > maxOdds + 1e-6) {
         rej.push({
           item: c,
-          reason: `賠率 @${c.pick_odds.toFixed(2)} 高於上限 @${maxOdds.toFixed(2)}（高水容錯較低）`,
+          reason: `高水 @${c.pick_odds.toFixed(2)} > @${maxOdds.toFixed(2)} 自動過濾`,
+        });
+        continue;
+      }
+      if (excludeAwayFav && (c.is_away_fav ?? isAwayFavLine(c.pick_side, c.pick_line))) {
+        rej.push({
+          item: c,
+          reason: `已啟用擋客讓球（買客讓 [${c.pick_line}]）`,
         });
         continue;
       }
       elig.push(c);
     }
     return { eligiblePool: elig, rejectedPool: rej };
-  }, [data, strategy, maxOdds]);
+  }, [data, strategy, maxOdds, excludeAwayFav]);
 
   // Select Combo A (Primary Top-5) AND Combo B (2nd distinct 5-leg combination when available!)
   const { combo1Legs, combo1Ids, combo2, activePoolCount, skippedItems } = useMemo(() => {
@@ -869,8 +900,8 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   }, [eligiblePool, excludedIds, singleSort, maxPerLeague, applyQuarterHaircut]);
 
   const singleAnalytics = useMemo(
-    () => computeSinglePortfolioAnalytics(singlePicks, stakePerLine, applyQuarterHaircut),
-    [singlePicks, stakePerLine, applyQuarterHaircut]
+    () => computeSinglePortfolioAnalytics(singlePicks, stakePerLine, applyQuarterHaircut, tieredStaking),
+    [singlePicks, stakePerLine, applyQuarterHaircut, tieredStaking]
   );
 
   const singleLeagueOverflow = useMemo(() => {
@@ -904,13 +935,17 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   const handleCopySingles = async () => {
     if (singlePicks.length === 0) return;
     const lines = [
-      `💎 PitchQuant 單場精選（共 ${singlePicks.length} 場 · 每場 $${stakePerLine} · ${data?.generated_at_hk || ''}）`,
-      ...singlePicks.map(
-        (l, idx) =>
-          `${idx + 1}. ${l.match_date} ${l.kickoff_time || '待定'} | ${l.league} | ${l.home_team} vs ${l.away_team} → 買${
-            l.pick_side === 'HOME' ? '主' : '客'
-          } ${l.pick_team} [${l.pick_line}] @${l.pick_odds.toFixed(2)} (${l.is_trifecta ? '🔥三合一' : l.tier_label})`
-      ),
+      `💎 PitchQuant 統一單場精選（共 ${singlePicks.length} 場 · ${
+        tieredStaking ? `分級注碼 S=$${stakePerLine}/A=$${Math.max(10, Math.round(stakePerLine / 2))}` : `平注 $${stakePerLine}`
+      } · ${data?.generated_at_hk || ''}）`,
+      ...singlePicks.map((l, idx) => {
+        const st = getSinglePickStake(l, stakePerLine, tieredStaking);
+        const tierTxt = l.is_trifecta ? '🔥S級' : l.tier_code === 'AI_STRONG' ? '⭐A級' : 'B級';
+        const afWarn = (l.is_away_fav ?? isAwayFavLine(l.pick_side, l.pick_line)) ? ' ⚠️客讓慎買' : '';
+        return `${idx + 1}. ${l.match_date} ${l.kickoff_time || '待定'} | ${l.league} | ${l.home_team} vs ${l.away_team} → 買${
+          l.pick_side === 'HOME' ? '主' : '客'
+        } ${l.pick_team} [${l.pick_line}] @${l.pick_odds.toFixed(2)} (${tierTxt} $${st}${afWarn})`;
+      }),
     ];
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
@@ -1062,10 +1097,10 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
               未開波候選 {data.upcoming_total} 場
             </span>
             <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 font-bold">
-              🔥 三合一 {data.trifecta_count} 場
+              🔥 S 級 {data.trifecta_count} 場
             </span>
             <span className="px-2 py-0.5 rounded-lg bg-purple-500/15 border border-purple-400/40 text-purple-200 font-bold">
-              🧠 AI 達標 {data.ai_eligible_count} 場
+              ⭐ A 級 {Math.max(0, data.ai_eligible_count - data.trifecta_count)} 場
             </span>
             {data.disagree_count > 0 && (
               <span className="px-2 py-0.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold">
@@ -1080,20 +1115,20 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
           {[
             {
               id: 'balanced' as StrategyPreset,
-              title: '⭐ AI 強勢精選（推薦）',
-              sub: '三合一優先＋AI ≥60% · 實測單場 68–70% · 5串6 ROI +42~48%',
+              title: '✨ 統一 S+A 精選（推薦）',
+              sub: '🔥 S 級（1注）＋ ⭐ A 級（半注）· 自動過濾 >2.00 · 實戰 72.4%',
               activeCls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200',
             },
             {
               id: 'strict_trifecta' as StrategyPreset,
-              title: '🔥 極致純三合一鐵膽',
-              sub: '新＋舊＋AI 全一致 · 實測 5串6 ROI +88% · 20飛正利潤 90%',
+              title: '🔥 只睇 S 級首選',
+              sub: '原三合一鐵膽（最高勝率核心 · 實戰 78.1%）',
               activeCls: 'bg-amber-500/20 border-amber-400/60 text-amber-200',
             },
             {
               id: 'wide_agree' as StrategyPreset,
-              title: '✅ 三合一＋新舊雙一致',
-              sub: '波期較靜時擴充達標池（依然嚴禁唱反調／觀望）',
+              title: '📋 寬鬆模式（波期靜用）',
+              sub: '波期較靜時擴充至含新舊雙一致（依然嚴禁唱反調／觀望）',
               activeCls: 'bg-sky-500/20 border-sky-400/60 text-sky-200',
             },
           ].map((st) => {
@@ -1181,26 +1216,40 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
           </div>
 
           {viewMode === 'single' ? (
-            <div className="inline-flex items-center gap-1 bg-[#0a0e17] border border-slate-800 rounded-xl p-1">
-              <span className="text-[10px] text-slate-400 px-1.5 font-bold">排序</span>
-              {[
-                { v: 'time' as SingleSortMode, l: '⏰ 開波時間' },
-                { v: 'ev' as SingleSortMode, l: '🏆 最強優先' },
-              ].map((opt) => (
-                <button
-                  key={opt.v}
-                  type="button"
-                  onClick={() => setSingleSort(opt.v)}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer touch-manipulation ${
-                    singleSort === opt.v
-                      ? 'bg-emerald-500/25 text-emerald-200'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {opt.l}
-                </button>
-              ))}
-            </div>
+            <>
+              <div className="inline-flex items-center gap-1 bg-[#0a0e17] border border-slate-800 rounded-xl p-1">
+                <span className="text-[10px] text-slate-400 px-1.5 font-bold">排序</span>
+                {[
+                  { v: 'time' as SingleSortMode, l: '⏰ 開波時間' },
+                  { v: 'ev' as SingleSortMode, l: '🏆 最強優先' },
+                ].map((opt) => (
+                  <button
+                    key={opt.v}
+                    type="button"
+                    onClick={() => setSingleSort(opt.v)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer touch-manipulation ${
+                      singleSort === opt.v
+                        ? 'bg-emerald-500/25 text-emerald-200'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.l}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setTieredStaking((v) => !v)}
+                title="開啟：🔥 S 級落 1 注，⭐ A 級落半注；關閉：全部同注平注"
+                className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer touch-manipulation ${
+                  tieredStaking
+                    ? 'bg-fuchsia-500/20 border-fuchsia-400/55 text-fuchsia-100'
+                    : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                ⚖️ 分級注碼 (S=1注/A=半注) {tieredStaking ? 'ON' : 'OFF'}
+              </button>
+            </>
           ) : (
             <button
               type="button"
@@ -1215,6 +1264,19 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
               ⚡ 強膽擺頭·派彩快優先 {preferFrontLoaded ? 'ON' : 'OFF'}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setExcludeAwayFav((v) => !v)}
+            title="開啟後自動剔除「買客隊讓球（客 -）」場次；關閉則顯示 ⚠️ 客讓慎買 黃標提示"
+            className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer touch-manipulation ${
+              excludeAwayFav
+                ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                : 'bg-[#0a0e17] border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🛡️ 擋客讓球 {excludeAwayFav ? 'ON' : 'OFF'}
+          </button>
 
           <button
             type="button"
@@ -1283,7 +1345,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
             <div className="inline-flex items-center gap-1.5 font-bold">
               <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
               <span>
-                共精選 {singleAnalytics.n} 場單場（含 🔥 三合一 {singleAnalytics.trifectaCount} 場 · 分散於 {singleAnalytics.uniqueLeagues} 個聯賽 · 零唱反調 · 唔硬湊）
+                共精選 {singleAnalytics.n} 場單場（🔥 S 級 {singleAnalytics.sTierCount} 場 · ⭐ A 級 {singleAnalytics.aTierCount} 場 · 分散於 {singleAnalytics.uniqueLeagues} 個聯賽）
               </span>
             </div>
             <button
@@ -1299,12 +1361,16 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
           {/* 4-Tile Single Flat-Stake Financial Matrix */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 num">
             <div className="bg-[#121826] border border-emerald-500/40 rounded-2xl p-3 space-y-1">
-              <div className="text-[11px] font-black text-emerald-300">💰 平注總本金</div>
+              <div className="text-[11px] font-black text-emerald-300">
+                💰 {tieredStaking ? '分級總本金' : '平注總本金'}
+              </div>
               <div className="text-base font-black text-slate-100">
                 ${singleAnalytics.totalStake.toLocaleString()}
               </div>
               <div className="text-[11px] text-slate-400">
-                {singleAnalytics.n} 場 × 每注 ${stakePerLine}（均賠 @{singleAnalytics.avgOdds.toFixed(2)}）
+                {tieredStaking
+                  ? `S級 $${stakePerLine} · A級 $${Math.max(10, Math.round(stakePerLine / 2))}（均賠 @${singleAnalytics.avgOdds.toFixed(2)}）`
+                  : `${singleAnalytics.n} 場 × 每注 $${stakePerLine}（均賠 @${singleAnalytics.avgOdds.toFixed(2)}）`}
               </div>
             </div>
 
@@ -1396,32 +1462,28 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
               const p = Math.max(0.42, Math.min(0.76, m.calibrated_win_prob_pct / 100));
               const effM = effWinMult(m.pick_odds, m.is_quarter_ball, applyQuarterHaircut);
               const singleEvRoi = (p * effM - 1) * 100;
-              const winNet = stakePerLine * (m.pick_odds - 1);
-              const winRet = stakePerLine * m.pick_odds;
-              const gradeLabel =
-                m.is_trifecta && m.pick_odds <= 2.0
-                  ? 'S 級・🔥 三合一鐵膽'
-                  : m.is_trifecta
-                  ? 'A+ 級・🔥 三合一'
-                  : m.tier_code === 'AI_STRONG'
-                  ? 'A 級・🧠 AI 強勢單場'
-                  : 'B 級・✅ 新舊雙一致';
-              const gradeCls =
-                m.is_trifecta && m.pick_odds <= 2.0
-                  ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
-                  : m.is_trifecta
-                  ? 'bg-amber-500/15 text-amber-200 border-amber-500/40'
-                  : m.tier_code === 'AI_STRONG'
-                  ? 'bg-purple-500/20 text-purple-200 border-purple-400/50'
-                  : 'bg-sky-500/15 text-sky-200 border-sky-400/40';
+              const thisStake = getSinglePickStake(m, stakePerLine, tieredStaking);
+              const winNet = thisStake * (m.pick_odds - 1);
+              const winRet = thisStake * m.pick_odds;
+              const isAwayFav = m.is_away_fav ?? isAwayFavLine(m.pick_side, m.pick_line);
+              const gradeLabel = m.is_trifecta
+                ? '🔥 S 級（首選・1注）'
+                : m.tier_code === 'AI_STRONG'
+                ? '⭐ A 級（次選・半注）'
+                : '✅ B 級（寬鬆）';
+              const gradeCls = m.is_trifecta
+                ? 'bg-orange-500/25 text-orange-100 border-orange-400/65'
+                : m.tier_code === 'AI_STRONG'
+                ? 'bg-fuchsia-500/20 text-fuchsia-100 border-fuchsia-400/55'
+                : 'bg-sky-500/15 text-sky-200 border-sky-400/40';
               const hcHint = getHandicapHint(m.pick_line);
 
               return (
                 <div
                   key={m.id}
                   className={`bg-[#121826] border rounded-2xl p-3.5 transition ${
-                    m.is_trifecta && m.pick_odds <= 2.0
-                      ? 'border-amber-400/50'
+                    m.is_trifecta
+                      ? 'border-orange-400/55'
                       : 'border-slate-800 hover:border-emerald-500/40'
                   }`}
                 >
@@ -1433,6 +1495,14 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                       <span className={`px-2 py-0.5 rounded-lg font-black border ${gradeCls}`}>
                         {gradeLabel}
                       </span>
+                      {isAwayFav && (
+                        <span
+                          title="歷史千場大樣本顯示買客隊讓球（客 -）勝率偏低，可考慮飛走或落細注"
+                          className="px-1.5 py-0.5 rounded-lg font-black text-[10px] border bg-amber-500/20 text-amber-200 border-amber-400/55"
+                        >
+                          ⚠️ 客讓慎買
+                        </span>
+                      )}
                       <span className="font-bold text-slate-300">{m.league}</span>
                       {m.cycle_code && (
                         <span
@@ -1480,8 +1550,13 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                   <div className="mt-2.5 px-3 py-2 rounded-xl bg-[#0a0e17] border border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-[11.5px] num">
                     <div className="flex flex-wrap items-center gap-2 text-slate-300">
                       <span>
-                        落 <b className="text-slate-100">${stakePerLine}</b> → 贏全淨賺{' '}
-                        <b className="text-emerald-300">+${winNet.toFixed(0)}</b>（拎返 ${winRet.toFixed(0)}）
+                        建議落 <b className="text-slate-100">${thisStake}</b>
+                        {tieredStaking && (
+                          <span className="text-[10px] text-slate-400 ml-1">
+                            ({m.is_trifecta ? '1注' : '半注'})
+                          </span>
+                        )}{' '}
+                        → 贏全淨賺 <b className="text-emerald-300">+${winNet.toFixed(0)}</b>（拎返 ${winRet.toFixed(0)}）
                       </span>
                       {hcHint && (
                         <>
@@ -1504,20 +1579,20 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400 num">
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-500 num">
                     <span>
-                      🎯 新：{m.new_rec === 'HOME' ? '主' : m.new_rec === 'AWAY' ? '客' : '觀望'} {m.new_prob_pct.toFixed(1)}%
+                      底層參考：AI {m.ai_rec === 'HOME' ? '主' : m.ai_rec === 'AWAY' ? '客' : '觀望'} {m.ai_prob_pct.toFixed(1)}%
                     </span>
                     <span>·</span>
                     <span>
-                      🔄 舊：{m.old_rec === 'HOME' ? '主' : m.old_rec === 'AWAY' ? '客' : '觀望'} {m.old_prob_pct.toFixed(1)}%
+                      新 {m.new_rec === 'HOME' ? '主' : m.new_rec === 'AWAY' ? '客' : '觀望'} {m.new_prob_pct.toFixed(1)}%
                     </span>
                     <span>·</span>
-                    <span className="text-purple-300 font-bold">
-                      🧠 AI：{m.ai_rec === 'HOME' ? '主' : m.ai_rec === 'AWAY' ? '客' : '觀望'} {m.ai_prob_pct.toFixed(1)}%
+                    <span>
+                      舊 {m.old_rec === 'HOME' ? '主' : m.old_rec === 'AWAY' ? '客' : '觀望'} {m.old_prob_pct.toFixed(1)}%
                     </span>
                     <span>·</span>
-                    <span className="text-emerald-300 font-bold">
+                    <span className="text-emerald-400/90 font-bold">
                       校準勝率 {m.calibrated_win_prob_pct.toFixed(0)}%
                     </span>
                     {m.just_switched && (
@@ -1973,38 +2048,41 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                         <span
                           className={`px-2 py-0.5 rounded-lg text-[11px] font-black border ${
                             m.is_trifecta
-                              ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                              ? 'bg-orange-500/25 text-orange-100 border-orange-400/60'
                               : m.tier_code === 'AI_STRONG'
-                              ? 'bg-purple-500/20 text-purple-200 border-purple-400/50'
+                              ? 'bg-fuchsia-500/20 text-fuchsia-100 border-fuchsia-400/55'
                               : 'bg-emerald-500/15 text-emerald-200 border-emerald-400/40'
                           }`}
                         >
-                          {m.tier_label}
+                          {m.is_trifecta ? '🔥 S 級（1注）' : m.tier_code === 'AI_STRONG' ? '⭐ A 級（半注）' : '✅ B 級'}
                         </span>
+                        {(m.is_away_fav ?? isAwayFavLine(m.pick_side, m.pick_line)) && (
+                          <span className="px-1.5 py-0.5 rounded-lg text-[10px] font-black border bg-amber-500/20 text-amber-200 border-amber-400/55">
+                            ⚠️ 客讓慎買
+                          </span>
+                        )}
                         <span className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-xs font-black num">
                           買{m.pick_side === 'HOME' ? '主' : '客'} [{m.pick_line}] @{m.pick_odds.toFixed(2)}
                         </span>
                       </div>
                     </div>
 
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400 num">
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-500 num">
                       <span>
-                        🎯 新：{m.new_rec === 'HOME' ? '主' : m.new_rec === 'AWAY' ? '客' : '觀望'} {m.new_prob_pct.toFixed(1)}%
+                        底層參考：AI {m.ai_rec === 'HOME' ? '主' : m.ai_rec === 'AWAY' ? '客' : '觀望'} {m.ai_prob_pct.toFixed(1)}%
                       </span>
                       <span>·</span>
                       <span>
-                        🔄 舊：{m.old_rec === 'HOME' ? '主' : m.old_rec === 'AWAY' ? '客' : '觀望'} {m.old_prob_pct.toFixed(1)}%
+                        新 {m.new_rec === 'HOME' ? '主' : m.new_rec === 'AWAY' ? '客' : '觀望'} {m.new_prob_pct.toFixed(1)}%
                       </span>
                       <span>·</span>
-                      <span className="text-purple-300 font-bold">
-                        🧠 AI：{m.ai_rec === 'HOME' ? '主' : m.ai_rec === 'AWAY' ? '客' : '觀望'} {m.ai_prob_pct.toFixed(1)}%
+                      <span>
+                        舊 {m.old_rec === 'HOME' ? '主' : m.old_rec === 'AWAY' ? '客' : '觀望'} {m.old_prob_pct.toFixed(1)}%
                       </span>
                       <span>·</span>
-                      <span className="text-emerald-300 font-bold">
+                      <span className="text-emerald-400/90 font-bold">
                         實戰校準 {m.calibrated_win_prob_pct.toFixed(0)}%
                       </span>
-                      <span>·</span>
-                      <span>HMM 穩定 {m.hmm_conf_pct.toFixed(0)}%</span>
                       {m.is_quarter_ball && (
                         <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
                           雙盤
@@ -2060,7 +2138,14 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
                     <span className="num">
                       · {b.match_date} {b.kickoff_time || ''}
                     </span>
-                    <span className="text-amber-300 font-bold">{b.tier_label}</span>
+                    <span className="text-amber-300 font-bold">
+                      {b.is_trifecta ? '🔥 S 級' : b.tier_code === 'AI_STRONG' ? '⭐ A 級' : '✅ B 級'}
+                    </span>
+                    {(b.is_away_fav ?? isAwayFavLine(b.pick_side, b.pick_line)) && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-bold">
+                        ⚠️ 客讓慎買
+                      </span>
+                    )}
                     {inOtherCombo && (
                       <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/35 text-sky-300 text-[10px] font-bold">
                         已入組合 {effectiveCombo === 'A' ? 'B' : 'A'}
