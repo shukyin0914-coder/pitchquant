@@ -46,6 +46,7 @@ from .ingestion import import_custom_csv, sync_football_data
 from .local_ocr import is_local_ocr_available, parse_hkjc_from_ocr_payload, parse_hkjc_screenshot_locally
 from .pattern_matrix import (
     analyze_upcoming_fixtures,
+    apply_user_zh_team_fix,
     audit_duplicate_pattern_records,
     batch_update_pattern_records,
     cleanup_duplicate_pattern_records,
@@ -58,13 +59,16 @@ from .pattern_matrix import (
     get_parlay5_recommendations,
     get_pattern_record_compare,
     get_prediction_scoreboard,
+    ignore_zh_suspect_team,
     list_pattern_records,
     lookup_line_odds,
     parse_hkjc_screenshot_with_gemini,
     parse_upcoming_screenshot_with_gemini,
     restore_full_backup_json,
+    run_auto_maintenance,
     seed_initial_7_screenshots,
     settle_pattern_record,
+    sync_learned_aliases_from_db,
     update_pattern_record,
     upsert_pattern_records,
 )
@@ -128,6 +132,7 @@ async def auth_middleware(request: Request, call_next):
         and path.startswith("/api/")
         and not path.startswith("/api/auth/")
         and path != "/api/health"
+        and path != "/api/patterns/cron-maintenance"
         and request.method != "OPTIONS"
     ):
         token = extract_token_from_request(request)
@@ -1287,6 +1292,59 @@ def get_patterns_scoreboard(
         view_mode=view_mode,
         exclude_away_fav=exclude_away_fav,
     )
+
+
+class ZhTeamFixRequest(BaseModel):
+    wrong_name: str
+    correct_name: str
+
+
+class ZhTeamIgnoreRequest(BaseModel):
+    team_name: str
+
+
+@app.get("/api/patterns/cron-maintenance")
+def patterns_cron_maintenance(request: Request) -> Dict[str, Any]:
+    """Scheduled daily Vercel Cron endpoint (04:00 HKT) for automated duplicate & Chinese OCR cleanup."""
+    cron_secret = os.getenv("CRON_SECRET", "").strip()
+    if cron_secret:
+        auth_hdr = request.headers.get("Authorization", "").strip()
+        if auth_hdr != f"Bearer {cron_secret}" and not verify_session_token(extract_token_from_request(request)):
+            raise HTTPException(status_code=401, detail="Unauthorized cron trigger")
+    res = run_auto_maintenance(force=True, auto_fix=True, trigger="vercel_cron")
+    return {
+        "ok": True,
+        "auto_cleaned_now": res["auto_cleaned_now"],
+        "auto_fixed_count": res["auto_fixed_count"],
+        "suspected_zh_count": res["suspected_zh_count"],
+        "last_run_hk": res["last_run_hk"],
+    }
+
+
+@app.get("/api/patterns/health-check")
+def patterns_health_check(auto_fix: bool = True) -> Dict[str, Any]:
+    return run_auto_maintenance(force=False, auto_fix=auto_fix, interval_hours=12.0, trigger="app_open")
+
+
+@app.post("/api/patterns/health-check/run")
+def patterns_health_check_run() -> Dict[str, Any]:
+    return run_auto_maintenance(force=True, auto_fix=True, trigger="manual_check")
+
+
+@app.post("/api/patterns/zh-fix")
+def patterns_zh_fix(req: ZhTeamFixRequest) -> Dict[str, Any]:
+    try:
+        return apply_user_zh_team_fix(req.wrong_name, req.correct_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/patterns/zh-ignore")
+def patterns_zh_ignore(req: ZhTeamIgnoreRequest) -> Dict[str, Any]:
+    try:
+        return ignore_zh_suspect_team(req.team_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.delete("/api/patterns/scoreboard/{log_id}")

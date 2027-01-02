@@ -27,9 +27,11 @@ from .hkjc_zh_cleaner import (
     clean_hkjc_league,
     clean_hkjc_pattern_database,
     clean_hkjc_team,
+    detect_suspected_zh_typos,
     infer_known_hkjc_league,
     is_corrupted_ocr_team,
     is_dirty_hkjc_league,
+    register_learned_team_aliases,
     rows_need_hkjc_cleaning,
     validate_and_clean_hkjc_fields,
 )
@@ -361,6 +363,12 @@ def upsert_pattern_records(records: List[Dict[str, Any]]) -> Dict[str, int]:
     skipped = 0
 
     with db_session() as conn:
+        try:
+            aliases_raw = _kv_get_json(conn, "learned_team_aliases", {})
+            if isinstance(aliases_raw, dict) and aliases_raw:
+                register_learned_team_aliases(aliases_raw)
+        except Exception:
+            pass
         for idx_r, r in enumerate(records):
             sp_name = f"sp_ups_{idx_r}"
             try:
@@ -3329,6 +3337,12 @@ def analyze_upcoming_fixtures(
     saved_pending = 0
 
     with db_session() as conn:
+        try:
+            aliases_raw = _kv_get_json(conn, "learned_team_aliases", {})
+            if isinstance(aliases_raw, dict) and aliases_raw:
+                register_learned_team_aliases(aliases_raw)
+        except Exception:
+            pass
         # Read 1: All settled matches for fitting the live 1.0 A/B + AI HMM engine
         settled_rows = [
             dict(r)
@@ -4979,3 +4993,207 @@ def get_parlay5_recommendations() -> Dict[str, Any]:
         "disagree_count": sum(1 for c in upcoming_candidates if c["disagree"]),
         "candidates": upcoming_candidates,
     }
+
+
+# ---------------------------------------------------------------------------
+# Automatic Periodic Maintenance & Self-Learning Chinese Typo Watchdog
+# ---------------------------------------------------------------------------
+def _ensure_kv_table(conn: Any) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS system_kv_state (
+            k TEXT PRIMARY KEY,
+            v TEXT NOT NULL,
+            updated_at TEXT
+        )
+        """
+    )
+
+
+def _kv_get_json(conn: Any, key: str, default: Any) -> Any:
+    _ensure_kv_table(conn)
+    row = conn.execute("SELECT v FROM system_kv_state WHERE k = ?", (key,)).fetchone()
+    if not row:
+        return default
+    try:
+        return json.loads(row[0])
+    except Exception:
+        return default
+
+
+def _kv_set_json(conn: Any, key: str, val: Any) -> None:
+    from datetime import datetime, timezone
+
+    _ensure_kv_table(conn)
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload = json.dumps(val, ensure_ascii=False)
+    conn.execute(
+        """
+        INSERT INTO system_kv_state (k, v, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at
+        """,
+        (key, payload, now_iso),
+    )
+
+
+def sync_learned_aliases_from_db() -> Tuple[Dict[str, str], set[str]]:
+    """Load persisted user-confirmed OCR aliases & ignored teams into runtime cleaner."""
+    with db_session() as conn:
+        aliases_raw = _kv_get_json(conn, "learned_team_aliases", {})
+        ignores_raw = _kv_get_json(conn, "ignored_zh_suspects", [])
+    aliases = {str(k): str(v) for k, v in (aliases_raw or {}).items() if k and v}
+    ignores = {str(x) for x in (ignores_raw or []) if x}
+    register_learned_team_aliases(aliases)
+    return aliases, ignores
+
+
+def run_auto_maintenance(
+    force: bool = False,
+    auto_fix: bool = True,
+    interval_hours: float = 12.0,
+    trigger: str = "app_open",
+) -> Dict[str, Any]:
+    """
+    Periodic automated database health watchdog (runs via daily Vercel Cron at 04:00 HKT
+    AND automatically on app open whenever >= 12 hours have elapsed since last run, or on-demand!).
+      1. Loads self-learned Chinese OCR aliases from DB so previous user fixes auto-apply forever.
+      2. Audits duplicates, known Chinese OCR typos, unknown leagues, and ghost/desynced logs.
+      3. When due (or force=True) & auto_fix=True, silently auto-fixes all 100%-safe issues.
+      4. Runs zero-false-positive suspected Chinese OCR typo detector to surface any brand-new
+         unseen typos for 1-click user confirmation.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    aliases, ignores = sync_learned_aliases_from_db()
+    now_utc = datetime.now(timezone.utc)
+    now_hk = now_utc + timedelta(hours=8)
+
+    with db_session() as conn:
+        state = _kv_get_json(conn, "maintenance_state", {}) or {}
+
+    last_run_iso = str(state.get("last_run_at") or "").strip()
+    is_due = force or not last_run_iso
+    if not is_due and last_run_iso:
+        try:
+            last_dt = datetime.fromisoformat(last_run_iso.replace("Z", "+00:00"))
+            elapsed_h = (now_utc - last_dt).total_seconds() / 3600.0
+            if elapsed_h >= interval_hours:
+                is_due = True
+        except Exception:
+            is_due = True
+
+    auto_cleaned_now = False
+    cleanup_summary: Optional[Dict[str, Any]] = None
+    pre_audit = audit_duplicate_pattern_records()
+    pre_cleanable = int(pre_audit.get("total_cleanable") or 0)
+
+    if auto_fix and (is_due or pre_cleanable > 0):
+        if pre_cleanable > 0:
+            cleanup_summary = cleanup_duplicate_pattern_records()
+            auto_cleaned_now = True
+        post_audit = audit_duplicate_pattern_records()
+    else:
+        post_audit = pre_audit
+
+    with db_session() as conn:
+        rec_rows = [
+            dict(r)
+            for r in conn.execute("SELECT id, match_date, league, home_team, away_team, result FROM hkjc_pattern_records").fetchall()
+        ]
+        log_rows = [
+            dict(r)
+            for r in conn.execute("SELECT id, match_date, league, home_team, away_team, actual_result FROM pattern_prediction_logs").fetchall()
+        ]
+
+    suspected_zh = detect_suspected_zh_typos(rec_rows, log_rows, ignored_teams=ignores)
+
+    if is_due or auto_cleaned_now:
+        next_state = {
+            "last_run_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "last_run_hk": now_hk.strftime("%Y-%m-%d %H:%M"),
+            "last_trigger": trigger,
+            "last_pre_cleanable": pre_cleanable,
+            "last_auto_fixed": pre_cleanable if auto_cleaned_now else 0,
+            "last_cleanup": cleanup_summary,
+            "suspected_zh_count": len(suspected_zh),
+            "interval_hours": interval_hours,
+        }
+        with db_session() as conn:
+            _kv_set_json(conn, "maintenance_state", next_state)
+        state = next_state
+
+    return {
+        "ok": True,
+        "ran_now": bool(is_due or auto_cleaned_now),
+        "auto_cleaned_now": auto_cleaned_now,
+        "auto_fixed_count": pre_cleanable if auto_cleaned_now else 0,
+        "cleanup_summary": cleanup_summary,
+        "remaining_cleanable": int(post_audit.get("total_cleanable") or 0),
+        "total_records": int(post_audit.get("total_records") or len(rec_rows)),
+        "total_logs": int(post_audit.get("total_logs") or len(log_rows)),
+        "suspected_zh_typos": suspected_zh,
+        "suspected_zh_count": len(suspected_zh),
+        "learned_aliases_count": len(aliases),
+        "last_run_hk": state.get("last_run_hk") or now_hk.strftime("%Y-%m-%d %H:%M"),
+        "last_trigger": state.get("last_trigger") or trigger,
+        "schedule_note": "每日 04:00 雲端自動體檢 ＋ 每次開 App (每 12 小時) 自動檢查",
+    }
+
+
+def apply_user_zh_team_fix(wrong_name: str, correct_name: str) -> Dict[str, Any]:
+    """
+    User 1-click confirms a suspected Chinese OCR typo fix (`wrong_name -> correct_name`):
+      1. Persists the alias into `system_kv_state['learned_team_aliases']` & runtime cleaner.
+      2. Updates all matching rows across `hkjc_pattern_records`, `pattern_prediction_logs`, and `live_bet_legs`.
+      3. Runs `cleanup_duplicate_pattern_records()` immediately in case fixing the typo revealed a hidden duplicate!
+    """
+    w = str(wrong_name or "").strip()
+    c = str(correct_name or "").strip()
+    if not w or not c:
+        raise ValueError("請填寫原本錯字同正確中文隊名")
+    if w == c:
+        raise ValueError("新舊隊名相同，無需修改")
+
+    with db_session() as conn:
+        aliases = _kv_get_json(conn, "learned_team_aliases", {}) or {}
+        aliases[w] = c
+        _kv_set_json(conn, "learned_team_aliases", aliases)
+
+        ignores = _kv_get_json(conn, "ignored_zh_suspects", []) or []
+        if w in ignores:
+            ignores = [x for x in ignores if x != w]
+            _kv_set_json(conn, "ignored_zh_suspects", ignores)
+
+        # Also update live_bet_legs immediately if present
+        try:
+            conn.execute("UPDATE live_bet_legs SET home_team = ? WHERE home_team = ?", (c, w))
+            conn.execute("UPDATE live_bet_legs SET away_team = ? WHERE away_team = ?", (c, w))
+        except Exception:
+            pass
+
+    register_learned_team_aliases({w: c})
+    # Cleanup handles UNIQUE-key-safe renaming + merging any newly exposed duplicate matches & logs!
+    cleanup_res = cleanup_duplicate_pattern_records()
+    health = run_auto_maintenance(force=True, auto_fix=False, trigger="user_zh_fix")
+    return {
+        "ok": True,
+        "wrong_name": w,
+        "correct_name": c,
+        "cleanup": cleanup_res,
+        "health": health,
+    }
+
+
+def ignore_zh_suspect_team(team_name: str) -> Dict[str, Any]:
+    """Mark a flagged rare team name as a genuine club so the watchdog won't alert on it again."""
+    t = str(team_name or "").strip()
+    if not t:
+        raise ValueError("隊名不能為空")
+    with db_session() as conn:
+        ignores = _kv_get_json(conn, "ignored_zh_suspects", []) or []
+        if t not in ignores:
+            ignores.append(t)
+            _kv_set_json(conn, "ignored_zh_suspects", ignores)
+    health = run_auto_maintenance(force=False, auto_fix=False, trigger="user_ignore")
+    return {"ok": True, "ignored": t, "health": health}

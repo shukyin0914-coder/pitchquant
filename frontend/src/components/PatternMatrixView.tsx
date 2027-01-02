@@ -31,6 +31,7 @@ import type {
 } from '../types';
 import { KpiCard } from './FormBadges';
 import { RawEvidenceDrawer } from './RawEvidenceDrawer';
+import { AutoHealthBanner } from './AutoHealthBanner';
 
 const AbBreakdownPanel = lazy(() =>
   import('./AbBreakdownPanel').then((m) => ({ default: m.AbBreakdownPanel }))
@@ -1156,6 +1157,12 @@ export const PatternMatrixView: React.FC = () => {
           );
         })}
       </div>
+
+      {/* Automated Periodic Duplicate & Chinese OCR Watchdog Bar */}
+      <AutoHealthBanner
+        refreshSignal={boardRefreshTick}
+        onDataFixed={loadMatrix}
+      />
 
       {/* ================= MODE: 5-LEG TOP PICKS & CASH-OUT LADDER (UNSTARTED PENDING ONLY) ================= */}
       {mode === 'parlay5' && (

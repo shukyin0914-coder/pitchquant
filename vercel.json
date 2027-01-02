@@ -9,6 +9,12 @@
       "excludeFiles": "{frontend/**,backend/data/**,.bin/**,scripts/**}"
     }
   },
+  "crons": [
+    {
+      "path": "/api/patterns/cron-maintenance",
+      "schedule": "0 20 * * *"
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/:path*",

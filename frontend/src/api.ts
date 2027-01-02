@@ -470,6 +470,34 @@ export const api = {
     request<{ deleted: number }>(`/patterns/scoreboard/${logId}`, {
       method: 'DELETE',
     }),
+  getAutoHealthCheck: (autoFix = true) =>
+    request<import('./types').AutoHealthCheckResponse>(
+      `/patterns/health-check?auto_fix=${autoFix ? 'true' : 'false'}`
+    ),
+  runAutoHealthCheckNow: () =>
+    request<import('./types').AutoHealthCheckResponse>('/patterns/health-check/run', {
+      method: 'POST',
+    }),
+  applyZhTeamFix: (wrongName: string, correctName: string) =>
+    request<{
+      ok: boolean;
+      wrong_name: string;
+      correct_name: string;
+      cleanup: import('./types').PatternDuplicatesCleanupResponse;
+      health: import('./types').AutoHealthCheckResponse;
+    }>('/patterns/zh-fix', {
+      method: 'POST',
+      body: JSON.stringify({ wrong_name: wrongName, correct_name: correctName }),
+    }),
+  ignoreZhSuspectTeam: (teamName: string) =>
+    request<{
+      ok: boolean;
+      ignored: string;
+      health: import('./types').AutoHealthCheckResponse;
+    }>('/patterns/zh-ignore', {
+      method: 'POST',
+      body: JSON.stringify({ team_name: teamName }),
+    }),
   getLiveBets: (owner?: 'Leo' | 'Hints' | 'ALL') => {
     const suffix = owner && owner !== 'ALL' ? `?owner=${encodeURIComponent(owner)}` : '';
     return request<import('./types').LiveBetsResponse>(`/live-bets${suffix}`);

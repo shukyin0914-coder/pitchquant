@@ -1762,3 +1762,36 @@ export interface Parlay5Response {
   disagree_count: number;
   candidates: Parlay5Candidate[];
 }
+
+export interface SuspectedZhTypoItem {
+  kind: 'TEAM' | 'LEAGUE';
+  team_name: string;
+  count: number;
+  suggested_fix: string | null;
+  confidence: 'HIGH' | 'MEDIUM';
+  reasons: string[];
+  sample_match: {
+    match_date?: string;
+    league?: string;
+    home_team?: string;
+    away_team?: string;
+    result?: string;
+  };
+}
+
+export interface AutoHealthCheckResponse {
+  ok: boolean;
+  ran_now: boolean;
+  auto_cleaned_now: boolean;
+  auto_fixed_count: number;
+  cleanup_summary: PatternDuplicatesCleanupResponse | null;
+  remaining_cleanable: number;
+  total_records: number;
+  total_logs: number;
+  suspected_zh_typos: SuspectedZhTypoItem[];
+  suspected_zh_count: number;
+  learned_aliases_count: number;
+  last_run_hk: string;
+  last_trigger: string;
+  schedule_note: string;
+}
