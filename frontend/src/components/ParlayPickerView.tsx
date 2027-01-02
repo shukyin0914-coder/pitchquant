@@ -127,8 +127,12 @@ function computeSinglePortfolioAnalytics(
       const effMult = m1 * m2;
       const hitProbPct = p1 * p2 * 100;
       const roi2 = (p1 * p2 * effMult - 1) * 100;
+      const orderedPair: [Parlay5Candidate, Parlay5Candidate] =
+        first.kickoff_sort_key.localeCompare(second.kickoff_sort_key) <= 0
+          ? [first, second]
+          : [second, first];
       optional2x1 = {
-        legs: [first, second],
+        legs: orderedPair,
         rawMult,
         effMult,
         hitProbPct,
@@ -564,7 +568,7 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       return 'single';
     }
   });
-  const [singleSort, setSingleSort] = useState<SingleSortMode>('ev');
+  const [singleSort, setSingleSort] = useState<SingleSortMode>('time');
 
   const handleSetViewMode = (m: PickerMode) => {
     setViewMode(m);
@@ -813,7 +817,9 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
 
   const benchPool = useMemo(() => {
     const exclSet = new Set(excludedIds);
-    return eligiblePool.filter((c) => !exclSet.has(c.id) && !selectedIds.has(c.id));
+    return eligiblePool
+      .filter((c) => !exclSet.has(c.id) && !selectedIds.has(c.id))
+      .sort((a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score);
   }, [eligiblePool, excludedIds, selectedIds]);
 
   const analyticsA = useMemo(
@@ -826,7 +832,8 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
   );
   const analytics = effectiveCombo === 'B' && analyticsB ? analyticsB : analyticsA;
 
-  // Single-Match Flat-Stake Picks: ALL qualified unstarted matches (zero forced 5-leg padding!)
+  // Single-Match Flat-Stake Picks: select STRONGEST qualified matches per league first,
+  // then display chronologically by kickoff time by default (早場 → 尾場)!
   const singlePicks = useMemo(() => {
     const exclSet = new Set(excludedIds);
     const pool = eligiblePool.filter((c) => !exclSet.has(c.id));
@@ -835,27 +842,30 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
       const m = effWinMult(c.pick_odds, c.is_quarter_ball, applyQuarterHaircut);
       return p * m - 1;
     };
-    const sorted = [...pool].sort((a, b) => {
-      if (singleSort === 'time') {
-        return a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score;
-      }
-      return (
+    const qualityRanked = [...pool].sort(
+      (a, b) =>
         (b.is_trifecta ? 1 : 0) - (a.is_trifecta ? 1 : 0) ||
         singleEvOf(b) - singleEvOf(a) ||
         b.quality_score - a.quality_score ||
         a.kickoff_sort_key.localeCompare(b.kickoff_sort_key)
-      );
-    });
-    if (maxPerLeague >= 5) return sorted;
-    const lgCnt: Record<string, number> = {};
-    const capped: Parlay5Candidate[] = [];
-    for (const c of sorted) {
-      const cnt = lgCnt[c.league] || 0;
-      if (cnt >= maxPerLeague) continue;
-      capped.push(c);
-      lgCnt[c.league] = cnt + 1;
+    );
+    let picked = qualityRanked;
+    if (maxPerLeague < 5) {
+      const lgCnt: Record<string, number> = {};
+      picked = [];
+      for (const c of qualityRanked) {
+        const cnt = lgCnt[c.league] || 0;
+        if (cnt >= maxPerLeague) continue;
+        picked.push(c);
+        lgCnt[c.league] = cnt + 1;
+      }
     }
-    return capped;
+    if (singleSort === 'time') {
+      return [...picked].sort(
+        (a, b) => a.kickoff_sort_key.localeCompare(b.kickoff_sort_key) || b.quality_score - a.quality_score
+      );
+    }
+    return picked;
   }, [eligiblePool, excludedIds, singleSort, maxPerLeague, applyQuarterHaircut]);
 
   const singleAnalytics = useMemo(
@@ -1174,8 +1184,8 @@ export const ParlayPickerView: React.FC<ParlayPickerViewProps> = ({
             <div className="inline-flex items-center gap-1 bg-[#0a0e17] border border-slate-800 rounded-xl p-1">
               <span className="text-[10px] text-slate-400 px-1.5 font-bold">排序</span>
               {[
-                { v: 'ev' as SingleSortMode, l: '🏆 最強優先' },
                 { v: 'time' as SingleSortMode, l: '⏰ 開波時間' },
+                { v: 'ev' as SingleSortMode, l: '🏆 最強優先' },
               ].map((opt) => (
                 <button
                   key={opt.v}
